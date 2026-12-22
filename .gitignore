@@ -1,0 +1,14 @@
+# Local configuration
+.env
+.env.*
+!.env.example
+
+# Build output and dependencies
+node_modules/
+dist/
+build/
+target/
+
+# Local files
+.DS_Store
+*.log
