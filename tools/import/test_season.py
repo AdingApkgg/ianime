@@ -30,6 +30,28 @@ def candidates(*items):
 
 class SeasonTest(unittest.TestCase):
     @patch("kazumi.fetch")
+    def test_pinned_catalog_selectors(self, fetch):
+        pages = [
+            ('<div class="module-card-item module-item"><div class="module-card-item-title">'
+             '<a href="/a">新作</a></div></div>',
+             '<div class="module-play-list"><a class="module-play-list-link" href="/1">第01集</a></div>'),
+            ('<div class="public-list-box search-box"><div class="thumb-txt hide">'
+             '<a href="/a">新作</a></div></div>',
+             '<ul class="anthology-list-play size"><li><a href="/1">1</a></li></ul>'),
+        ]
+        cfg = {**CFG, "_raw": json.dumps({**RULE, "searchURL": RULE["baseURL"], "searchList": "//old"})}
+        original, digest = kazumi.load_rule(cfg)
+        self.assertEqual(original["searchList"], "//old")
+        for selectors, (search, chapters) in zip(kazumi.XPATH_FIXES.values(), pages, strict=True):
+            with patch.object(kazumi, "XPATH_FIXES", {digest: selectors}):
+                rule, _ = kazumi.load_rule(cfg)
+                changed, _ = kazumi.load_rule({**cfg, "_raw": cfg["_raw"] + " "})
+            self.assertEqual(changed["searchList"], "//old")
+            fetch.side_effect = [search, chapters]
+            self.assertEqual(list(kazumi.search(rule, cfg["site_hosts"], "新作")), [("新作", "/a")])
+            self.assertEqual(list(kazumi.episode_links(cfg, rule, "/a")), [(1, "1", RULE["baseURL"] + "1")])
+
+    @patch("kazumi.fetch")
     def test_catalog_badge_is_not_a_title_prefix(self, fetch):
         fetch.return_value = """<ul><li><a href="/1"><span class="info_right">新番</span>神秘面包小子</a></li>
             <li><a href="/2">新番外篇<span class="info_right">第二季</span></a></li></ul>"""

@@ -115,6 +115,26 @@ def parse_snapshot(buf):
     return indexed, files
 
 
+# 上游两套旧 XPath 已经与实际页面不符。只修正这两份快照的选择器，
+# 新版规则、用户编辑过的文件及网络访问限制均保持原样。
+XPATH_FIXES = {
+    # 9ciyuan 1.3
+    "6ea22f740ac9be76328c9cbb828d489ffa48edf009262fcacd92940284b8739e": (
+        "//div[contains(concat(' ',normalize-space(@class),' '),' module-card-item ')]",
+        ".//div[@class='module-card-item-title']/a",
+        "//div[@class='module-play-list']",
+        ".//a[@class='module-play-list-link']",
+    ),
+    # brovod 1.1
+    "8c7da9d3e44cdec03f649d07858f33520d5a4d8566a4a8eacea325d11e96705d": (
+        "//div[contains(concat(' ',normalize-space(@class),' '),' search-box ')]",
+        ".//div[contains(concat(' ',normalize-space(@class),' '),' thumb-txt ')]/a",
+        "//ul[contains(concat(' ',normalize-space(@class),' '),' anthology-list-play ')]",
+        ".//li/a",
+    ),
+}
+
+
 def load_rule(cfg):
     name = cfg["rule"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
@@ -149,7 +169,11 @@ def load_rule(cfg):
     for mode in ("searchMode", "chapterMode"):
         if rule.setdefault(mode, "xpath") not in ("xpath", "api"):
             raise ValueError("规则模式不支持")
-    return rule, hashlib.sha256(raw.encode()).hexdigest()
+    digest = hashlib.sha256(raw.encode()).hexdigest()
+    if selectors := XPATH_FIXES.get(digest):
+        rule["searchList"], rule["searchName"], rule["chapterRoads"], rule["chapterResult"] = selectors
+        rule["searchResult"] = rule["searchName"]
+    return rule, digest
 
 
 def select(value, path):
