@@ -21,6 +21,10 @@ struct Series {
     tags: Vec<String>,
     artwork: String,
     episode_count: i64,
+    latest_episode: i32,
+    season_name: Option<String>,
+    total_episodes: Option<i32>,
+    next_air_at: Option<i64>,
     credit: Option<String>,
     homepage: Option<String>,
     license_url: Option<String>,
@@ -77,9 +81,11 @@ async fn health(State(pool): State<PgPool>) -> Result<(), StatusCode> {
 #[utoipa::path(get, path = "/api/v1/series", responses((status = 200, body = [Series]), (status = 503)))]
 async fn catalog(State(pool): State<PgPool>) -> Result<Json<Vec<Series>>, StatusCode> {
     sqlx::query_as::<_, Series>(
-        "SELECT s.*, count(e.id) AS episode_count
+        "SELECT s.*, count(e.id) AS episode_count, max(e.sort_order) AS latest_episode,
+                w.season_name, w.total_episodes, w.next_air_at
          FROM series s JOIN playable_episode e ON e.series_id = s.id
-         GROUP BY s.id ORDER BY s.id DESC LIMIT 60",
+         LEFT JOIN season_watch w ON w.anilist_id=s.anilist_id
+         GROUP BY s.id, w.anilist_id ORDER BY max(e.id) DESC",
     )
     .fetch_all(&pool)
     .await
@@ -100,9 +106,11 @@ async fn detail(
         .await
         .map_err(unavailable)?;
     let series = sqlx::query_as::<_, Series>(
-        "SELECT s.*, count(e.id) AS episode_count
+        "SELECT s.*, count(e.id) AS episode_count, max(e.sort_order) AS latest_episode,
+                w.season_name, w.total_episodes, w.next_air_at
          FROM series s JOIN playable_episode e ON e.series_id = s.id
-         WHERE s.slug = $1 GROUP BY s.id",
+         LEFT JOIN season_watch w ON w.anilist_id=s.anilist_id
+         WHERE s.slug = $1 GROUP BY s.id, w.anilist_id",
     )
     .bind(&slug)
     .fetch_optional(&mut *tx)

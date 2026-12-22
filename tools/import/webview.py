@@ -161,9 +161,9 @@ def decode(browser, link, kind, duration, hosts=None):
         return state
 
 
-def resolve(browser, cfg, rule, episodes, report, exclude=()):
-    """仅发布在同一条路线上连续通过全部指定正片的源。"""
-    required = list(range(1, cfg.get("max_episode", 2) + 1))
+def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=None):
+    """验证指定单集，或同一条路线上连续的全部目标集。"""
+    required = [episode_number] if episode_number else list(range(1, cfg.get("max_episode", 2) + 1))
     if [ep["number"] for ep in episodes] != required:
         raise ValueError("目标正片不齐")
     hosts = cfg.get("media_hosts")

@@ -97,6 +97,11 @@ aside .ep-body small { font-size:12px; }
 .gallery { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(285px,100%),1fr)); gap:22px; margin-top:24px; }
 .gallery img { aspect-ratio:16/9; height:auto; border-radius:14px; margin-bottom:12px; }
 .gallery a:hover { color:var(--mint); }
+.seasonal { margin-top:30px; }
+.gallery h3,.episode h3 { overflow:hidden; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+.hero h1 { overflow-wrap:anywhere; text-wrap:balance; }
+.hero .meta { flex-wrap:wrap; }
+.watch-grid aside { max-height:85vh; overflow-y:auto; scrollbar-width:thin; }
 .backdrop { position:fixed; inset:0; z-index:5; background:#05091dcc; backdrop-filter:blur(5px); }
 .search-dialog { position:fixed; top:20%; left:50%; transform:translateX(-50%); width:min(90%,500px); background:var(--panel); padding:26px; border-radius:18px; z-index:6; }
 .search-dialog input { flex:1; min-width:0; padding:0 16px; border-radius:10px; background:#0c1019; }
@@ -109,6 +114,9 @@ aside .ep-body small { font-size:12px; }
   .episode { gap:12px; }
 }
 @media(max-width:720px) {
+  .seasonal .gallery { grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px 12px; }
+  .seasonal .gallery h3 { font-size:14px; }
+  .seasonal .gallery p { font-size:12px; }
   body { padding-bottom:calc(62px + env(safe-area-inset-bottom)); }
   .top>.wrap { height:60px; }
   .brand { font-size:23px; }

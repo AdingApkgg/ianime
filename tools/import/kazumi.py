@@ -57,11 +57,12 @@ def lookup(anilist_id, hour):
     return json.loads(raw)["data"]["Media"]
 
 
-def verify_japan(series):
+def verify_japan(series, item=None):
     identity = series.get("anilist_id")
     if type(identity) is not int or identity <= 0 or not series.get("native_title"):
         raise ValueError("仅接收提供 AniList ID 和原名的日本动画")
-    item = lookup(identity, int(time.time() // 3600))
+    if item is None:
+        item = lookup(identity, int(time.time() // 3600))
     if (not item or item["id"] != identity or item["countryOfOrigin"] != "JP"
             or item["startDate"]["year"] != series["year"]
             or item["title"]["native"] != series["native_title"]):
@@ -93,6 +94,10 @@ def snapshot(ref, slot):
         if response.status_code != 200:
             raise ValueError(f"规则库 HTTP {response.status_code}")
         buf = response.raw.read(4194305)
+    return parse_snapshot(buf)
+
+
+def parse_snapshot(buf):
     if len(buf) > 4194304:
         raise ValueError("规则快照过大")
     files = {}
@@ -228,18 +233,34 @@ def search(rule, hosts, keyword):
 
 
 def normalize(title):
-    return "".join(unicodedata.normalize("NFKC", title).split()).casefold()
+    text = "".join(unicodedata.normalize("NFKC", title).split()).casefold()
+    # bangumi-data 给季度、分割放送标记加括号。保留标记及数字，避免混季。
+    text = re.sub(r"\((第[一二三四五六七八九十\d]+(?:季|期|クール))\)", r"\1", text)
+    def ordinal(m):
+        raw = m[1]
+        return "season" + (raw if raw.isdigit() else str("零一二三四五六七八九十".index(raw)))
+    return re.sub(r"第(\d+|[一二三四五六七八九十])[季期](?=$|第\d+クール$)", ordinal, text)
 
 
 def match_source(cfg, rule):
     keyword = cfg.get("keyword", cfg["series"]["title"])
+    keywords = [keyword]
+    if "_identity" in cfg and not cfg.get("keyword"):
+        # 译名可能不同。仅检索两个不同关键词，结果仍要求完整标题唯一匹配。
+        def term(title):
+            return re.split(r"第[一二三四五六七八九十\d]+[季期]|[：:，,！!？?]| (?:[Ss]eason|Part) ", title)[0].strip() or title
+        keywords = list(dict.fromkeys(term(t) for t in [keyword, *cfg.get("aliases", [])]
+                       if t != cfg["series"]["native_title"] or t == keyword))[:2]
     titles = {normalize(t) for t in (cfg["series"]["title"], cfg["series"]["native_title"],
                                      *cfg.get("aliases", []))}
-    matches = {s for n, s in search(rule, cfg["site_hosts"], keyword)
-               if normalize(n) in titles and (not cfg.get("source") or s == str(cfg["source"]))}
-    if len(matches) != 1:
-        raise ValueError("未唯一匹配作品，请核对标题、季度及来源 ID")
-    return matches.pop()
+    for word in keywords:
+        matches = {s for n, s in search(rule, cfg["site_hosts"], word)
+                   if normalize(n) in titles and (not cfg.get("source") or s == str(cfg["source"]))}
+        if len(matches) == 1:
+            return matches.pop()
+        if matches:
+            break
+    raise ValueError("未唯一匹配作品，请核对标题、季度及来源 ID")
 
 
 def api_roads(spec, data):
@@ -352,6 +373,8 @@ def media_link(cfg, link, depth=0):
 
 def episodes(cfg, rule, identity):
     source = match_source(cfg, rule)
+    if "_identity" in cfg:
+        cfg = {**cfg, "source": source}
     by_number = defaultdict(list)
     for number, road, url in episode_links(cfg, rule, source):
         if identity["episodes"] and number > identity["episodes"]:

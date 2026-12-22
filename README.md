@@ -2,7 +2,7 @@
 
 在线动漫站。支持番剧检索、追番、分集播放、切换线路、断点续播和自动连播。观看进度保存在浏览器中。采集器把来源、元数据、线路和任务状态写入 PostgreSQL，视频只在线读取。
 
-只收录日本动画。默认配置检索 [《葬送的芙莉莲》第一季](https://frieren-anime.jp/) 的前两集，通过 [AniList 条目 154587](https://anilist.co/anime/154587) 复核日本产地、日文原名和首播年份。元数据无法确认时暂停本次更新，保留已经核验的旧版。升级前未标明产地的记录保留在数据库，不进入公开目录、详情或播放接口。
+只收录日本动画。示例配置覆盖 [《葬送的芙莉莲》第一季](https://frieren-anime.jp/story/1st/) 第 1 至 28 集和当季新番，通过 [AniList](https://anilist.co/anime/154587) 复核日本产地、日文原名和首播年份。元数据无法确认时暂停本次更新，保留已经核验的旧版。升级前未标明产地的记录保留在数据库，不进入公开目录、详情或播放接口。
 
 ## 运行 GitHub Actions 交付包
 
@@ -18,14 +18,14 @@ export DATABASE_URL='postgresql://localhost/ianime'
 ./ianime-api
 ```
 
-在第二个终端进入解压后的 `ianime` 目录，让采集器连接同一数据库。使用具备 Chromium 沙箱支持的非 root 用户。首次运行用 `--enable-new` 登记并监测仓库来源。常驻运行每 10 秒检查调度，默认每 6 小时重新核验来源。
+在第二个终端进入解压后的 `ianime` 目录，让采集器连接同一数据库。使用具备 Chromium 沙箱支持的非 root 用户。首次运行用 `--enable-new` 登记并监测仓库来源。保留该选项持续接入新番，已手动暂停的来源保持暂停。
 
 ```sh
 export DATABASE_URL='postgresql://localhost/ianime'
 python3 -m venv .venv
 .venv/bin/pip install -r tools/import/requirements.txt
 .venv/bin/playwright install chromium
-.venv/bin/python tools/import/worker.py --enable-new tools/import/frieren.json
+.venv/bin/python tools/import/worker.py --enable-new tools/import/season.json tools/import/frieren.json
 ```
 
 在第三个终端进入 `ianime/apps/web` 运行 `bun server.ts`。访问 [首页](http://127.0.0.1:3000/)、[播放第 1 集](http://127.0.0.1:3000/anime/frieren/1) 或 [采集管理](http://127.0.0.1:3000/dash/anime)。管理令牌只在当前页面内使用。对外服务请使用 HTTPS。
@@ -36,14 +36,25 @@ python3 -m venv .venv
 | `API_ORIGIN` | Web 访问 API 的地址，默认 `http://127.0.0.1:8080` |
 | `HOST`、`PORT` | Bun Web 监听地址和端口，默认 `127.0.0.1`、`3000` |
 | `IANIME_MEDIA_PROXY` | Bun 访问镜像的可选代理，采集器使用标准 `HTTPS_PROXY` 环境变量 |
-| `IANIME_RULE_PROXY` | 专用于访问 KazumiRules 的可选代理，未配置时使用进程网络设置 |
+| `IANIME_RULE_PROXY` | 访问 KazumiRules、bangumi-data 的可选代理，未配置时使用进程网络设置 |
+| `IANIME_SITE_PROXY` | 采集时可选的本机 HTTP 代理。仅支持回环地址，向代理请求连接已经检查过的公网 IP，保留 TLS 校验 |
 | `MEDIA_DIR` | 仅用于独立测试的公开样片目录。未设置时 API 关闭本地媒体路由 |
+
+## 当季发现与追更
+
+[季度配置](tools/import/season.json) 按日本时间切换冬、春、夏、秋四季。每 15 分钟刷新 AniList 放送进度，只选择日本出品、非成人、已经播出的 TV、TV_SHORT 和 ONA。缺少时长或已播证据时等待下次刷新。按 AniList ID 或唯一日文原名从 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 补译名。同名冲突、季数不符或源站指明其他产地时不自动合并。
+
+当季默认在 KazumiRules 索引中使用 GiriGiri、量子、DM84 三套规则，按作品和规则分别调度。常驻进程每 10 秒检查到期任务，新番每小时检查一次，芙莉莲每 6 小时检查一次。跨季连载继续追踪。分集从最新已播集向前补，未匹配或未通过解码的集数不会出现在前台。首页展示当季已入库的作品，后台可查已播、待补和下次放送时间。
+
+季度配置可按 AniList ID 指定额外的 `aliases` 或按集指定 `episode_info`。例如 [《佐佐木与文鸟小哔》第二季第 1 集](https://www.hulu.jp/sasaki-and-peeps-season2?season_id=1535294) 是 47 分钟加长集，[《僵尸搜寻中》第 9 集](https://tver.jp/episodes/epe6vmdl41) 的发行页标注 24 分钟。分集设置只覆盖该集的预期时长，仍须通过解码与跳转检查。
+
+增量模式 `incremental: true` 下，每集独立验证并提交。默认 24 小时内跳过已经成功的集数，可以用 `refresh_hours` 调整。单次更新用 `--once`，需要对已入库分集提前重新解码时加 `--recheck`。搜索无结果或单集探测失败时保留已有线路。外部源可能临时失效，追更依赖采集进程持续运行。
 
 ## 使用 Kazumi 规则
 
 采集器参照 [Kazumi 的 XPath 规则](https://kazumi.app/docs/rules/develop-rules/)、[API 解析](https://github.com/Predidit/Kazumi/blob/main/lib/services/plugin/api_rule_strategy.dart) 和 [WebView 视频嗅探](https://kazumi.app/docs/architecture/video-parser/)。示例的 `discover` 设为 `repository`，从 [KazumiRules](https://github.com/Predidit/KazumiRules) 的同一份快照读取根目录规则文件，包含上游已弃用的旧规则。旧站可能已换域或停止维护。只跟踪官方发布的规则时改用 `index`。移除 `discover` 则只检查手动配置的 `rules`。
 
-自动发现时，`rules` 按规则名提供额外约束和优先级。示例保留 GiriGiri 和量子的作品 ID、域名和线路。其他来源从规则声明的站点检索，不会把源站片库整个导入。先核验 AniList 日本产地、原名和年份，再完整匹配片名与话号。每个来源只录用一条覆盖第 1 集至 `max_episode` 的线路，遇到与已有来源相同的媒体地址就尝试下一条。所有指定集均须在独立浏览器环境中实际解码、符合预期时长且能跳转续播，整批通过后在同一事务中发布。失败保留上次成功记录，后台可查看未接入原因与上次通过的清晰度。
+自动发现时，`rules` 按规则名提供额外约束和优先级。示例保留 GiriGiri 和量子的作品 ID、域名和线路。其他来源从规则声明的站点检索。先核验 AniList 日本产地、原名和年份，再完整匹配片名与话号。遇到与已有来源相同的媒体地址就尝试下一条。所有发布的集数均须在独立浏览器环境中实际解码、符合预期时长且能跳转续播。关闭增量模式或执行 `--audit` 时，要求同一条线路覆盖第 1 集至 `max_episode` 且全部通过。后台可查看未接入原因与上次通过的清晰度。
 
 ```sh
 .venv/bin/python tools/import/worker.py --list-rules
@@ -63,7 +74,7 @@ python3 -m venv .venv
 - `site_hosts` 和 `media_hosts` 分别限制采集页面和媒体探测允许访问的 HTTPS 域名。只配置可使用的公开来源，播放地址对浏览器可见。HLS 需要跨域支持。不要在地址中放入私密凭据。
 - 搜索默认使用站内标题，可设 `keyword` 和 `aliases`。按规范化后的完整标题匹配。多条同名结果可用 `source` 限定来源 ID 或链接。`checks` 逐项校验 API 详情字段，`roads` 选择线路。分集按数字、话号或 `episode_pattern` 的第一个捕获组识别。
 - 支持 XPath、表单、API、JSON 路径、分隔符和嵌套分集。静态解析可读取 video、source、公开播放器 JSON、单层 iframe，或用 `media_pattern` 的第一个捕获组限时匹配地址。
-- 自动发现或手动开启 `webview: true` 时，直链优先。规则开启 `useWebview` 的播放页由 Playwright Chromium 执行，观察 iframe、video、source 和网络请求。新上下文用项目的 hls.js 或原生 MP4 试播，不携带来源页面的登录态。源码运行需先在 `apps/web` 完成 `bun install --frozen-lockfile`。采集环境需要直连公网 HTTPS，浏览器与发现过程的站点请求经过临时本地通道，限制为公网 443 端口。规则仓库可另配代理。需要验证码、访问被拒、仅在原站可播的来源不会自动接入。
+- 自动发现或手动开启 `webview: true` 时，直链优先。规则开启 `useWebview` 的播放页由 Playwright Chromium 执行，观察 iframe、video、source 和网络请求。新上下文用项目的 hls.js 或原生 MP4 试播，不携带来源页面的登录态。源码运行需先在 `apps/web` 完成 `bun install --frozen-lockfile`。浏览器与发现过程的站点请求经过临时本地通道，限制为公网 443 端口。需要验证码、访问被拒、仅在原站可播的来源不会自动接入。
 - 现有 [MacCMS 配置](tools/import/maccms.example.json) 也需要通过日漫校验。旧来源配置缺失 AniList ID 或日文原名时不会继续发布。
 
 来源默认暂停，首次登记传 `--enable-new` 或在后台启用。加 `--once` 可立即检查一次所有启用来源。后台可以启停采集、排队同步、失败重试、上下架番剧和单集、开关线路。暂停采集保留已有内容，重新采集不会恢复人工下架的条目。
@@ -105,6 +116,8 @@ cargo run --locked -p ianime-api -- --openapi > packages/openapi.json
 ```
 
 [CI](.github/workflows/ci.yml) 使用隔离测试库、模拟双源和本地生成的两集《海风列车》，不依赖外部片源在线。用 `/usr/bin/python3 scripts/film.py` 生成 720p 和 480p HLS 需要 FFmpeg、PyGObject、librsvg 和 Pillow。安装 Python Playwright 和 Chromium 后，指定空白测试数据库运行 `bash scripts/smoke.sh`，会写入演示数据并验证打包后的实播、慢网、自动切线、重试、续播和连播。`scripts/check_online.py` 用于已运行的隔离验收环境，需要默认两集双源数据和 `PORT`、`IANIME_ADMIN_TOKEN`、`EVIDENCE`。它检查桌面或 `MOBILE=1` 模拟视口下的实际解码、手动切换、模拟媒体错误后自动换线和刷新续播。`IANIME_TEST_DEMO=1` 仅供样片隔离测试使用。
+
+在隔离库中运行 `PORT=3000 EVIDENCE=已有输出目录 python3 scripts/check_season.py` 可核验首页、季度列表、28 集站内起播与跳转，再抽查三部新番。可用 `CHECK_KEYS=1,14,28` 单独复测指定集。脚本仅保留截图和解码结果。
 
 PR 和 main 均执行检查。仅 main 验收通过后交付 Linux 压缩包及 SHA-256 校验文件。工作流不连接生产环境。
 

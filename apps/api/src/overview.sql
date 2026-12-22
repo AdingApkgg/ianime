@@ -1,4 +1,7 @@
 SELECT jsonb_build_object(
+  'seasonal', COALESCE((
+      SELECT jsonb_agg(to_jsonb(w) ORDER BY w.next_air_at, w.anilist_id) FROM season_watch w
+  ), '[]'),
   'sources', COALESCE((
       SELECT jsonb_agg(to_jsonb(src) ORDER BY id) FROM anime_source src
   ), '[]'),

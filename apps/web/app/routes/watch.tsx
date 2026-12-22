@@ -26,6 +26,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
   useEffect(() => setMounted(true), []);
   const ep = episodes[index];
   const next = episodes[index+1];
+  const adjacent = next && Number(next.episode_key) === Number(ep.episode_key) + 1;
   const nextPath = next && watchPath(series.slug, next.episode_key);
   const poster = <img alt="" className="screen" src={ep.thumbnail} />;
   return <div className="wrap theater">
@@ -35,7 +36,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
         <Suspense fallback={poster}>
           {mounted ? <Player key={watchPath(series.slug, ep.episode_key)}
             episode={ep} slug={series.slug} lines={sources}
-            onEnd={() => { if (auto && nextPath) navigate(nextPath); }}
+            onEnd={() => { if (auto && nextPath && adjacent) navigate(nextPath); }}
           /> : poster}
         </Suspense>
         <div className="watch-title">
@@ -50,12 +51,12 @@ export default function Watch({loaderData}: Route.ComponentProps) {
       </section>
       <aside>
         <div className="section-title"><ListVideo size={20}/><h2>选集</h2>
-          <span className="ml-auto text-sm text-slate-400">全 {episodes.length} 集</span>
+          <span className="ml-auto text-sm text-slate-400">已收录 {episodes.length} 集</span>
         </div>
         {episodes.map(e => <EpisodeLink key={e.episode_key} ep={e} slug={series.slug} active={e === ep}/>)}
         <div className="between">
           <label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)} /> 自动连播</label>
-          {nextPath && <Link to={nextPath}>下一集 <SkipForward size={15}/></Link>}
+          {nextPath && <Link to={nextPath}>{adjacent ? "下一集" : "跳到"+next.label} <SkipForward size={15}/></Link>}
         </div>
       </aside>
     </div>

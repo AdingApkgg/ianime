@@ -87,11 +87,18 @@ export interface components {
             /** Format: int64 */
             episode_count: number;
             homepage?: string | null;
+            /** Format: int32 */
+            latest_episode: number;
             license_url?: string | null;
+            /** Format: int64 */
+            next_air_at?: number | null;
+            season_name?: string | null;
             slug: string;
             synopsis: string;
             tags: string[];
             title: string;
+            /** Format: int32 */
+            total_episodes?: number | null;
             /** Format: int32 */
             year: number;
         };

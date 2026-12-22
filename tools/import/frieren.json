@@ -1,7 +1,8 @@
 {
   "discover": "repository",
   "interval_minutes": 360,
-  "max_episode": 2,
+  "max_episode": 28,
+  "incremental": true,
   "series": {
     "slug": "frieren",
     "anilist_id": 154587,
@@ -18,7 +19,9 @@
     "1": {"title": "冒险的结束", "duration_seconds": 1561, "synopsis": "勇者一行凯旋，与同伴约定五十年后再看流星雨。",
           "thumbnail": "https://img1.ak.crunchyroll.com/i/spire1-tmb/0a540e01e5d00a998a241d1ea23181ad1695991424_full.jpg"},
     "2": {"title": "不一定要是魔法", "duration_seconds": 1561, "synopsis": "芙莉莲收下菲伦为徒，继续寻找记忆中的花。",
-          "thumbnail": "https://img1.ak.crunchyroll.com/i/spire1-tmb/747ed837208f39c176f3bf2b21e619cf1695997330_full.jpg"}
+          "thumbnail": "https://img1.ak.crunchyroll.com/i/spire1-tmb/747ed837208f39c176f3bf2b21e619cf1695997330_full.jpg"},
+    "3": {"title": "杀人魔法", "duration_seconds": 1471},
+    "4": {"title": "灵魂长眠之地", "duration_seconds": 1561}
   },
   "rules": [
     {

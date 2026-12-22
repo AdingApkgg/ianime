@@ -3,6 +3,7 @@ import base64
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import ipaddress
+import os
 import re
 import secrets
 import select
@@ -21,12 +22,38 @@ def public_url(url):
         return False
 
 
+def upstream(proxy, ip):
+    """只把已审核的数字地址交给本机 HTTP 代理，TLS 仍由请求方校验原始域名。"""
+    url = urlsplit(proxy)
+    if (url.scheme != "http" or url.hostname not in ("127.0.0.1", "::1") or not url.port
+            or url.username or url.path not in ("", "/") or url.query or url.fragment):
+        raise OSError("请指定本机 HTTP 代理")
+    sock = socket.create_connection((url.hostname, url.port), timeout=7)
+    endpoint = f"[{ip}]:443" if ip.version == 6 else f"{ip}:443"
+    try:
+        sock.sendall(f"CONNECT {endpoint} HTTP/1.1\r\nHost: {endpoint}\r\n\r\n".encode("ascii"))
+        response = bytearray()
+        while not response.endswith(b"\r\n\r\n"):
+            block = sock.recv(1024)
+            if not block or len(response) > 8192:
+                raise OSError("代理握手失败")
+            response.extend(block)
+        if response.split(None, 2)[1:2] != [b"200"]:
+            raise OSError("代理连接失败")
+        return sock
+    except OSError:
+        sock.close()
+        raise
+
+
 def connect(host):
     # 用本次解析的地址发起 TCP 连接，不将域名交给下层再次解析。
     for family, kind, proto, _, addr in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(addr[0])
         if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local:
             continue
+        if proxy := os.getenv("IANIME_SITE_PROXY"):
+            return upstream(proxy, ip)
         sock = socket.socket(family, kind, proto)
         sock.settimeout(6)
         try:

@@ -1,0 +1,23 @@
+{
+  "seasonal": true,
+  "interval_minutes": 60,
+  "aliases": {
+    "185756": ["转生贵族凭鉴定技能扭转人生 第三季"],
+    "195539": ["赛博朋克：边缘行者 第二季"],
+    "198727": ["弹珠汽水瓶里的千岁同学 Part 2"],
+    "199068": ["新网球王子 U-17世界杯 决赛成员决定战"],
+    "204011": ["PSYREN 决战游戏"],
+    "206814": ["七龙珠超：比鲁斯"],
+    "209219": ["转生成哥布林有问题吗？"],
+    "216557": ["青蛙军曹☆"]
+  },
+  "episode_info": {
+    "176314": {"1": {"duration_seconds": 2820}},
+    "199007": {"9": {"duration_seconds": 1440}}
+  },
+  "rules": [
+    {"rule":"giriGiriLove", "name":"GiriGiri", "priority":10, "roads":["chs","cht"]},
+    {"rule":"lzizy", "name":"量子", "priority":20, "roads":["lzm3u8"]},
+    {"rule":"DM84", "priority":30}
+  ]
+}

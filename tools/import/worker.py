@@ -13,6 +13,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import kazumi
+import season
 from public_net import public_network
 import webview
 from archive_source import check_stream, maccms, resolve
@@ -147,13 +148,79 @@ def start_job(db, sid, ep):
             updated_at=now(),last_error=NULL""", (sid, str(ep["number"]), ep["title"]))
 
 
-def sync(db, cfg):
+def publish_verified(db, cfg, ep, evidence):
+    """分集原子发布。缺集、失败或暂停不影响其他集已发布的版本。"""
+    sid, number = cfg["id"], ep["number"]
+    if (number != evidence["episode"] or number < 1 or number > cfg["max_episode"]
+            or evidence["height"] <= 0 or evidence["frames"] < 2):
+        raise ValueError("分集解码记录无效")
+    with db.transaction():
+        enabled, previous = db.execute(
+            "SELECT enabled, playback_probe FROM anime_source WHERE id=%s FOR UPDATE", (sid,)).fetchone()
+        if not enabled:
+            return False
+        start_job(db, sid, ep)
+        publish(db, cfg, ep)
+        passed = {p["episode"]: p for p in previous or []}
+        passed[number] = {k: evidence[k] for k in ("episode","mode","height","duration","frames")}
+        db.execute("UPDATE anime_source SET playback_probe=%s WHERE id=%s",
+                   (Jsonb([passed[i] for i in sorted(passed)]), sid))
+    return True
+
+
+def incremental(db, cfg, rule, identity, exclude, force=False):
+    sid = cfg["id"]
+    ready = {} if force else dict(db.execute("""
+        SELECT episode_key::int, episode_id FROM import_job WHERE source_id=%s AND state='ready'
+        AND updated_at > now() - interval '1 hour' * %s""", (sid, cfg.get("refresh_hours", 24))))
+    own = dict(db.execute("""SELECT l.manifest,e.sort_order FROM playback_line l
+        JOIN episode e ON l.episode_id=e.id WHERE l.provider=%s""", (sid,)))
+    errors = []
+    with public_network() as (proxy, browser_proxy):
+        token = kazumi.site_proxy.set(proxy)
+        try:
+            items = list(kazumi.episodes(cfg, rule, identity))
+            pending = [e for e in reversed(items) if e["number"] not in ready]
+            if not pending:
+                return []
+            with webview.browser_session(browser_proxy) as browser:
+                for ep in pending:
+                    if not db.execute("SELECT enabled FROM anime_source WHERE id=%s", (sid,)).fetchone()[0]:
+                        break
+                    number = ep["number"]
+                    report = []
+                    try:
+                        used = exclude | {url for url, num in own.items() if num != number}
+                        resolved = webview.resolve(browser, cfg, rule, [ep], report, used, episode_number=number)[0]
+                        if not publish_verified(db, cfg, resolved, report[-1]):
+                            break
+                        own[resolved["lines"][0]["manifest"]] = number
+                        print(sid, number, "decoded", flush=True)
+                    except Exception as exc:
+                        msg = reason(exc)
+                        errors.append(f"{number} · {msg}")
+                        with db.transaction():
+                            start_job(db, sid, ep)
+                            db.execute("""UPDATE import_job SET state='failed',last_error=%s,updated_at=now()
+                                WHERE source_id=%s AND episode_key=%s""", (msg, sid, str(number)))
+                        if isinstance(exc, webview.Blocked):
+                            break
+        finally:
+            kazumi.site_proxy.reset(token)
+    return errors
+
+
+def identity_for(cfg):
+    return kazumi.verify_japan(cfg["series"], cfg["_identity"] if isinstance(cfg, season.SeasonSource) else None)
+
+
+def sync(db, cfg, force=False):
     sid = cfg["id"]
     errors = []
     db.execute("""UPDATE anime_source SET last_run_at=now(),last_error=NULL,
         next_run_at=now()+interval '1 minute'*interval_minutes WHERE id=%s""", (sid,))
     try:
-        identity = kazumi.verify_japan(cfg["series"])
+        identity = identity_for(cfg)
         if cfg["kind"] == "kazumi":
             rule, digest = kazumi.load_rule(cfg)
             db.execute("""UPDATE anime_source SET rule_version=%s,search_mode=%s,chapter_mode=%s,rule_digest=%s
@@ -163,9 +230,13 @@ def sync(db, cfg):
                 used = db.execute("""SELECT l.manifest FROM playback_line l JOIN episode e ON l.episode_id=e.id
                     JOIN series s ON e.series_id=s.id WHERE s.slug=%s AND l.provider IS DISTINCT FROM %s""",
                                   (cfg["series"]["slug"], sid))
-                items = probe(cfg, rule, identity, report, {row[0] for row in used})
-                publish_batch(db, cfg, items, report)
-                print(sid, len(items), "episodes decoded", flush=True)
+                exclude = {row[0] for row in used}
+                if cfg.get("incremental"):
+                    errors.extend(incremental(db, cfg, rule, identity, exclude, force))
+                else:
+                    items = probe(cfg, rule, identity, report, exclude)
+                    publish_batch(db, cfg, items, report)
+                    print(sid, len(items), "episodes decoded", flush=True)
                 items = []
             else:
                 items = kazumi.episodes(cfg, rule, identity)
@@ -210,7 +281,7 @@ def sync(db, cfg):
     return not errors
 
 
-def run(cfg, enable_new, once):
+def run(cfg, enable_new, once, recheck=False):
     try:
         with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, connect_timeout=6) as db:
             enabled, due = register(db, cfg, enable_new)
@@ -222,7 +293,7 @@ def run(cfg, enable_new, once):
             if not once and not db.execute("SELECT enabled AND next_run_at<=now() FROM anime_source WHERE id=%s",
                                            (cfg["id"],)).fetchone()[0]:
                 return True
-            return sync(db, cfg)
+            return sync(db, cfg, force=recheck)
     except Exception as exc:
         print(cfg.get("id"), reason(exc), flush=True)
         return False
@@ -237,6 +308,13 @@ def due_configs(configs):
     return [cfg for cfg in configs if cfg["id"] not in idle]
 
 
+def load_configs(path, preview=False):
+    raw = path.read_text(encoding="utf-8-sig")
+    if json.loads(raw).get("seasonal"):
+        return season.discover(raw, int(time.time()//900), preview)
+    return kazumi.expand(path)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("configs", type=Path, nargs="*")
@@ -244,8 +322,11 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true", help="检查日漫身份和规则匹配结果，不入库")
     parser.add_argument("--audit", action="store_true", help="逐源检查日漫匹配和浏览器解码，不入库")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--recheck", action="store_true", help="单次采集时重新解码近期已通过的集数")
     parser.add_argument("--enable-new", action="store_true", help="只启用首次登记的来源")
     args = parser.parse_args()
+    if args.recheck and not args.once:
+        parser.error("--recheck 必须配合 --once 使用")
     if args.list_rules:
         for entry in kazumi.catalog("main", 0).values():
             print(entry["name"], entry["version"])
@@ -256,9 +337,9 @@ if __name__ == "__main__":
         failed = False
         for path in args.configs:
             seen = set()
-            for cfg in kazumi.expand(path):
+            for cfg in load_configs(path, preview=True):
                 try:
-                    identity = kazumi.verify_japan(cfg["series"])
+                    identity = identity_for(cfg)
                     rule, _ = kazumi.load_rule(cfg)
                     if args.audit:
                         report = []
@@ -285,13 +366,17 @@ if __name__ == "__main__":
                     failed = True
         raise SystemExit(int(failed))
     with ThreadPoolExecutor(max_workers=4) as pool:
+        retry_at = {}
         while True:
             configs = []
             ok = []
             for path in args.configs:
+                if retry_at.get(path, 0) > time.monotonic():
+                    continue
                 try:
-                    configs.extend(kazumi.expand(path))
+                    configs.extend(load_configs(path))
                 except Exception as exc:
+                    retry_at[path] = time.monotonic() + 900
                     print(path.name, reason(exc), flush=True)
                     ok.append(False)
             if configs and not args.once:
@@ -303,7 +388,7 @@ if __name__ == "__main__":
             # 先让索引内的源取得相同的播放地址，再检查上游已弃用的规则。
             for indexed in (True, False):
                 group = [cfg for cfg in configs if (cfg.get("_entry", True) is not None) == indexed]
-                ok.extend(pool.map(lambda cfg: run(cfg, args.enable_new, args.once), group))
+                ok.extend(pool.map(lambda cfg: run(cfg, args.enable_new, args.once, args.recheck), group))
             if args.once:
                 raise SystemExit(0 if all(ok) else 1)
             time.sleep(10)

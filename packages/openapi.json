@@ -224,7 +224,8 @@
           "year",
           "tags",
           "artwork",
-          "episode_count"
+          "episode_count",
+          "latest_episode"
         ],
         "properties": {
           "artwork": {
@@ -246,7 +247,24 @@
               "null"
             ]
           },
+          "latest_episode": {
+            "type": "integer",
+            "format": "int32"
+          },
           "license_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "next_air_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "season_name": {
             "type": [
               "string",
               "null"
@@ -266,6 +284,13 @@
           },
           "title": {
             "type": "string"
+          },
+          "total_episodes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           },
           "year": {
             "type": "integer",

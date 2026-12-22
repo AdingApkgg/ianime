@@ -14,7 +14,9 @@ type Job = {source_id:string; episode_key:string; title:string; state:string; at
 type Line = {id:number; name:string; quality:string; enabled:boolean; available:boolean};
 type Entry = {id:number; title:string; label:string; key:string; published:boolean; lines:Line[]};
 type Show = {id:number; slug:string; title:string; published:boolean; anilist_id:number|null; country_code:string|null; episodes:Entry[]};
-type Data = { sources:Source[]; jobs:Job[]; catalog:Show[] };
+type Season = {anilist_id:number;native_title:string;season_name:string;aired:number;total_episodes:number|null;
+  next_air_at:number|null;finished:boolean};
+type Data = { sources:Source[]; jobs:Job[]; catalog:Show[]; seasonal:Season[] };
 type Command = { type:"source"|"sync"|"line"|"series"|"episode"; id:string|number; enabled?:boolean };
 const states: Record<string,string> = {pending:"待处理", running:"检查中", ready:"已入库", failed:"失败"};
 const stamp = (at:string|null) => at ? new Date(at).toLocaleString("zh-CN",{hour12:false}) : "尚未连接";
@@ -24,6 +26,7 @@ export default function Admin() {
   const [data,setData] = useState<Data|null>(null);
   const [notice,setNotice] = useState("");
   const [busy,setBusy] = useState(false);
+  const [filter,setFilter] = useState("");
   const generation = useRef(0);
   const refresh = useCallback(async (key:string, change?:Command) => {
     if (!key) return;
@@ -66,8 +69,11 @@ export default function Admin() {
     </form>
     <p role="status">{notice || "令牌仅在当前页面有效"}</p>
   </section>;
-  const selected = data.sources.filter(s=>s.rule_indexed == null || s.playback_probe);
-  const pending = data.sources.filter(s=>s.rule_indexed != null && !s.playback_probe);
+  const sources = data.sources.filter(s=>!filter || s.slug===filter);
+  const selected = sources.filter(s=>s.rule_indexed == null || s.playback_probe);
+  const pending = sources.filter(s=>s.rule_indexed != null && !s.playback_probe);
+  const jobs = data.jobs.filter(j=>!filter||sources.some(s=>s.id===j.source_id));
+  const catalog = data.catalog.filter(s=>!filter||s.slug===filter);
   const sourceRow = (s:Source) => <div key={s.id} className="row">
     <div className="grow"><b>{s.name}</b> · {s.kind === "kazumi" ? "Kazumi" : s.kind}
       {s.rule_indexed != null && (s.rule_indexed ? " · 索引内" : " · 未列入索引")}
@@ -88,7 +94,25 @@ export default function Admin() {
         <button onClick={()=>{generation.current++;setBusy(false);setToken("");setData(null);setNotice("");}}>退出</button></div>
     </div>
     <p role="status">{notice}</p>
-    <h2><Activity size={20}/> 在线来源 <small>{selected.length} / {data.sources.length} 已接入</small></h2>
+    {data.seasonal.length>0 && <>
+      <h2>季度追更 <small>{data.seasonal.length} 部跟踪中</small></h2>
+      <select aria-label="筛选番剧" className="max-w-full bg-slate-800 p-3 rounded-lg" value={filter}
+        onChange={e=>setFilter(e.target.value)}>
+        <option value="">全部番剧</option>
+        {data.catalog.map(s=><option key={s.slug} value={s.slug}>{s.title}</option>)}
+      </select>
+      <details className="my-4"><summary className="cursor-pointer">放送进度与待补集数</summary>
+        {data.seasonal.map(w=>{
+          const show=data.catalog.find(s=>s.anilist_id===w.anilist_id);
+          if (filter && (show?.slug ?? "anilist-"+w.anilist_id)!==filter) return null;
+          const ready=show?.episodes.filter(ep=>ep.lines.some(l=>l.available)).length??0;
+          return <div className="row" key={w.anilist_id}><span className="grow">{show?.title??w.native_title}</span>
+            <small>{w.season_name} · 已播 {w.aired} · 已采 {ready} · 待补 {Math.max(0,w.aired-ready)}</small>
+            <small>{w.next_air_at?stamp(new Date(w.next_air_at*1000).toISOString()):w.finished?"已完结":"等待排期"}</small></div>
+        })}
+      </details>
+    </>}
+    <h2><Activity size={20}/> 在线来源 <small>{selected.length} / {sources.length} 已接入</small></h2>
     <p>仅收录 AniList 标记为日本出品的动画。<a className="admin-link" href="https://github.com/Predidit/KazumiRules">Kazumi 规则库 ↗</a></p>
     {!data.sources.length && <p>尚无来源，启动采集器登记配置。</p>}
     {selected.map(sourceRow)}
@@ -96,14 +120,14 @@ export default function Admin() {
       <summary className="cursor-pointer">未接入的规则 · {pending.length}</summary>
       {pending.map(sourceRow)}
     </details>}
-    <h2>最近任务 <small>{data.jobs.length}</small></h2>
-    {data.jobs.map(j=><div className="row" key={j.source_id+"/"+j.episode_key}>
+    <h2>最近任务 <small>{jobs.length}</small></h2>
+    {jobs.map(j=><div className="row" key={j.source_id+"/"+j.episode_key}>
       <span className="grow">{j.source_id} · 第 {j.episode_key} 集 · {j.title}</span>
       <small>已检查 {j.attempts} 次</small><b>{states[j.state]}</b>
       {j.last_error && <strong>{j.last_error}</strong>}
     </div>)}
-    <h2>番剧与线路 <small>{data.catalog.length} 部</small></h2>
-    {data.catalog.map(s=>s.country_code !== "JP" || !s.anilist_id ? <article key={s.id}>
+    <h2>番剧与线路 <small>{catalog.length} 部</small></h2>
+    {catalog.map(s=>s.country_code !== "JP" || !s.anilist_id ? <article key={s.id}>
       <div className="row"><span className="grow">{s.title}</span><small>未通过日漫校验，前台不可见</small></div>
     </article> : <article key={s.id}>
       <div className="row"><Link className="grow" to={"/anime/"+s.slug}>{s.title} ↗</Link>
