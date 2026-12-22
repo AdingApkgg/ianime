@@ -169,16 +169,46 @@
       "PlaybackLine": {
         "type": "object",
         "required": [
+          "id",
           "name",
           "quality",
           "manifest"
         ],
         "properties": {
+          "asset_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "byte_length": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "license_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "manifest": {
             "type": "string"
           },
           "name": {
             "type": "string"
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "quality": {
             "type": "string"
@@ -200,9 +230,27 @@
           "artwork": {
             "type": "string"
           },
+          "credit": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "episode_count": {
             "type": "integer",
             "format": "int64"
+          },
+          "homepage": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "license_url": {
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "slug": {
             "type": "string"

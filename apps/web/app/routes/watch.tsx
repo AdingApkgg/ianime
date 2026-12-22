@@ -43,6 +43,10 @@ export default function Watch({loaderData}: Route.ComponentProps) {
           <Follow slug={series.slug}/>
         </div>
         <p>{ep.synopsis}</p>
+        {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
+          {series.license_url && <a href={series.license_url}>原作许可</a>}
+          {sources[0].origin && <a href={sources[0].origin}>来源</a>}
+        </div>}
       </section>
       <aside>
         <div className="section-title"><ListVideo size={20}/><h2>选集</h2>

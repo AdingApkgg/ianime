@@ -1,0 +1,24 @@
+{
+  "id": "example-feed",
+  "kind": "maccms",
+  "name": "示例来源",
+  "endpoint": "https://feed.example.invalid/api.php/provide/vod/",
+  "vod_id": 123,
+  "expected_title": "示例番剧",
+  "groups": ["hls", "mp4"],
+  "hosts": ["media.example.invalid"],
+  "interval_minutes": 60,
+  "priority": 20,
+  "duration_seconds": 1440,
+  "duration_by_episode": {"1": 1490},
+  "series": {
+    "slug": "example",
+    "title": "示例番剧",
+    "year": 2026,
+    "tags": ["科幻"],
+    "synopsis": "请填写作品简介。",
+    "credit": "请填写发行方和署名。",
+    "homepage": "https://example.invalid/",
+    "artwork": "https://example.invalid/poster.jpg"
+  }
+}

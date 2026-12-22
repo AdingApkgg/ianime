@@ -1,3 +1,5 @@
+mod admin;
+
 use axum::{
     Json, Router,
     extract::{Path, State},
@@ -19,6 +21,9 @@ struct Series {
     tags: Vec<String>,
     artwork: String,
     episode_count: i64,
+    credit: Option<String>,
+    homepage: Option<String>,
+    license_url: Option<String>,
 }
 
 #[derive(Serialize, FromRow, ToSchema)]
@@ -39,9 +44,14 @@ struct Detail {
 
 #[derive(Serialize, FromRow, ToSchema)]
 struct PlaybackLine {
+    id: i32,
+    asset_key: Option<String>,
+    byte_length: Option<i64>,
     name: String,
     quality: String,
     manifest: String,
+    origin: Option<String>,
+    license_url: Option<String>,
 }
 
 #[derive(OpenApi)]
@@ -119,10 +129,10 @@ async fn playback(
     Path((slug, key)): Path<(String, String)>,
 ) -> Result<Json<Vec<PlaybackLine>>, StatusCode> {
     let lines = sqlx::query_as::<_, PlaybackLine>(
-        "SELECT l.name, l.quality, l.manifest FROM playback_line l
+        "SELECT l.id, l.asset_key, l.byte_length, l.name, l.quality, l.manifest, l.origin, l.license_url FROM playback_line l
          JOIN playable_episode e ON l.episode_id = e.id
          JOIN series s ON e.series_id = s.id
-         WHERE s.slug = $1 AND e.episode_key = $2 AND l.enabled
+         WHERE s.slug = $1 AND e.episode_key = $2 AND l.enabled AND l.available
          ORDER BY l.priority, l.id",
     )
     .bind(slug)
@@ -164,15 +174,22 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/api/openapi.json", get(|| async { Json(Spec::openapi()) }))
         .route("/api/v1/series", get(catalog))
         .route("/api/v1/series/{slug}", get(detail))
-        .route("/api/v1/series/{slug}/episodes/{key}/lines", get(playback))
-        .with_state(pool);
+        .route("/api/v1/series/{slug}/episodes/{key}/lines", get(playback));
+    if let Ok(secret) = env::var("IANIME_ADMIN_TOKEN") {
+        if secret.len() < 32 || !secret.bytes().all(|c| c.is_ascii_graphic()) {
+            return Err(
+                "IANIME_ADMIN_TOKEN must contain at least 32 printable ASCII characters".into(),
+            );
+        }
+        app = app.nest("/api/admin", admin::router(secret));
+    }
     if let Ok(directory) = env::var("MEDIA_DIR") {
         app = app.nest_service("/media", ServeDir::new(directory));
     }
     let bind = env::var("API_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&bind).await?;
     println!("ianime API listening on {bind}");
-    axum::serve(listener, app)
+    axum::serve(listener, app.with_state(pool))
         .with_graceful_shutdown(async {
             let _ = tokio::signal::ctrl_c().await;
         })

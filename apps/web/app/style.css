@@ -1,5 +1,23 @@
 @import "tailwindcss";
 
+.credits { display:flex; flex-wrap:wrap; gap:14px; margin-top:20px; color:#99a9bf; font-size:13px; }
+.credits a:hover,.admin a:hover { color:var(--mint); }
+.admin { padding-block:36px; min-height:65vh; }
+.admin h1 { font-size:25px; font-weight:700; color:white; }
+.admin h2 { display:flex; gap:10px; align-items:center; margin:30px 0 15px; font-size:19px; }
+.admin .row { display:flex; gap:15px; padding:14px 18px; align-items:center; flex-wrap:wrap; }
+.admin>.row,.admin article { margin:8px 0; border-radius:14px; background:var(--panel); }
+.admin .entry { border-top:1px solid #ffffff17; }
+.admin .entry .row+.row { padding-block:6px; padding-left:30px; }
+.admin small,.admin p { font-size:13px; color:var(--muted); line-height:1.9; }
+.admin strong { color:#ffab99; font-size:14px; }
+.admin b,.admin svg { color:var(--mint); }
+.admin .primary svg { color:currentColor; }
+.admin input { background:var(--panel); padding:10px 16px; border-radius:11px; }
+.admin-action { border-radius:8px; background:#78eed615; color:var(--mint); padding:7px 11px; font-size:14px; }
+.admin-action:hover { background:#78eed62c; }
+.admin-action:disabled { opacity:.45; }
+
 :root { color-scheme:dark; --mint:#78eed6; --ink:#0c1019; --muted:#a6afc0; --panel:#161c29; }
 body { margin:0; background:var(--ink); color:#f4f7fd; font-family:Inter, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif; }
 button,a { transition:color .2s, background .2s, transform .2s; }

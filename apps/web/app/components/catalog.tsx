@@ -42,7 +42,7 @@ export function Showcase({ data, home = false }: {data: Detail; home?: boolean})
         <div className="eyebrow"><span />{home ? "本期精选" : "番剧详情"}</div>
         <h1>{home ? <Link to={"/anime/" + series.slug}>{series.title}</Link> : series.title}</h1>
         <div className="meta">
-          <span>{series.year}</span><span>全 {series.episode_count} 集</span>
+          <span>{series.year}</span><span>已收录 {series.episode_count} 集</span>
           {series.tags.map(tag => <Link key={tag} to={"/library?q=" + encodeURIComponent(tag)}>{tag}</Link>)}
         </div>
         <p>{series.synopsis}</p>
@@ -62,6 +62,8 @@ export function Showcase({ data, home = false }: {data: Detail; home?: boolean})
       </div>
       <div className="episodes">{(reverse ? [...episodes].reverse() : episodes).map(ep =>
         <EpisodeLink key={ep.episode_key} slug={series.slug} ep={ep} />)}</div>
+      {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
+        {series.license_url && <a href={series.license_url}>原作许可</a>}</div>}
       {home && <Link className="more" to={"/anime/" + series.slug}>查看番剧详情 <ChevronRight size={16}/></Link>}
     </section>
   </>;

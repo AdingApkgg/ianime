@@ -70,14 +70,24 @@ export interface components {
             title: string;
         };
         PlaybackLine: {
+            asset_key?: string | null;
+            /** Format: int64 */
+            byte_length?: number | null;
+            /** Format: int32 */
+            id: number;
+            license_url?: string | null;
             manifest: string;
             name: string;
+            origin?: string | null;
             quality: string;
         };
         Series: {
             artwork: string;
+            credit?: string | null;
             /** Format: int64 */
             episode_count: number;
+            homepage?: string | null;
+            license_url?: string | null;
             slug: string;
             synopsis: string;
             tags: string[];

@@ -1,4 +1,5 @@
 import { createRequestHandler, type ServerBuild } from "react-router";
+import { online } from "./online";
 
 const path = "./build/server/index.js";
 const build = await import(path) as ServerBuild;
@@ -7,16 +8,26 @@ const api = process.env.API_ORIGIN || "http://127.0.0.1:8080";
 const files = new Set(new Bun.Glob("**/*").scanSync({ cwd: "./build/client", onlyFiles: true }));
 
 const server = Bun.serve({
+  idleTimeout: 60,
+  maxRequestBodySize: 8192,
   hostname: process.env.HOST || "127.0.0.1",
   port: Number(process.env.PORT || 3000),
   async fetch(request) {
     const { pathname, search } = new URL(request.url);
+    if (pathname.startsWith("/online/")) {
+      return online(request, api).catch(() => new Response(null, {status:502}));
+    }
     if (pathname.startsWith("/media/") || pathname.startsWith("/api/")) {
-      if (!["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });
+      const admin = pathname === "/api/admin/control" || pathname === "/api/admin/overview";
+      const write = pathname === "/api/admin/control" && request.method === "POST";
+      if (!write && !["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });
       const headers = new Headers();
+      if (admin) headers.set("authorization", request.headers.get("authorization") ?? "");
+      if (write) headers.set("content-type","application/json");
       const range = request.headers.get("range");
       if (range) headers.set("range", range);
-      return fetch(api + pathname + search, { method: request.method, headers, redirect: "manual" })
+      return fetch(api + pathname + search, { method: request.method, headers, redirect: "manual",
+        body: write ? await request.text() : undefined })
         .catch(() => new Response(null, { status: 502 }));
     }
     if (files.has(pathname.slice(1))) {

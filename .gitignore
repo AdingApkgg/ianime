@@ -2,6 +2,9 @@
 .env
 .env.*
 !.env.example
+/sources/
+tools/import/*.local.json
+.venv/
 
 # Build output and dependencies
 node_modules/

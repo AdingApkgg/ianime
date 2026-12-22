@@ -1,0 +1,38 @@
+{
+  "id": "morevna-archive",
+  "name": "Internet Archive · 英语",
+  "kind": "archive",
+  "interval_minutes": 360,
+  "priority": 10,
+  "series": {
+    "slug": "morevna",
+    "title": "Morevna",
+    "year": 2016,
+    "tags": [
+      "科幻",
+      "冒险",
+      "赛博朋克"
+    ],
+    "synopsis": "玛丽娅离开宅邸去参加摩托车聚会，独自留下的伊万无意间揭开了深藏地下的秘密。",
+    "credit": "Morevna Project · Konstantin Dmitriev 等，英语版，原始画面和音轨。",
+    "homepage": "https://morevnaproject.org/anime/",
+    "license": "https://creativecommons.org/licenses/by-sa/4.0/",
+    "artwork": "https://archive.org/services/img/morevna-ep.-4-0-2-english"
+  },
+  "episodes": [
+    {
+      "number": 3,
+      "title": "地下的秘密",
+      "synopsis": "玛丽娅出门后，伊万发现了一扇不该打开的门。",
+      "item": "morevna-ep.-3-0-2-english",
+      "sha1": "c7389806a9d5a798bfd8571e9aa056b4767bd4d1"
+    },
+    {
+      "number": 4,
+      "title": "不死者",
+      "synopsis": "伊万必须面对自己的选择，也第一次直面真正的敌人。",
+      "item": "morevna-ep.-4-0-2-english",
+      "sha1": "6115544c116c04ba60385114fee142a6ab3dc170"
+    }
+  ]
+}
