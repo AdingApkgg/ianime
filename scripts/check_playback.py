@@ -1,0 +1,148 @@
+"""在独立测试库验证 SSR、双线路 HLS 真播、续播、连播与慢网。"""
+import json
+import os
+import time
+from pathlib import Path
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright, expect
+
+OUT = Path(os.environ["EVIDENCE"])
+WEB = os.environ["WEB_URL"]
+SHOW = "/anime/sea-train"
+API = WEB + "/api/v1/series/sea-train"
+results = []
+
+
+def get(url):
+    with urlopen(url, timeout=10) as response:
+        return json.load(response)
+
+
+def validate_api():
+    detail = get(API)
+    assert detail["series"]["episode_count"] == 2
+    assert [e["episode_key"] for e in detail["episodes"]] == ["1", "2"]
+    manifests = set()
+    for key in [1, 2]:
+        lines = get(f"{API}/episodes/{key}/lines")
+        assert len(lines) == 2
+        manifests.update(line["manifest"] for line in lines)
+    assert len(manifests) == 4
+    with urlopen(WEB + SHOW, timeout=10) as response:
+        assert "海风列车" in response.read().decode()
+
+
+def playing(page, height, minimum=0.5):
+    page.wait_for_function("""([h, t]) => {
+      const v = document.querySelector('video');
+      return v && !v.paused && v.videoHeight === h && v.currentTime > t && v.readyState >= 2;
+    }""", arg=[height, minimum], timeout=30000)
+    start = page.locator("video").evaluate("v => v.currentTime")
+    page.wait_for_function("t => document.querySelector('video').currentTime > t + .5", arg=start, timeout=12000)
+    end = page.locator("video").evaluate("v => v.currentTime")
+    assert end < start + 5
+    record = [page.url, height, round(start, 2), round(end, 2)]
+    print("PLAY", record, flush=True)
+    results.append(record)
+    return end
+
+
+def check(browser, mobile):
+    kind = "mobile" if mobile else "desktop"
+    view = {"width": 390, "height": 844} if mobile else {"width": 1440, "height": 960}
+    context = browser.new_context(viewport=view, is_mobile=mobile, has_touch=mobile)
+    page = context.new_page()
+    page.set_default_timeout(12000)
+    errors, segments = [], []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.on("console", lambda msg: print("console:", msg.text[:300]) if msg.type == "error" else None)
+    page.on("response", lambda r: segments.append(r.url) if ".ts" in r.url and r.ok else None)
+    try:
+        page.goto(WEB, wait_until="networkidle")
+        page.screenshot(path=OUT / f"{kind}-home.png", full_page=True)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.get_by_role("button", name="追番", exact=True).click()
+        expect(page.get_by_role("button", name="已追番")).to_be_visible()
+        page.get_by_role("link", name="查看番剧详情").click()
+        page.wait_for_url(WEB + SHOW)
+        page.get_by_role("link", name="立即播放").click()
+        page.wait_for_url(WEB + SHOW + "/1")
+        playing(page, 720)
+        page.screenshot(path=OUT / f"{kind}-player.png", full_page=True)
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.locator("video").evaluate("v => v.currentTime = 7")
+        before = playing(page, 720, 7)
+        page.get_by_role("button", name="线路 2").click()
+        after = playing(page, 480, before - .35)
+        assert after - before < 4, "切线时间异常"
+        page.locator("video").evaluate("v => v.pause()")
+        page.reload()
+        resumed = playing(page, 720, after - .35)
+        assert resumed - after < 4, "刷新续播时间异常"
+        page.locator("video").evaluate("v => v.currentTime = v.duration - 1.5")
+        page.wait_for_url(WEB + SHOW + "/2")
+        playing(page, 720)
+        page.get_by_role("button", name="线路 2").click()
+        playing(page, 480)
+        for key in [1, 2]:
+            for line in ["a", "b"]:
+                assert any(f"/sea-train/{key}/{line}/" in s for s in segments)
+        page.locator("video").evaluate("v => v.currentTime = v.duration - 1")
+        page.wait_for_function("() => document.querySelector('video').ended")
+        assert page.url == WEB + SHOW + "/2"
+        assert not errors, errors
+    except Exception:
+        print("errors", errors, "segments", segments[-5:])
+        print(page.locator("body").inner_text()[:450])
+        page.screenshot(path=OUT / f"{kind}-failure.png", full_page=True)
+        raise
+    finally:
+        context.close()
+
+
+def slow_and_offline(browser):
+    context = browser.new_context()
+    page = context.new_page()
+    session = context.new_cdp_session(page)
+    session.send("Network.enable")
+    session.send("Network.emulateNetworkConditions", {
+        "offline": False, "latency": 70, "downloadThroughput": 300*1024, "uploadThroughput": 300*1024})
+    requests = []
+    page.on("request", lambda r: requests.append(r.url) if r.url.endswith(".ts") else None)
+    started = time.monotonic()
+    page.goto(WEB + SHOW + "/1")
+    playing(page, 720)
+    assert requests and requests.count(requests[0]) == 1, requests
+    print("300 KB/s, first segment requests: 1, elapsed:", round(time.monotonic()-started, 2), flush=True)
+    context.close()
+    context = browser.new_context()
+    page = context.new_page()
+    page.on("pageerror", lambda e: print("page error", e, flush=True))
+    page.on("response", lambda r: print(r.status, r.url, flush=True) if ".m3u8" in r.url else None)
+    page.route("**/1/a/index.m3u8", lambda r: r.fulfill(status=404))
+    page.goto(WEB + SHOW + "/1")
+    expect(page.get_by_text("当前线路播放失败")).to_be_visible(timeout=20000)
+    page.unroute("**/1/a/index.m3u8")
+    page.get_by_role("button", name="重试", exact=True).click()
+    playing(page, 720)
+    page.route("**/1/a/index.m3u8", lambda r: r.fulfill(status=404))
+    page.reload()
+    expect(page.get_by_text("当前线路播放失败")).to_be_visible(timeout=20000)
+    page.get_by_role("button", name="线路 2").click()
+    playing(page, 480)
+    context.close()
+
+
+if __name__ == "__main__":
+    validate_api()
+    with sync_playwright() as driver:
+        browser = driver.chromium.launch()
+        try:
+            check(browser, False)
+            check(browser, True)
+            slow_and_offline(browser)
+        finally:
+            browser.close()
+    (OUT / "playback.json").write_text(json.dumps(results, indent=2))
+    print("PASS: playback, resume, switch, autoplay, throttling, fallback")

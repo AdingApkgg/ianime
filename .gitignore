@@ -12,3 +12,9 @@ target/
 # Local files
 .DS_Store
 *.log
+
+# Generated content
+/media/
+.react-router/
+__pycache__/
+/verification/

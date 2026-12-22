@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# 将当前构建打成 Linux 交付包。只在新目录中打包，避免混入旧版本文件。
+set -euo pipefail
+out="${1:?需要输出目录}"
+mkdir -p "$out"
+root="$out/ianime"
+mkdir "$root"
+mkdir -p "$root/apps/web" "$root/scripts"
+cp README.md LICENSE "$root/"
+cp "${API_BIN:-target/release/ianime-api}" "$root/ianime-api"
+cp -R media "$root/"
+cp -R apps/web/{build,bun.lock,package.json,server.ts} "$root/apps/web/"
+cp scripts/{smoke.sh,check_playback.py} "$root/scripts/"
+(cd "$root/apps/web" && bun install --production --frozen-lockfile)
+tar -C "$out" -czf "$out/ianime-linux-x64.tar.gz" ianime
+(cd "$out" && sha256sum ianime-linux-x64.tar.gz > ianime-linux-x64.tar.gz.sha256)
