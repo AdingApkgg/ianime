@@ -12,6 +12,8 @@
 .admin small,.admin p { font-size:13px; color:var(--muted); line-height:1.9; }
 .admin strong { color:#ffab99; font-size:14px; }
 .admin b,.admin svg { color:var(--mint); }
+.admin-link { color:var(--mint); font-size:13px; }
+.admin .grow { overflow-wrap:anywhere; min-width:0; }
 .admin .primary svg { color:currentColor; }
 .admin input { background:var(--panel); padding:10px 16px; border-radius:11px; }
 .admin-action { border-radius:8px; background:#78eed615; color:var(--mint); padding:7px 11px; font-size:14px; }

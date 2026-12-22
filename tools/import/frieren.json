@@ -1,0 +1,46 @@
+{
+  "interval_minutes": 360,
+  "max_episode": 2,
+  "series": {
+    "slug": "frieren",
+    "anilist_id": 154587,
+    "title": "葬送的芙莉莲",
+    "native_title": "葬送のフリーレン",
+    "year": 2023,
+    "tags": ["日漫", "冒险", "奇幻"],
+    "synopsis": "讨伐魔王的旅程结束后，精灵魔法使芙莉莲又踏上了旅途。这次，她想读懂曾经与她并肩旅行的人。",
+    "credit": "© 山田鐘人・アベツカサ／小学館／「葬送のフリーレン」製作委員会",
+    "homepage": "https://frieren-anime.jp/",
+    "artwork": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/154587-ivXNJ23SM1xB.jpg"
+  },
+  "episode_info": {
+    "1": {"title": "冒险的结束", "duration_seconds": 1561, "synopsis": "勇者一行凯旋，与同伴约定五十年后再看流星雨。",
+          "thumbnail": "https://img1.ak.crunchyroll.com/i/spire1-tmb/0a540e01e5d00a998a241d1ea23181ad1695991424_full.jpg"},
+    "2": {"title": "不一定要是魔法", "duration_seconds": 1561, "synopsis": "芙莉莲收下菲伦为徒，继续寻找记忆中的花。",
+          "thumbnail": "https://img1.ak.crunchyroll.com/i/spire1-tmb/747ed837208f39c176f3bf2b21e619cf1695997330_full.jpg"}
+  },
+  "rules": [
+    {
+      "rule": "giriGiriLove",
+      "id": "frieren-giri",
+      "name": "GiriGiri",
+      "source": "25524",
+      "priority": 10,
+      "roads": ["chs"],
+      "checks": {"$.info.vod_id": 25524, "$.info.vod_year": 2023, "$.info.vod_name": "葬送的芙莉莲"},
+      "site_hosts": ["ani.girigirilove.com", "m3u8.girigirilove.com", "pl.girigirilove.com"],
+      "media_hosts": ["ana.girigirilove.com"]
+    },
+    {
+      "rule": "lzizy",
+      "id": "frieren-lz",
+      "name": "量子",
+      "source": "72500",
+      "priority": 20,
+      "roads": ["lzm3u8"],
+      "checks": {"$.list[0].vod_id": 72500, "$.list[0].vod_area": "日本", "$.list[0].vod_year": 2023},
+      "site_hosts": ["lzizy.net"],
+      "media_hosts": ["v.cdnlz14.com"]
+    }
+  ]
+}

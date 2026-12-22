@@ -6,6 +6,7 @@ export API_BIND="${API_BIND:-127.0.0.1:18080}" PORT="${PORT:-13000}"
 export API_ORIGIN="http://$API_BIND" MEDIA_DIR="${MEDIA_DIR:-$PWD/media}"
 export HOST=127.0.0.1 WEB_URL="http://127.0.0.1:$PORT"
 export EVIDENCE="${EVIDENCE:-$PWD/verification}"
+export IANIME_TEST_DEMO=1
 mkdir -p "$EVIDENCE"
 binary="${API_BIN:-target/debug/ianime-api}"
 "$binary" --seed-demo

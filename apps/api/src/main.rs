@@ -153,7 +153,16 @@ async fn main() -> Result<(), Box<dyn Error>> {
         println!("{}", Spec::openapi().to_pretty_json()?);
         return Ok(());
     }
+    let demo = env::var("IANIME_TEST_DEMO").as_deref() == Ok("1");
     let pool = PgPoolOptions::new()
+        .after_connect(move |conn, _| {
+            Box::pin(async move {
+                if demo {
+                    sqlx::query("SET ianime.demo = 'on'").execute(conn).await?;
+                }
+                Ok(())
+            })
+        })
         .max_connections(8)
         .connect(&env::var("DATABASE_URL")?)
         .await?;
@@ -210,6 +219,12 @@ mod tests {
         let state = || State(pool.clone());
         let key = || Path(("sea-train".into(), "1".into()));
         let slug = || Path("sea-train".into());
+        assert!(catalog(state()).await.unwrap().0.is_empty());
+        assert!(detail(state(), slug()).await.is_err());
+        assert!(playback(state(), key()).await.is_err());
+        sqlx::query("UPDATE series SET country_code='JP', anilist_id=1")
+            .execute(&pool)
+            .await?;
         sqlx::query("UPDATE playback_line SET enabled = false WHERE priority = 1")
             .execute(&pool)
             .await?;

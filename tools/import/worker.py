@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 import psycopg
 
+import kazumi
 from archive_source import check_stream, maccms, resolve
 
 
@@ -22,14 +23,15 @@ def register(db, cfg, enable_new):
     if not re.fullmatch("[a-z0-9-]+", series["slug"]):
         raise ValueError("无效的番剧标识")
     row = db.execute("""
-        INSERT INTO anime_source(id, name, kind, slug, enabled, interval_minutes, last_poll_at)
-        VALUES (%s,%s,%s,%s,%s,%s,now())
+        INSERT INTO anime_source(id, name, kind, slug, enabled, interval_minutes, last_poll_at, rule_name)
+        VALUES (%s,%s,%s,%s,%s,%s,now(),%s)
         ON CONFLICT (id) DO UPDATE SET name=excluded.name, interval_minutes=excluded.interval_minutes,
             last_poll_at=now()
         WHERE anime_source.slug=excluded.slug AND anime_source.kind=excluded.kind
+            AND anime_source.rule_name IS NOT DISTINCT FROM excluded.rule_name
         RETURNING enabled, next_run_at <= now()
         """, (cfg["id"], cfg["name"], cfg["kind"], series["slug"], enable_new,
-              cfg["interval_minutes"])).fetchone()
+              cfg["interval_minutes"], cfg.get("rule"))).fetchone()
     if not row:
         raise ValueError("来源 ID 已绑定到其它作品或接口")
     return row
@@ -46,19 +48,25 @@ def publish(db, cfg, ep):
             return
         # 同一 slug 必须由运营明确映射。已有发布状态与人工下架操作优先。
         row = db.execute("""
-            INSERT INTO series(slug,title,year,tags,synopsis,artwork,source_id,credit,homepage,license_url,published)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true)
-            ON CONFLICT (slug) DO UPDATE SET slug=excluded.slug
+            INSERT INTO series(slug,title,year,tags,synopsis,artwork,source_id,credit,homepage,license_url,published,
+                anilist_id,country_code)
+            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true,%s,'JP')
+            ON CONFLICT (slug) DO UPDATE SET anilist_id=excluded.anilist_id,country_code=excluded.country_code,
+                artwork=excluded.artwork, synopsis=excluded.synopsis, tags=excluded.tags, credit=excluded.credit,
+                homepage=excluded.homepage, license_url=excluded.license_url
             WHERE series.source_id IS NOT NULL AND series.title=excluded.title AND series.year=excluded.year
+                AND (series.anilist_id IS NULL OR series.anilist_id=excluded.anilist_id)
             RETURNING id
             """, (series["slug"], series["title"], series["year"], series["tags"], series["synopsis"],
-                  series["artwork"], sid, series["credit"], series["homepage"], series.get("license"))).fetchone()
+                  series["artwork"], sid, series["credit"], series["homepage"], series.get("license"),
+                  series["anilist_id"])).fetchone()
         if not row:
             raise ValueError("站内番剧映射冲突，需人工确认")
         episode = db.execute("""
             INSERT INTO episode(series_id,episode_key,sort_order,label,title,synopsis,thumbnail,duration_seconds,published)
             VALUES (%s,%s,%s,%s,%s,%s,%s,%s,true)
-            ON CONFLICT (series_id,episode_key) DO UPDATE SET episode_key=excluded.episode_key
+            ON CONFLICT (series_id,episode_key) DO UPDATE SET thumbnail=excluded.thumbnail,
+                title=excluded.title, synopsis=excluded.synopsis
             WHERE abs(episode.duration_seconds - excluded.duration_seconds) <= 2
             RETURNING id
             """, (row[0], key, ep["number"], f"第 {key} 集", ep["title"], ep["synopsis"],
@@ -108,11 +116,20 @@ def sync(db, cfg):
     db.execute("""UPDATE anime_source SET last_run_at=now(),last_error=NULL,
         next_run_at=now()+interval '1 minute'*interval_minutes WHERE id=%s""", (sid,))
     try:
-        items = cfg["episodes"] if cfg["kind"] == "archive" else maccms(cfg)
+        identity = kazumi.verify_japan(cfg["series"])
+        if cfg["kind"] == "kazumi":
+            rule, digest = kazumi.load_rule(cfg)
+            db.execute("""UPDATE anime_source SET rule_version=%s,search_mode=%s,chapter_mode=%s,rule_digest=%s
+                          WHERE id=%s""", (rule["version"], rule["searchMode"], rule["chapterMode"], digest, sid))
+            items = kazumi.episodes(cfg, rule, identity)
+        else:
+            items = cfg["episodes"] if cfg["kind"] == "archive" else maccms(cfg)
         for ep in items:
             if not db.execute("SELECT enabled FROM anime_source WHERE id=%s", (sid,)).fetchone()[0]:
                 break
             key = str(ep["number"])
+            if identity.get("episodes") and ep["number"] > identity["episodes"]:
+                continue
             db.execute("""INSERT INTO import_job(source_id,episode_key,title,state,attempts)
                 VALUES (%s,%s,%s,'running',1) ON CONFLICT(source_id,episode_key)
                 DO UPDATE SET title=excluded.title,state='running',attempts=import_job.attempts+1,
@@ -121,8 +138,13 @@ def sync(db, cfg):
                 if cfg["kind"] == "archive":
                     ep = resolve(cfg, ep)
                 else:
+                    if cfg["kind"] == "kazumi":
+                        ep = kazumi.playable(cfg, ep)
                     for line in ep["lines"]:
-                        check_stream(line)
+                        if cfg["kind"] == "kazumi" and line["quality"] == "HLS":
+                            kazumi.check_hls(line["manifest"], cfg["media_hosts"])
+                        else:
+                            check_stream(line)
                 publish(db, cfg, ep)
                 print(sid, key, len(ep["lines"]), "lines checked", flush=True)
             except Exception as exc:
@@ -142,9 +164,8 @@ def sync(db, cfg):
     return not errors
 
 
-def run(path, enable_new, once):
+def run(cfg, enable_new, once):
     try:
-        cfg = json.loads(path.read_text())
         with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, connect_timeout=6) as db:
             enabled, due = register(db, cfg, enable_new)
             if not enabled or not (once or due):
@@ -157,19 +178,55 @@ def run(path, enable_new, once):
                 return True
             return sync(db, cfg)
     except Exception as exc:
-        print(path.name, reason(exc), flush=True)
+        print(cfg.get("id"), reason(exc), flush=True)
         return False
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("configs", type=Path, nargs="+")
+    parser.add_argument("configs", type=Path, nargs="*")
+    parser.add_argument("--list-rules", action="store_true", help="列出 KazumiRules 已发布的规则")
+    parser.add_argument("--preview", action="store_true", help="检查日漫身份和规则匹配结果，不入库")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--enable-new", action="store_true", help="只启用首次登记的来源")
     args = parser.parse_args()
+    if args.list_rules:
+        for entry in kazumi.catalog("main", 0).values():
+            print(entry["name"], entry["version"])
+        raise SystemExit(0)
+    if not args.configs:
+        parser.error("请指定来源配置文件")
+    if args.preview:
+        failed = False
+        for path in args.configs:
+            for cfg in kazumi.expand(path):
+                try:
+                    identity = kazumi.verify_japan(cfg["series"])
+                    rule, _ = kazumi.load_rule(cfg)
+                    source = kazumi.match_source(cfg, rule)
+                    counts = {}
+                    for number, _, _ in kazumi.episode_links(cfg, rule, source):
+                        if not identity["episodes"] or number <= identity["episodes"]:
+                            counts[number] = counts.get(number, 0) + 1
+                    if not counts:
+                        raise ValueError("没有匹配到正片")
+                    print(cfg["id"], rule["version"], rule["searchMode"], rule["chapterMode"],
+                          identity["title"]["native"], counts)
+                except Exception as exc:
+                    print(cfg["id"], reason(exc))
+                    failed = True
+        raise SystemExit(int(failed))
     with ThreadPoolExecutor(max_workers=4) as pool:
         while True:
-            ok = list(pool.map(lambda p: run(p, args.enable_new, args.once), args.configs))
+            configs = []
+            ok = []
+            for path in args.configs:
+                try:
+                    configs.extend(kazumi.expand(path))
+                except Exception as exc:
+                    print(path.name, reason(exc), flush=True)
+                    ok.append(False)
+            ok.extend(pool.map(lambda cfg: run(cfg, args.enable_new, args.once), configs))
             if args.once:
                 raise SystemExit(0 if all(ok) else 1)
             time.sleep(10)

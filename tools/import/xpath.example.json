@@ -1,0 +1,24 @@
+{
+  "interval_minutes": 360,
+  "max_episode": 2,
+  "series": {
+    "slug": "frieren",
+    "anilist_id": 154587,
+    "title": "葬送的芙莉莲",
+    "native_title": "葬送のフリーレン",
+    "year": 2023
+  },
+  "rules": [
+    {
+      "id": "preview-dm84",
+      "rule": "DM84",
+      "site_hosts": ["dm84.top"],
+      "episode_pattern": "(?:第)?([0-9]+)(?:集)?"
+    },
+    {
+      "id": "preview-mifun",
+      "rule": "mifun",
+      "site_hosts": ["ios.mifun.org"]
+    }
+  ]
+}

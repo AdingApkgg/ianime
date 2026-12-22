@@ -83,6 +83,8 @@ def maccms(config):
     record = next((x for x in records if str(x["vod_id"]) == str(config["vod_id"])), None)
     if not record or record["vod_name"].strip() != config["expected_title"]:
         raise ValueError("来源作品身份变化，需人工确认")
+    if record.get("vod_area") and record["vod_area"].strip() not in ("日本", "JP", "Japan"):
+        raise ValueError("来源产地与日本动画不符")
     by_number = {}
     for group, links in zip(record["vod_play_from"].split("$$$"),
                             record["vod_play_url"].split("$$$"), strict=True):

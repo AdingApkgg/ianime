@@ -14,6 +14,8 @@
   "series": {
     "slug": "example",
     "title": "示例番剧",
+    "anilist_id": 0,
+    "native_title": "请填写 AniList 原名",
     "year": 2026,
     "tags": ["科幻"],
     "synopsis": "请填写作品简介。",

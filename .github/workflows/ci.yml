@@ -60,7 +60,7 @@ jobs:
       - name: Verify online ingestion and database controls
         run: |
           target/release/ianime-api --seed-demo
-          python3 tools/import/test_import.py
+          python3 -m unittest discover -s tools/import -p 'test_*.py' -v
       - name: Verify OpenAPI and TypeScript 7
         run: |
           target/release/ianime-api --openapi > packages/openapi.json

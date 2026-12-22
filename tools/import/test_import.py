@@ -7,7 +7,8 @@ import psycopg
 
 import worker
 
-SERIES = {"slug":"ci-import", "title":"同步测试", "year":2026, "synopsis":"", "tags":[],
+SERIES = {"slug":"ci-import", "title":"同步测试", "year":2026, "anilist_id":123, "native_title":"テスト",
+          "synopsis":"", "tags":[],
           "artwork":"https://fixture.invalid/art", "homepage":"https://fixture.invalid/info",
           "credit":"fixture"}
 
@@ -24,9 +25,43 @@ def result(name):
 
 
 class ImportTest(unittest.TestCase):
+    @patch("kazumi.lookup")
+    @patch("kazumi.fetch")
+    @patch("worker.check_stream")
+    def test_japan_gate_and_rule_import(self, probe, fetch, lookup):
+        cfg = {**feed("jp"), "kind":"kazumi", "rule":"sample", "site_hosts":["fixture.invalid"],
+               "media_hosts":["fixture.invalid"]}
+        identity = {"id":123, "title":{"native":"テスト"}, "countryOfOrigin":"CN",
+                    "startDate":{"year":2026}, "duration":1, "episodes":2}
+        lookup.return_value = identity
+        with psycopg.connect(os.environ["DATABASE_URL"]) as db, db.transaction(force_rollback=True):
+            worker.register(db, cfg, True)
+            self.assertFalse(worker.sync(db, cfg))
+            fetch.assert_not_called()
+            self.assertFalse(db.execute("SELECT 1 FROM series WHERE slug='ci-import'").fetchone())
+            identity["countryOfOrigin"] = "JP"
+            fetch.side_effect = [
+                '[{"name":"sample","version":"1"}]',
+                '{"api":"5","name":"sample","type":"anime","version":"1","baseURL":"https://fixture.invalid/",'
+                '"searchURL":"https://fixture.invalid/s?q=@keyword","searchList":"//li","searchName":"//a",'
+                '"searchResult":"//a","chapterRoads":"//ul","chapterResult":"//a"}',
+                '<li><a href="/title">同步测试</a></li>',
+                '<ul><a href="/ep1.mp4">第01集</a><a href="/ep3.mp4">第03集</a></ul>']
+            self.assertTrue(worker.sync(db, cfg))
+            self.assertEqual(probe.call_count, 1)
+            self.assertEqual(db.execute("""SELECT s.country_code, s.anilist_id, e.episode_key, p.rule_version
+                         FROM series s JOIN playable_episode e ON e.series_id=s.id
+                         JOIN anime_source p ON s.source_id=p.id WHERE s.slug='ci-import'""").fetchall(),
+                             [("JP",123,"1","1")])
+            db.execute("UPDATE series SET country_code=NULL WHERE slug='ci-import'")
+            self.assertFalse(db.execute("""SELECT 1 FROM series s JOIN playable_episode e ON e.series_id=s.id
+                                           WHERE s.slug='ci-import'""").fetchone())
+
+    @patch("kazumi.lookup", return_value={"id":123, "countryOfOrigin":"JP", "startDate":{"year":2026},
+                                         "title":{"native":"テスト"}})
     @patch("worker.check_stream")
     @patch("archive_source.metadata")
-    def test_two_sources(self, metadata, check):
+    def test_two_sources(self, metadata, check, lookup):
         with psycopg.connect(os.environ["DATABASE_URL"]) as db, db.transaction(force_rollback=True):
             for name in ("a","b","a"):
                 cfg = feed(name)
