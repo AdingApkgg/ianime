@@ -125,13 +125,16 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
     el.addEventListener("seeking", progress);
     el.addEventListener("playing", progress);
     window.addEventListener("pagehide", flush);
-    if (/\.mp4(?:$|[?#])/i.test(src) || el.canPlayType("application/vnd.apple.mpegurl")) {
+    if (line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src))) {
       el.src = src;
     } else if (Hls.isSupported()) {
+      // 与采集器的解码检查保持一致。部分浏览器声明原生支持 HLS，却无法播放跨域分片。
       engine = new Hls();
       engine.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
       engine.attachMedia(el);
       engine.loadSource(src);
+    } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
+      el.src = src;
     } else fail();
     return () => {
       retired = true;
@@ -147,7 +150,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       el.removeAttribute("src");
       el.load();
     };
-  }, [attempt, src, slug, episode.episode_key]);
+  }, [attempt, src, line.quality, slug, episode.episode_key]);
 
   return <>
     <div className="screen">

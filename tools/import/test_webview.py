@@ -1,0 +1,95 @@
+"""规则范围、播放门槛、网络隔离和事务回归。"""
+import json
+import os
+from pathlib import Path
+import socket
+import unittest
+from unittest.mock import patch
+
+import psycopg
+
+import kazumi as k
+import public_net
+import webview
+import worker
+
+CONFIG = Path(__file__).with_name("frieren.json")
+RULE = {"name": "test", "type": "anime", "version": "1", "api": "9", "useWebview": True,
+        "baseURL": "https://example.invalid/"}
+CFG = {"id": "test-discovery", "kind": "kazumi", "name": "sample", "rule": "test",
+       "interval_minutes": 60, "max_episode": 2, "discover": "repository",
+       "_raw": json.dumps(RULE), "_entry": None, "site_hosts": ["example.invalid"],
+       "series": {**json.loads(CONFIG.read_text())["series"], "slug": "ci-webview", "anilist_id": 999987}}
+ITEMS = [{"number": n, "title": str(n), "duration": 1561, "synopsis": "", "thumbnail": "https://example.invalid/img",
+          "links": [("1", f"https://example.invalid/play/{n}"), ("2", f"https://example.invalid/next/{n}")]}
+         for n in (1, 2)]
+
+
+class ProbeTest(unittest.TestCase):
+    @patch("kazumi.snapshot")
+    def test_expansion(self, snapshot):
+        snapshot.return_value = ({"giriGiriLove": {"version": "3"}},
+                                 {"giriGiriLove": "{}", "test": json.dumps(RULE)})
+        first, second = k.expand(CONFIG)
+        self.assertEqual(first["id"], "frieren-giri")
+        self.assertIsNone(second["_entry"])
+        self.assertEqual(k.load_rule(second)[0]["name"], "test")
+        self.assertEqual(second["site_hosts"], ["example.invalid"])
+        with self.assertRaisesRegex(ValueError, "验证"):
+            k.load_rule({**second, "_raw": json.dumps({**RULE, "antiCrawlerEnabled": True})})
+
+    def test_public_only(self):
+        for url in ("file:///etc/hosts", "https://localhost", "https://a.com:444/", "https://a@b.com/",
+                    "https://127.0.0.1", "https://[::1]/", "https://a.com\\@b.com/"):
+            self.assertFalse(public_net.public_url(url))
+        with patch("socket.getaddrinfo") as dns, patch("socket.socket") as sock:
+            for ip in ("127.0.0.1", "10.1.2.3", "100.64.0.2", "169.254.169.254", "224.0.0.1", "::1", "fd00::1"):
+                dns.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))]
+                with self.assertRaises(OSError):
+                    public_net.connect("cdn.invalid")
+            sock.assert_not_called()
+
+    @patch("webview.decode")
+    @patch("webview.sniff")
+    def test_no_partial_or_duplicate(self, sniff, decode):
+        decode.return_value = {"height": 720, "duration": 1560, "frames": 23}
+        sniff.side_effect = lambda b, url, hosts: {url + ".m3u8": "HLS"}
+        with self.assertRaisesRegex(ValueError, "正片不齐"):
+            webview.resolve(None, CFG, RULE, ITEMS[:1], [])
+        sniff.assert_not_called()
+        resolved = webview.resolve(None, CFG, RULE, ITEMS, [], {"https://example.invalid/play/2.m3u8"})
+        self.assertEqual([e["lines"][0]["name"] for e in resolved], ["sample · 2"] * 2)
+        sniff.side_effect = lambda *args: {"https://cdn.invalid/same.mp4": "MP4"}
+        with self.assertRaisesRegex(ValueError, "同一媒体"):
+            webview.resolve(None, CFG, RULE, ITEMS, [])
+        sniff.side_effect = webview.Blocked("HTTP 429")
+        sniff.reset_mock()
+        with self.assertRaises(webview.Blocked):
+            webview.resolve(None, CFG, RULE, ITEMS, [])
+        sniff.assert_called_once()
+
+    @patch("worker.probe")
+    @patch("kazumi.verify_japan")
+    def test_transaction(self, verify, probe):
+        def success(cfg, rule, identity, report, exclude):
+            report.extend({"episode": n, "mode": "webview", "height": 720, "duration": 1561, "frames": 25}
+                          for n in (1, 2))
+            return [{**e, "lines": [{"manifest": "https://cdn.invalid/" + str(e["number"]) + ".mp4",
+                     "quality": "MP4", "origin": RULE["baseURL"], "name": "test"}]} for e in ITEMS]
+
+        with psycopg.connect(os.environ["DATABASE_URL"]) as db, db.transaction(force_rollback=True):
+            worker.register(db, CFG, True)
+            verify.side_effect = ValueError("非日漫")
+            self.assertFalse(worker.sync(db, CFG))
+            probe.assert_not_called()
+            verify.side_effect = None
+            probe.side_effect = lambda *args: [success(*args)[0], {**ITEMS[1], "lines": []}]
+            self.assertFalse(worker.sync(db, CFG))
+            self.assertFalse(db.execute("SELECT 1 FROM series WHERE slug='ci-webview'").fetchone())
+            probe.side_effect = success
+            self.assertTrue(worker.sync(db, CFG))
+            probe.side_effect = ValueError("视频解码失败")
+            self.assertFalse(worker.sync(db, CFG))
+            self.assertEqual(db.execute("SELECT count(*) FROM playback_line WHERE provider='test-discovery' AND available").fetchone()[0], 2)
+            db.execute("UPDATE anime_source SET enabled=false WHERE id='test-discovery'")
+            self.assertFalse(worker.register(db, CFG, True)[0])

@@ -1,11 +1,14 @@
-"""按 KazumiRules 声明的 XPath 和 API 规则检索日漫，不运行远端脚本。"""
+"""按 KazumiRules 声明的 XPath 和 API 规则检索日漫。"""
 from collections import defaultdict
+from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
+from io import BytesIO
 import json
 import os
 from pathlib import Path
 import re
+import tarfile
 import time
 import unicodedata
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
@@ -13,7 +16,9 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 from lxml import html
 import regex
 import requests
+from public_net import public_url
 
+site_proxy = ContextVar("site_proxy", default=None)
 REPO = "https://raw.githubusercontent.com/Predidit/KazumiRules/"
 MEDIA = re.compile(r"\.(?:mp4|m3u8)$", re.I)
 NUMBER = r"(?i)(?:第|EP(?:ISODE)?\.?)?(\d{1,5})(?:\.0+)?(?:集|话|話)?"
@@ -32,6 +37,7 @@ def allowed(link, hosts):
 def fetch(link, hosts, method="GET", *, proxy=None, **options):
     if method not in ("GET", "POST") or not allowed(link, hosts):
         raise ValueError("请求地址或方法未获来源配置允许")
+    proxy = proxy or site_proxy.get()
     proxies = {"https": proxy} if proxy else None
     with requests.request(method, link, stream=True, allow_redirects=False, timeout=(7, 12),
                           proxies=proxies, **options) as response:
@@ -75,11 +81,42 @@ def catalog(ref, slot):
     return {r["name"]: r for r in json.loads(remote_file(ref, "index.json"))}
 
 
+@lru_cache(maxsize=4)
+def snapshot(ref, slot):
+    """同一提交的一份快照，索引和规则不跨版本。只读根目录 JSON，不解包到磁盘。"""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", ref):
+        raise ValueError("规则库版本无效")
+    url = "https://codeload.github.com/Predidit/KazumiRules/tar.gz/" + ref
+    proxy = os.getenv("IANIME_RULE_PROXY")
+    with requests.get(url, stream=True, timeout=(7, 20), allow_redirects=False,
+                      proxies={"https": proxy} if proxy else None) as response:
+        if response.status_code != 200:
+            raise ValueError(f"规则库 HTTP {response.status_code}")
+        buf = response.raw.read(4194305)
+    if len(buf) > 4194304:
+        raise ValueError("规则快照过大")
+    files = {}
+    with tarfile.open(fileobj=BytesIO(buf), mode="r:gz") as archive:
+        for item in archive:
+            match = re.fullmatch(r"[^/]+/([A-Za-z0-9_-]{1,80})\.json", item.name)
+            if item.isfile() and match:
+                if item.size > 131072 or len(files) >= 512 or match[1] in files:
+                    raise ValueError("快照包含过大或重复的规则")
+                files[match[1]] = archive.extractfile(item).read().decode("utf-8-sig")
+    indexed = {r["name"]: r for r in json.loads(files.pop("index"))}
+    if not indexed or not indexed.keys() <= files.keys():
+        raise ValueError("规则快照不完整")
+    return indexed, files
+
+
 def load_rule(cfg):
     name = cfg["rule"]
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", name):
         raise ValueError("规则名无效")
-    if cfg.get("rule_file"):
+    entry = None
+    if "_raw" in cfg:
+        raw, entry = cfg["_raw"], cfg["_entry"]
+    elif cfg.get("rule_file"):
         raw = Path(cfg["rule_file"]).read_text(encoding="utf-8-sig")
     else:
         ref = cfg.get("ref", "main")
@@ -90,12 +127,19 @@ def load_rule(cfg):
     rule = json.loads(raw)
     if rule.get("type") != "anime" or rule.get("name") != name or not 1 <= int(rule["api"]) <= 10:
         raise ValueError("规则身份或 API 版本不匹配")
-    if not cfg.get("rule_file") and entry["version"] != rule["version"]:
+    if entry and entry["version"] != rule["version"]:
         raise ValueError("规则与索引版本不一致")
-    if not allowed(rule["baseURL"], cfg["site_hosts"]):
-        raise ValueError("规则站点域名已变更")
-    if (rule.get("antiCrawlerConfig") or {}).get("enabled") or rule.get("antiCrawlerEnabled"):
+    if ((entry or {}).get("antiCrawlerEnabled") or (rule.get("antiCrawlerConfig") or {}).get("enabled")
+            or rule.get("antiCrawlerEnabled")):
         raise ValueError("来源需要交互验证，未启用")
+    if "_raw" in cfg and "site_hosts" not in cfg:
+        endpoints = [rule["baseURL"], rule.get("searchURL")]
+        for key in ("searchApiConfig", "chapterApiConfig"):
+            spec = rule.get(key) or {}
+            endpoints.extend((spec.get(k) or {}).get("url") for k in ("request", "episodePage"))
+        cfg["site_hosts"] = sorted({urlsplit(s).hostname for s in endpoints if s and public_url(s)})
+    if not allowed(rule["baseURL"], cfg["site_hosts"]):
+        raise ValueError("站点未通过 HTTPS 域名校验")
     for mode in ("searchMode", "chapterMode"):
         if rule.setdefault(mode, "xpath") not in ("xpath", "api"):
             raise ValueError("规则模式不支持")
@@ -176,8 +220,11 @@ def search(rule, hosts, keyword):
     for item in html.fromstring(raw).xpath(rule["searchList"]):
         names = relative(item, rule["searchName"])
         links = relative(item, rule["searchResult"])
-        if names and links and links[0].get("href"):
-            yield names[0].text_content().strip(), links[0].get("href").strip()
+        if names and links:
+            title = names[0] if isinstance(names[0], str) else names[0].text_content()
+            href = links[0] if isinstance(links[0], str) else links[0].get("href")
+            if href:
+                yield title.strip(), href.strip()
 
 
 def normalize(title):
@@ -216,13 +263,25 @@ def chapters(cfg, rule, source):
     if rule["chapterMode"] == "api":
         spec = rule["chapterApiConfig"]
         data = api(spec, cfg["site_hosts"], source=source)
+        for path in ("$.info", "$.list[0]", "$.data", "$"):
+            for detail in select(data, path):
+                if not isinstance(detail, dict):
+                    continue
+                area = str(detail.get("vod_area") or "").strip()
+                year = str(detail.get("vod_year") or "").strip()
+                if ((area and area not in ("日本", "JP", "Japan")) or
+                        (year.isdigit() and int(year) != cfg["series"]["year"])):
+                    raise ValueError("来源标明的产地或年份不匹配")
         for path, expected in cfg.get("checks", {}).items():
             if scalar(data, path) != str(expected):
                 raise ValueError("来源详情的身份或产地不匹配")
         yield from api_roads(spec, data)
     else:
         page = fetch(urljoin(rule["baseURL"], source), cfg["site_hosts"])
-        for road in html.fromstring(page).xpath(rule["chapterRoads"]):
+        doc = html.fromstring(page)
+        # 旧版规则用 // 表示整页，@class*= 表示包含。
+        query = re.sub(r"@class\*=(['\"][^'\"]+['\"])", r"contains(@class,\1)", rule["chapterRoads"])
+        for road in [doc] if query == "//" else doc.xpath(query):
             yield "", [(el.text_content(), el.get("href", "")) for el in relative(road, rule["chapterResult"])]
 
 
@@ -355,6 +414,20 @@ def expand(path):
     if "rules" not in document:
         return [document]
     rules = document.pop("rules")
+    if document.get("discover"):
+        scope = document["discover"]
+        if scope not in ("index", "repository"):
+            raise ValueError("未知的发现范围")
+        if type(document.setdefault("max_episode", 2)) is not int or document["max_episode"] < 1:
+            raise ValueError("验收集数必须为正整数")
+        indexed, files = snapshot(document.get("ref", "main"), int(time.time() // 600))
+        overrides = {r["rule"]: r for r in rules}
+        names = list(indexed)
+        if scope == "repository":
+            names += sorted(files.keys() - indexed.keys())
+        rules = [{"id": document["series"]["slug"] + "-kz-" + name.lower().replace("_", "-"),
+                  **overrides.get(name, {}), "rule": name, "_raw": files[name],
+                  "_entry": indexed.get(name)} for name in names]
     configs = []
     for entry in rules:
         cfg = {**document, **entry, "kind": "kazumi", "series": document["series"]}

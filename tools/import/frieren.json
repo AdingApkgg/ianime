@@ -1,4 +1,5 @@
 {
+  "discover": "repository",
   "interval_minutes": 360,
   "max_episode": 2,
   "series": {

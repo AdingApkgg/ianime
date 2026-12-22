@@ -18,12 +18,13 @@ export DATABASE_URL='postgresql://localhost/ianime'
 ./ianime-api
 ```
 
-在第二个终端进入解压后的 `ianime` 目录，让采集器连接同一数据库。首次运行用 `--enable-new` 登记并启用内置来源。常驻运行会每 10 秒检查调度，默认每 6 小时重新核验两条来源。
+在第二个终端进入解压后的 `ianime` 目录，让采集器连接同一数据库。使用具备 Chromium 沙箱支持的非 root 用户。首次运行用 `--enable-new` 登记并监测仓库来源。常驻运行每 10 秒检查调度，默认每 6 小时重新核验来源。
 
 ```sh
 export DATABASE_URL='postgresql://localhost/ianime'
 python3 -m venv .venv
 .venv/bin/pip install -r tools/import/requirements.txt
+.venv/bin/playwright install chromium
 .venv/bin/python tools/import/worker.py --enable-new tools/import/frieren.json
 ```
 
@@ -40,32 +41,36 @@ python3 -m venv .venv
 
 ## 使用 Kazumi 规则
 
-采集器读取 [KazumiRules 索引](https://github.com/Predidit/KazumiRules/blob/main/index.json)，按名称加载对应 JSON 并核对版本。解析器参照 [Kazumi 的 XPath 规则](https://kazumi.app/docs/rules/develop-rules/) 和 [API 解析实现](https://github.com/Predidit/Kazumi/blob/main/lib/services/plugin/api_rule_strategy.dart)。规则按配置启用，仓库发布的全部站点不会自动加入。示例用 giriGiriLove 的简中 MP4 和 lzizy 的 HLS，播放地址由规则实时发现，未写死视频链接。
+采集器参照 [Kazumi 的 XPath 规则](https://kazumi.app/docs/rules/develop-rules/)、[API 解析](https://github.com/Predidit/Kazumi/blob/main/lib/services/plugin/api_rule_strategy.dart) 和 [WebView 视频嗅探](https://kazumi.app/docs/architecture/video-parser/)。示例的 `discover` 设为 `repository`，从 [KazumiRules](https://github.com/Predidit/KazumiRules) 的同一份快照读取根目录规则文件，包含上游已弃用的旧规则。旧站可能已换域或停止维护。只跟踪官方发布的规则时改用 `index`。移除 `discover` 则只检查手动配置的 `rules`。
+
+自动发现时，`rules` 按规则名提供额外约束和优先级。示例保留 GiriGiri 和量子的作品 ID、域名和线路。其他来源从规则声明的站点检索，不会把源站片库整个导入。先核验 AniList 日本产地、原名和年份，再完整匹配片名与话号。每个来源只录用一条覆盖第 1 集至 `max_episode` 的线路，遇到与已有来源相同的媒体地址就尝试下一条。所有指定集均须在独立浏览器环境中实际解码、符合预期时长且能跳转续播，整批通过后在同一事务中发布。失败保留上次成功记录，后台可查看未接入原因与上次通过的清晰度。
 
 ```sh
 .venv/bin/python tools/import/worker.py --list-rules
 .venv/bin/python tools/import/worker.py --preview tools/import/xpath.example.json
 .venv/bin/python tools/import/worker.py --preview tools/import/frieren.json
+.venv/bin/python tools/import/worker.py --audit tools/import/frieren.json
 ```
 
-预览无需数据库，只检查作品身份、搜索、分集与线路数。它不会验证每条线路都能播放。[XPath 示例](tools/import/xpath.example.json) 专用于预览。实际入库使用 [完整来源配置](tools/import/frieren.json) 的结构，按作品复制到本地 `sources/`，再运行以下命令。
+`--preview` 只检查作品身份、搜索、分集与线路数。`--audit` 会联网试播，两者都不写库。单次检查发现失败会返回非零状态，已通过的结果仍然有效。[XPath 示例](tools/import/xpath.example.json) 专用于预览。实际入库使用 [完整来源配置](tools/import/frieren.json) 的结构，按作品复制到本地 `sources/`，再运行以下命令。
 
 ```sh
 .venv/bin/python tools/import/worker.py tools/import/frieren.json sources/*.json
 ```
 
-- `series` 填写 AniList 数字 ID、日文原名、中文标题、年份、站内 slug 和展示信息。不同季分别配置。按原话号归集，排除预告、花絮以及超过已知总集数的条目。示例用 `max_episode: 2` 只收前两话，去掉该字段即可跟踪全部正片。
+- `series` 填写 AniList 数字 ID、日文原名、中文标题、年份、站内 slug 和展示信息。不同季分别配置。按原话号归集，排除预告、花絮以及超过已知总集数的条目。自动发现默认验收前两集。用 `max_episode` 指定要连续验收的集数。
 - `rules` 每项使用唯一的 `id`，`rule` 填索引中的规则名。默认跟随 main，可用 `ref` 固定提交，也可用相对配置文件的 `rule_file` 加载本地规则。每次调度重新读取规则，在后台展示规则版本、检索和分集模式。多个来源并行运行，更小的 `priority` 优先。
 - `site_hosts` 和 `media_hosts` 分别限制采集页面和媒体探测允许访问的 HTTPS 域名。只配置可使用的公开来源，播放地址对浏览器可见。HLS 需要跨域支持。不要在地址中放入私密凭据。
 - 搜索默认使用站内标题，可设 `keyword` 和 `aliases`。按规范化后的完整标题匹配。多条同名结果可用 `source` 限定来源 ID 或链接。`checks` 逐项校验 API 详情字段，`roads` 选择线路。分集按数字、话号或 `episode_pattern` 的第一个捕获组识别。
-- 支持 XPath 相对选择器、表单 POST、API 的 GET 和 JSON / 表单 POST、字段与数组 JSON 路径、分隔符和嵌套分集格式。直链优先，静态播放页可读取 video、source、公开播放器 JSON、单层 iframe，或用 `media_pattern` 的第一个捕获组提取地址。正则设有执行时限。未实现 WebView 脚本执行、验证码交互、去广告或受保护视频解密，依赖这些功能的规则可能只能列出剧集。
+- 支持 XPath、表单、API、JSON 路径、分隔符和嵌套分集。静态解析可读取 video、source、公开播放器 JSON、单层 iframe，或用 `media_pattern` 的第一个捕获组限时匹配地址。
+- 自动发现或手动开启 `webview: true` 时，直链优先。规则开启 `useWebview` 的播放页由 Playwright Chromium 执行，观察 iframe、video、source 和网络请求。新上下文用项目的 hls.js 或原生 MP4 试播，不携带来源页面的登录态。源码运行需先在 `apps/web` 完成 `bun install --frozen-lockfile`。采集环境需要直连公网 HTTPS，浏览器与发现过程的站点请求经过临时本地通道，限制为公网 443 端口。规则仓库可另配代理。需要验证码、访问被拒、仅在原站可播的来源不会自动接入。
 - 现有 [MacCMS 配置](tools/import/maccms.example.json) 也需要通过日漫校验。旧来源配置缺失 AniList ID 或日文原名时不会继续发布。
 
 来源默认暂停，首次登记传 `--enable-new` 或在后台启用。加 `--once` 可立即检查一次所有启用来源。后台可以启停采集、排队同步、失败重试、上下架番剧和单集、开关线路。暂停采集保留已有内容，重新采集不会恢复人工下架的条目。
 
 ## 换线策略
 
-默认两家在线源由浏览器直连，MP4 和 HLS 编码、片头及时长可能不同，自动换源时按播放秒数恢复，不能保证画面完全对齐。
+在线源由浏览器直连，MP4 和 HLS 编码、片头及时长可能不同，自动换源时按播放秒数恢复，不能保证画面完全对齐。
 
 对于已校验为同一发行文件的 Archive 镜像，共用一个播放器。Web 服务核对 Range 响应，从下一个未发送的字节接续。连续 2.5 秒平均速度低于 480 KiB/s 时，会预热备用镜像，每次浏览器请求最多预热一次、上限 8 MiB。读数停顿一秒时优先使用已对齐的备用数据，否则让两个镜像同时请求相同位置，先返回有效数据的一路继续，取消另一条。手动切镜像也保留原缓冲。
 

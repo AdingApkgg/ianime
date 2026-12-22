@@ -10,8 +10,11 @@ import time
 from urllib.parse import urlsplit
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 import kazumi
+from public_net import public_network
+import webview
 from archive_source import check_stream, maccms, resolve
 
 
@@ -23,15 +26,16 @@ def register(db, cfg, enable_new):
     if not re.fullmatch("[a-z0-9-]+", series["slug"]):
         raise ValueError("无效的番剧标识")
     row = db.execute("""
-        INSERT INTO anime_source(id, name, kind, slug, enabled, interval_minutes, last_poll_at, rule_name)
-        VALUES (%s,%s,%s,%s,%s,%s,now(),%s)
+        INSERT INTO anime_source(id, name, kind, slug, enabled, interval_minutes, last_poll_at, rule_name, rule_indexed)
+        VALUES (%s,%s,%s,%s,%s,%s,now(),%s,%s)
         ON CONFLICT (id) DO UPDATE SET name=excluded.name, interval_minutes=excluded.interval_minutes,
-            last_poll_at=now()
+            last_poll_at=now(),rule_indexed=excluded.rule_indexed
         WHERE anime_source.slug=excluded.slug AND anime_source.kind=excluded.kind
             AND anime_source.rule_name IS NOT DISTINCT FROM excluded.rule_name
         RETURNING enabled, next_run_at <= now()
         """, (cfg["id"], cfg["name"], cfg["kind"], series["slug"], enable_new,
-              cfg["interval_minutes"], cfg.get("rule"))).fetchone()
+              cfg["interval_minutes"], cfg.get("rule"),
+              bool(cfg["_entry"]) if cfg.get("discover") else None)).fetchone()
     if not row:
         raise ValueError("来源 ID 已绑定到其它作品或接口")
     return row
@@ -107,7 +111,40 @@ def publish(db, cfg, ep):
 
 def reason(error):
     # 网络异常可能带签名和查询串，禁止写入公开日志或后台。
-    return str(error)[:180] if type(error) is ValueError else type(error).__name__
+    return str(error)[:180] if type(error) in (ValueError, webview.Blocked) else type(error).__name__
+
+
+def probe(cfg, rule, identity, report, exclude=()):
+    with public_network() as (proxy, browser_proxy):
+        token = kazumi.site_proxy.set(proxy)
+        try:
+            items = list(kazumi.episodes({"max_episode": 2, **cfg}, rule, identity))
+            with webview.browser_session(browser_proxy) as browser:
+                return webview.resolve(browser, cfg, rule, items, report, exclude)
+        finally:
+            kazumi.site_proxy.reset(token)
+
+
+def publish_batch(db, cfg, items, report):
+    sid = cfg["id"]
+    with db.transaction():
+        if not db.execute("SELECT enabled FROM anime_source WHERE id=%s FOR UPDATE", (sid,)).fetchone()[0]:
+            return
+        if not items or len(items) != cfg.get("max_episode", 2):
+            raise ValueError("整批分集未通过验证")
+        for ep in items:
+            start_job(db, sid, ep)
+            publish(db, cfg, ep)
+        evidence = [{k: step[k] for k in ("episode", "mode", "height", "duration", "frames")}
+                    for step in report[-len(items):]]
+        db.execute("UPDATE anime_source SET playback_probe=%s WHERE id=%s", (Jsonb(evidence), sid))
+
+
+def start_job(db, sid, ep):
+    db.execute("""INSERT INTO import_job(source_id,episode_key,title,state,attempts)
+        VALUES (%s,%s,%s,'running',1) ON CONFLICT(source_id,episode_key)
+        DO UPDATE SET title=excluded.title,state='running',attempts=import_job.attempts+1,
+            updated_at=now(),last_error=NULL""", (sid, str(ep["number"]), ep["title"]))
 
 
 def sync(db, cfg):
@@ -121,7 +158,17 @@ def sync(db, cfg):
             rule, digest = kazumi.load_rule(cfg)
             db.execute("""UPDATE anime_source SET rule_version=%s,search_mode=%s,chapter_mode=%s,rule_digest=%s
                           WHERE id=%s""", (rule["version"], rule["searchMode"], rule["chapterMode"], digest, sid))
-            items = kazumi.episodes(cfg, rule, identity)
+            if cfg.get("discover") or cfg.get("webview"):
+                report = []
+                used = db.execute("""SELECT l.manifest FROM playback_line l JOIN episode e ON l.episode_id=e.id
+                    JOIN series s ON e.series_id=s.id WHERE s.slug=%s AND l.provider IS DISTINCT FROM %s""",
+                                  (cfg["series"]["slug"], sid))
+                items = probe(cfg, rule, identity, report, {row[0] for row in used})
+                publish_batch(db, cfg, items, report)
+                print(sid, len(items), "episodes decoded", flush=True)
+                items = []
+            else:
+                items = kazumi.episodes(cfg, rule, identity)
         else:
             items = cfg["episodes"] if cfg["kind"] == "archive" else maccms(cfg)
         for ep in items:
@@ -130,10 +177,7 @@ def sync(db, cfg):
             key = str(ep["number"])
             if identity.get("episodes") and ep["number"] > identity["episodes"]:
                 continue
-            db.execute("""INSERT INTO import_job(source_id,episode_key,title,state,attempts)
-                VALUES (%s,%s,%s,'running',1) ON CONFLICT(source_id,episode_key)
-                DO UPDATE SET title=excluded.title,state='running',attempts=import_job.attempts+1,
-                    updated_at=now(),last_error=NULL""", (sid, key, ep["title"]))
+            start_job(db, sid, ep)
             try:
                 if cfg["kind"] == "archive":
                     ep = resolve(cfg, ep)
@@ -154,6 +198,8 @@ def sync(db, cfg):
                     WHERE source_id=%s AND episode_key=%s""", (msg, sid, key))
                 if "429" in msg or "503" in msg:
                     break
+    except psycopg.errors.UniqueViolation:
+        errors.append("媒体地址或条目重复，本轮未发布")
     except Exception as exc:
         errors.append(reason(exc))
     error = " / ".join(errors)[:500] or None
@@ -182,11 +228,21 @@ def run(cfg, enable_new, once):
         return False
 
 
+def due_configs(configs):
+    # 整仓检查只轮询一次数据库。仅新来源和到期任务需要单独连接并加锁。
+    with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=6) as db:
+        idle = {row[0] for row in db.execute("""
+            SELECT id FROM anime_source WHERE id=ANY(%s) AND (NOT enabled OR next_run_at>now())
+        """, ([cfg["id"] for cfg in configs],))}
+    return [cfg for cfg in configs if cfg["id"] not in idle]
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("configs", type=Path, nargs="*")
     parser.add_argument("--list-rules", action="store_true", help="列出 KazumiRules 已发布的规则")
     parser.add_argument("--preview", action="store_true", help="检查日漫身份和规则匹配结果，不入库")
+    parser.add_argument("--audit", action="store_true", help="逐源检查日漫匹配和浏览器解码，不入库")
     parser.add_argument("--once", action="store_true")
     parser.add_argument("--enable-new", action="store_true", help="只启用首次登记的来源")
     args = parser.parse_args()
@@ -196,24 +252,36 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if not args.configs:
         parser.error("请指定来源配置文件")
-    if args.preview:
+    if args.preview or args.audit:
         failed = False
         for path in args.configs:
+            seen = set()
             for cfg in kazumi.expand(path):
                 try:
                     identity = kazumi.verify_japan(cfg["series"])
                     rule, _ = kazumi.load_rule(cfg)
-                    source = kazumi.match_source(cfg, rule)
+                    if args.audit:
+                        report = []
+                        items = probe(cfg, rule, identity, report, seen)
+                        seen.update(ep["lines"][0]["manifest"] for ep in items)
+                        print(cfg["rule"], "PASS", json.dumps(report[-len(items):], ensure_ascii=False), flush=True)
+                        continue
                     counts = {}
-                    for number, _, _ in kazumi.episode_links(cfg, rule, source):
-                        if not identity["episodes"] or number <= identity["episodes"]:
-                            counts[number] = counts.get(number, 0) + 1
+                    with public_network() as (proxy, _):
+                        token = kazumi.site_proxy.set(proxy)
+                        try:
+                            source = kazumi.match_source(cfg, rule)
+                            for number, _, _ in kazumi.episode_links(cfg, rule, source):
+                                if not identity["episodes"] or number <= identity["episodes"]:
+                                    counts[number] = counts.get(number, 0) + 1
+                        finally:
+                            kazumi.site_proxy.reset(token)
                     if not counts:
                         raise ValueError("没有匹配到正片")
                     print(cfg["id"], rule["version"], rule["searchMode"], rule["chapterMode"],
                           identity["title"]["native"], counts)
                 except Exception as exc:
-                    print(cfg["id"], reason(exc))
+                    print(cfg["id"], reason(exc), flush=True)
                     failed = True
         raise SystemExit(int(failed))
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -226,7 +294,16 @@ if __name__ == "__main__":
                 except Exception as exc:
                     print(path.name, reason(exc), flush=True)
                     ok.append(False)
-            ok.extend(pool.map(lambda cfg: run(cfg, args.enable_new, args.once), configs))
+            if configs and not args.once:
+                try:
+                    configs = due_configs(configs)
+                except Exception as exc:
+                    print(reason(exc), flush=True)
+                    configs = []
+            # 先让索引内的源取得相同的播放地址，再检查上游已弃用的规则。
+            for indexed in (True, False):
+                group = [cfg for cfg in configs if (cfg.get("_entry", True) is not None) == indexed]
+                ok.extend(pool.map(lambda cfg: run(cfg, args.enable_new, args.once), group))
             if args.once:
                 raise SystemExit(0 if all(ok) else 1)
             time.sleep(10)

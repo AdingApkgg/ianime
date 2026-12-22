@@ -44,24 +44,26 @@ def test(browser):
     page = context.new_page()
     page.set_default_timeout(16000)
     page.on("pageerror", lambda e: print("page error", type(e).__name__))
+    page.on("requestfailed", lambda r: print("failed",r.resource_type,urlsplit(r.url).hostname,r.failure)
+            if r.resource_type in ("media","xhr","fetch") and r.failure != "net::ERR_ABORTED" else None)
     page.on("response", lambda r: print("http", r.status, urlsplit(r.url).hostname)
             if r.status >= 400 else None)
     try:
         page.goto(base+"/dash/anime", wait_until="domcontentloaded")
         page.get_by_label("管理令牌").fill(os.environ["IANIME_ADMIN_TOKEN"])
         page.get_by_role("button",name="进入后台").click()
-        expect(page.get_by_text("已入库", exact=True)).to_have_count(4)
+        expect(page.get_by_text("已入库", exact=True)).to_have_count(line_count * 2)
         assert context.request.get(base+"/api/admin/overview").status == 401
         if os.getenv("CHECK_CONTROLS"):
-            page.get_by_role("button", name="暂停采集").first.click()
-            expect(page.get_by_role("button", name="启用采集")).to_be_visible()
-            page.get_by_role("button", name="启用采集").click()
-            expect(page.get_by_role("button", name="暂停采集")).to_have_count(2)
+            first = page.locator(".admin > .row").first
+            first.get_by_role("button", name="暂停采集").click()
+            first.get_by_role("button", name="启用采集").click()
+            expect(first.get_by_role("button", name="暂停采集")).to_be_visible()
             page.get_by_role("button", name="停用线路").first.click()
             expect(page.get_by_role("button", name="启用线路")).to_be_visible()
-            assert len(api("/episodes/1/lines")) == 1
+            assert len(api("/episodes/1/lines")) == line_count - 1
             page.get_by_role("button", name="启用线路").click()
-            expect(page.get_by_role("button", name="停用线路")).to_have_count(4)
+            expect(page.get_by_role("button", name="停用线路")).to_have_count(line_count * 2)
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
         page.screenshot(path=out/"admin.png",full_page=True)
         page.goto(base+"/anime/frieren",wait_until="domcontentloaded")
@@ -86,6 +88,10 @@ def test(browser):
             after = play(page,1,before-.3)
             assert after > before and after - before < 5
             page.screenshot(path=out/f"ep{ep}-b.png",full_page=True)
+            for i in range(2,line_count):
+                page.locator(".sources button").nth(i).click()
+                after = play(page,i,after-.4)
+                page.screenshot(path=out/f"ep{ep}-{i+1}.png",full_page=True)
         page.reload(wait_until="domcontentloaded")
         play(page,0,after-.5)
         assert page.evaluate("document.documentElement.scrollWidth<=innerWidth")
@@ -104,13 +110,15 @@ if __name__ == "__main__":
     show = api("")
     assert show["series"]["title"]=="葬送的芙莉莲"
     assert [e["episode_key"] for e in show["episodes"]]==["1","2"]
+    line_count = len(api("/episodes/1/lines"))
+    assert line_count >= 2
     for ep in ("1","2"):
         lines=api("/episodes/"+ep+"/lines")
-        assert len(lines)==2 and len({urlsplit(l["manifest"]).hostname for l in lines})==2
+        assert len(lines)==line_count and len({urlsplit(l["manifest"]).hostname for l in lines})>=2
     with sync_playwright() as pw:
         browser=pw.chromium.launch()
         try:
             test(browser)
         finally:
             browser.close()
-    print("PASS two Japanese episodes and two online sources")
+    print("PASS two Japanese episodes,",line_count,"online sources")

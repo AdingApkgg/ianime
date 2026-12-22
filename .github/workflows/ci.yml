@@ -75,6 +75,7 @@ jobs:
       - name: Render demo and build SSR
         run: |
           /usr/bin/python3 scripts/film.py
+          python3 scripts/check_webview.py
           (cd apps/web && bun run build)
           bash scripts/package.sh "$RUNNER_TEMP/package"
       - name: Test packaged API and Web with PostgreSQL and Chromium

@@ -7,6 +7,7 @@ export const meta = () => [{title:"采集管理 · ianime"}, {name:"robots",cont
 type Source = {
   id:string; name:string; kind:string; enabled:boolean; interval_minutes:number;
   slug:string; rule_name:string|null; rule_version:string|null; search_mode:string|null; chapter_mode:string|null;
+  rule_indexed:boolean|null; playback_probe:{episode:number;mode:string;height:number}[]|null;
   last_poll_at:string|null; next_run_at:string; last_error:string|null;
 };
 type Job = {source_id:string; episode_key:string; title:string; state:string; attempts:number; last_error:string|null};
@@ -65,6 +66,21 @@ export default function Admin() {
     </form>
     <p role="status">{notice || "令牌仅在当前页面有效"}</p>
   </section>;
+  const selected = data.sources.filter(s=>s.rule_indexed == null || s.playback_probe);
+  const pending = data.sources.filter(s=>s.rule_indexed != null && !s.playback_probe);
+  const sourceRow = (s:Source) => <div key={s.id} className="row">
+    <div className="grow"><b>{s.name}</b> · {s.kind === "kazumi" ? "Kazumi" : s.kind}
+      {s.rule_indexed != null && (s.rule_indexed ? " · 索引内" : " · 未列入索引")}
+      {s.rule_name && <p>{s.rule_name} {s.rule_version ? "v"+s.rule_version : ""}
+        {s.search_mode && " · 检索 "+s.search_mode.toUpperCase()+" → 分集 "+s.chapter_mode?.toUpperCase()}</p>}
+      {s.playback_probe && <p>上次通过 · {s.playback_probe.some(p=>p.mode==="webview")?"WebView":"直连"}
+        {" · "+s.playback_probe.length+" 集 · "+Math.min(...s.playback_probe.map(p=>p.height))+"p"}</p>}
+      <p>{s.id} · 每 {s.interval_minutes} 分钟检查</p>
+      <p>最近连接 {stamp(s.last_poll_at)} {s.enabled ? " · 下次同步 " + stamp(s.next_run_at) : " · 已暂停"}</p>
+      {s.last_error && <strong>{s.last_error}</strong>}</div>
+    {s.enabled && control({type:"sync",id:s.id},s.last_error?"重试":"立即同步")}
+    {control({type:"source",id:s.id,enabled:!s.enabled},s.enabled?"暂停采集":"启用采集")}
+  </div>;
   return <section className="wrap admin">
     <div className="between">
       <h1>采集管理</h1>
@@ -72,19 +88,14 @@ export default function Admin() {
         <button onClick={()=>{generation.current++;setBusy(false);setToken("");setData(null);setNotice("");}}>退出</button></div>
     </div>
     <p role="status">{notice}</p>
-    <h2><Activity size={20}/> 在线来源 <small>{data.sources.filter(s=>s.enabled).length} / {data.sources.length} 已启用</small></h2>
+    <h2><Activity size={20}/> 在线来源 <small>{selected.length} / {data.sources.length} 已接入</small></h2>
     <p>仅收录 AniList 标记为日本出品的动画。<a className="admin-link" href="https://github.com/Predidit/KazumiRules">Kazumi 规则库 ↗</a></p>
     {!data.sources.length && <p>尚无来源，启动采集器登记配置。</p>}
-    {data.sources.map(s=><div key={s.id} className="row">
-      <div className="grow"><b>{s.name}</b> · {s.kind === "kazumi" ? "Kazumi" : s.kind}
-        {s.rule_name && <p>{s.rule_name} {s.rule_version ? "v"+s.rule_version : "待同步"}
-          {s.search_mode && " · 检索 "+s.search_mode.toUpperCase()+" → 分集 "+s.chapter_mode?.toUpperCase()}</p>}
-        <p>{s.id} · 每 {s.interval_minutes} 分钟检查</p>
-        <p>最近连接 {stamp(s.last_poll_at)} {s.enabled && " · 下次同步 " + stamp(s.next_run_at)}</p>
-        {s.last_error && <strong>{s.last_error}</strong>}</div>
-      {s.enabled && control({type:"sync",id:s.id},s.last_error?"重试":"立即同步")}
-      {control({type:"source",id:s.id,enabled:!s.enabled},s.enabled?"暂停采集":"启用采集")}
-    </div>)}
+    {selected.map(sourceRow)}
+    {pending.length>0 && <details className="my-5">
+      <summary className="cursor-pointer">未接入的规则 · {pending.length}</summary>
+      {pending.map(sourceRow)}
+    </details>}
     <h2>最近任务 <small>{data.jobs.length}</small></h2>
     {data.jobs.map(j=><div className="row" key={j.source_id+"/"+j.episode_key}>
       <span className="grow">{j.source_id} · 第 {j.episode_key} 集 · {j.title}</span>
