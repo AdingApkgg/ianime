@@ -29,6 +29,67 @@ def candidates(*items):
 
 
 class SeasonTest(unittest.TestCase):
+    @patch("season.public_network", side_effect=lambda: nullcontext((None, None)))
+    @patch("kazumi.search")
+    def test_repository_sweep(self, search, network):
+        files = {name: json.dumps({**RULE, "name": name}) for name in ("live", "old", "empty", "denied")}
+        files["invalid"] = "{}"
+        indexed = {"live": {"version": "1"}}
+        def match(rule, hosts, word):
+            if rule["name"] == "denied":
+                raise ValueError("来源 HTTP 403")
+            return iter([] if rule["name"] == "empty" else [("新作 第二季", "1")])
+        search.side_effect = match
+        doc = {"rules": [{"rule": "live"}], "interval_minutes": 60}
+        with patch("kazumi.snapshot", return_value=(indexed, files)):
+            configs = season.sources(doc, candidates(ITEM), sweep=True)
+            self.assertEqual([c["rule"] for c in configs], ["live", "old"])
+            self.assertIsNone(configs[1]["_entry"])
+            self.assertEqual(len(season.sources(doc, candidates(ITEM))), 1)
+            self.assertEqual(len(season.sources(doc, candidates(ITEM), previous={ITEM["id"]: {"old"}})), 2)
+            self.assertEqual(kazumi.match_source({**configs[0], "site_hosts": []}, RULE), "1")
+            self.assertEqual(search.call_args.args[2], "新作")
+            with self.assertRaisesRegex(ValueError, "目标线路"):
+                season.sources({**doc, "target_lines": 0}, candidates(ITEM))
+
+    @patch("kazumi.chapters")
+    def test_split_season(self, chapters):
+        cfg = {**CFG, "episode_offset": 12}
+        entries = [("14", "/14"), ("13", "/13")]
+        chapters.return_value = [("HD", entries)]
+        self.assertEqual([(n, link.split("/")[-1]) for n, _, link in kazumi.episode_links(cfg, RULE, "1")],
+                         [(2, "14"), (1, "13")])
+        chapters.return_value = [("HD", [("1", "/1"), *entries])]
+        self.assertFalse(list(kazumi.episode_links(cfg, RULE, "1")))
+        cfg = {**CFG, "combined": {"title": "新作", "first": 13, "last": 14}}
+        self.assertEqual([n for n, _, _ in kazumi.episode_links(cfg, RULE, "1")], [2, 1])
+        chapters.return_value = [("HD", entries[:1])]
+        self.assertFalse(list(kazumi.episode_links(cfg, RULE, "1")))
+        self.assertEqual(kazumi.normalize("A &amp; B 第二季 Part 2"), kazumi.normalize("A&B 第2期 Part 2"))
+
+    @patch("worker.public_network", return_value=nullcontext((None, None)))
+    @patch("kazumi.episodes", return_value=[])
+    def test_two_verified_lines(self, episodes, network):
+        cfg = {**CFG, **candidates(ITEM)[0], "incremental": True, "target_lines": 2, "max_episode": 1}
+        evidence = {"episode": 1, "frames": 5, "height": 720, "mode": "webview", "duration": 1561}
+        with psycopg.connect(os.environ["DATABASE_URL"]) as db, db.transaction(force_rollback=True):
+            for name, path in [("one", "a"), ("two", "b"), ("three", "b?token=2")]:
+                src = season.SeasonSource({**cfg, "id": "ci-" + name})
+                worker.register(db, src, True)
+                line = {"manifest": RULE["baseURL"] + path, "origin": RULE["baseURL"],
+                        "name": name, "quality": "MP4"}
+                ep = {**ITEMS[0], "lines": [line]}
+                if name == "three":
+                    with self.assertRaisesRegex(ValueError, "媒体地址重复"):
+                        worker.publish_verified(db, src, ep, evidence)
+                else:
+                    self.assertTrue(worker.publish_verified(db, src, ep, evidence))
+            worker.incremental(db, src, RULE, ITEM, set())
+            episodes.assert_not_called()
+            db.execute("UPDATE playback_line SET enabled=false WHERE provider='ci-one'")
+            worker.incremental(db, src, RULE, ITEM, set())
+            episodes.assert_called_once()
+
     def test_quarter_and_airing(self):
         boundary = int(datetime.fromisoformat("2026-12-31T15:00:00+00:00").timestamp())
         self.assertEqual(season.quarter(boundary-1), (2026, "FALL"))

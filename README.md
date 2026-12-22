@@ -44,7 +44,19 @@ python3 -m venv .venv
 
 [季度配置](tools/import/season.json) 按日本时间切换冬、春、夏、秋四季。每 15 分钟刷新 AniList 放送进度，只选择日本出品、非成人、已经播出的 TV、TV_SHORT 和 ONA。缺少时长或已播证据时等待下次刷新。按 AniList ID 或唯一日文原名从 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 补译名。同名冲突、季数不符或源站指明其他产地时不自动合并。
 
-当季默认在 KazumiRules 索引中使用 GiriGiri、量子、DM84 三套规则，按作品和规则分别调度。常驻进程每 10 秒检查到期任务，新番每小时检查一次，芙莉莲每 6 小时检查一次。跨季连载继续追踪。分集从最新已播集向前补，未匹配或未通过解码的集数不会出现在前台。首页展示当季已入库的作品，后台可查已播、待补和下次放送时间。
+当季默认配置 GiriGiri、量子、DM84、7sefun、cyfz、WYDM 和 akianime，其中后两套允许使用索引外的规则。常驻进程还会继续检查曾为该作品提供过可播放线路的规则。每 10 秒检查到期任务，新番每小时检查一次，芙莉莲每 6 小时检查一次。跨季连载继续追踪。分集从最新已播集向前补，未匹配或未通过解码的集数不会出现在前台。首页展示当季已入库的作品，后台可查已播、待补和下次放送时间。
+
+首次补库或需要重新发现来源时，可单次检查整份 KazumiRules 快照，包括索引外规则。在常驻采集器使用的同一环境中执行以下命令。
+
+```sh
+.venv/bin/python tools/import/worker.py --once --sweep --enable-new tools/import/season.json
+```
+
+全仓检查先按 `probe_titles` 搜索，未命中、需要交互验证或未通过安全检查的规则会跳过。命中的规则还需逐部匹配，按集验证播放。部分源失败时命令可能返回非零，已验证的分集独立保留。遇到拒绝访问或限流时，采集器会暂停该规则一小时。可改用 `--preview --sweep` 只检查匹配。
+
+`target_lines` 默认为 2。不同作品可并行采集，同一作品优先检查索引内规则。近 24 小时内已有足够不同来源通过解码的集数会跳过，同集仅查询参数不同的媒体地址不重复入库。人工停用的线路不计入目标。用 `--once --recheck` 强制复测。
+
+`keywords` 只缩短搜索词，仍须唯一匹配正式片名或别名。`episode_offsets` 只对明确列出的作品与规则生效，最小话号必须恰好等于偏移加一。合并多个赛段的目录使用 `combined` 指定标题、规则和完整话号范围，范围长度须与 AniList 总集数一致。例如[《飙马野郎》](https://jojo-portal.com/anime/sbr/story/)后两个赛段在合并目录中取第 2 至 12 集，映射为该条目的第 1 至 11 集。
 
 季度配置可按 AniList ID 指定额外的 `aliases` 或按集指定 `episode_info`。例如 [《佐佐木与文鸟小哔》第二季第 1 集](https://www.hulu.jp/sasaki-and-peeps-season2?season_id=1535294) 是 47 分钟加长集，[《僵尸搜寻中》第 9 集](https://tver.jp/episodes/epe6vmdl41) 的发行页标注 24 分钟。分集设置只覆盖该集的预期时长，仍须通过解码与跳转检查。
 

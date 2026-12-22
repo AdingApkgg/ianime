@@ -1,4 +1,5 @@
 """用日本当地季度发现新番。AniList 决定身份与放送进度，bangumi-data 只补译名。"""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 import json
@@ -8,6 +9,7 @@ import time
 import psycopg
 
 import kazumi as k
+from public_net import public_network
 
 JST = timezone(timedelta(hours=9))
 SEASONS = ("WINTER", "SPRING", "SUMMER", "FALL")
@@ -117,9 +119,47 @@ class SeasonSource(dict):
     """仅本模块构造的配置才能复用从 AniList 批量取回的身份信息。"""
 
 
-def sources(doc, titles):
+def survey(indexed, files, terms):
+    """每套规则只做一次搜索预检。命中不等于可播放，仍须逐部和逐集验收。"""
+    def check(name):
+        cfg = {"rule": name, "_entry": indexed.get(name), "_raw": files[name]}
+        try:
+            rule, _ = k.load_rule(cfg)
+            with public_network() as (proxy, _):
+                token = k.site_proxy.set(proxy)
+                try:
+                    for word in terms:
+                        if next(k.search(rule, cfg["site_hosts"], word), None):
+                            print(name, "搜索可用", flush=True)
+                            return name
+                finally:
+                    k.site_proxy.reset(token)
+            print(name, "未命中检索词", flush=True)
+        except Exception as exc:
+            reason = str(exc) if type(exc) is ValueError else type(exc).__name__
+            print(name, "预检未通过", reason[:120], flush=True)
+        return None
+
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        passed = set(filter(None, pool.map(check, files)))
+    print("规则预检", len(passed), "/", len(files), flush=True)
+    return passed
+
+
+def sources(doc, titles, sweep=False, previous=None):
     ref = doc.get("ref", "main")
     indexed, files = k.snapshot(ref, int(time.time() // 600))
+    rules = {entry["rule"]: entry for entry in doc["rules"]}
+    if sweep:
+        active = survey(indexed, files, doc.get("probe_titles", ["芙莉莲", "海贼王"]))
+        if not active:
+            raise ValueError("没有通过搜索预检的规则")
+        rules = {name: entry for name, entry in rules.items() if name in active}
+        for name in sorted(active):
+            rules.setdefault(name, {"rule": name, "unlisted": True})
+    target = doc.get("target_lines", 2)
+    if type(target) is not int or target < 1:
+        raise ValueError("目标线路数必须为正整数")
     configs = []
     for row in titles:
         ident = str(row["series"]["anilist_id"])
@@ -128,15 +168,33 @@ def sources(doc, titles):
             row = {**row, "aliases": list(dict.fromkeys([*aliases, *row["aliases"]]))}
             if row["series"]["title"] == row["series"]["native_title"]:
                 row["series"] = {**row["series"], "title": aliases[0]}
-        for entry in doc["rules"]:
+        selected = dict(rules)
+        if previous and not sweep:
+            for name in sorted(previous.get(int(ident), ())):
+                selected.setdefault(name, {"rule": name, "unlisted": True})
+        for entry in selected.values():
             name = entry["rule"]
-            if name not in indexed:
+            if name not in files or (name not in indexed and not entry.get("unlisted")):
                 continue
-            configs.append(SeasonSource({**entry, **row, "kind":"kazumi", "discover":"index", "incremental":True,
+            offset = doc.get("episode_offsets", {}).get(ident, {}).get(name, 0)
+            if type(offset) is not int or offset < 0:
+                raise ValueError("分集偏移必须为非负整数")
+            combined = doc.get("combined", {}).get(ident)
+            if combined and name not in combined["rules"]:
+                combined = None
+            if combined and (combined["first"] < 1 or
+                    combined["last"] - combined["first"] + 1 != row["_identity"]["episodes"]):
+                raise ValueError("合并季话号范围与 AniList 总集数不符")
+            configs.append(SeasonSource({**entry, **row, "kind":"kazumi", "discover":"repository", "incremental":True,
+                            "target_lines": target, "episode_offset": offset,
+                            "combined": combined, "duration_seconds": doc.get("duration_seconds", {}).get(ident),
+                            "keyword": doc.get("keywords", {}).get(ident),
                             "episode_info": doc.get("episode_info", {}).get(ident, {}),
                             "id": row["series"]["slug"] + "-" + name.lower().replace("_", "-"),
                             "name":entry.get("name",name), "interval_minutes":doc["interval_minutes"],
-                            "_raw":files[name], "_entry":indexed[name]}))
+                            "_raw":files[name], "_entry":indexed.get(name)}))
+    if len(configs) != len({cfg["id"] for cfg in configs}):
+        raise ValueError("季度规则生成了重复的来源 ID")
     return configs
 
 
@@ -168,13 +226,18 @@ def track(db, titles):
 
 
 @lru_cache(maxsize=12)
-def discover(raw, slot, preview):
+def discover(raw, slot, preview, sweep=False):
     doc = json.loads(raw)
     now = int(time.time())
     current = quarter(now)
     active = {current: None}
+    previous = {}
     if not preview:
         with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=6) as db:
+            for ident, name in db.execute("""
+                    SELECT s.anilist_id, a.rule_name FROM anime_source a JOIN series s ON s.slug=a.slug
+                    WHERE a.playback_probe IS NOT NULL AND a.rule_name IS NOT NULL AND s.country_code='JP'"""):
+                previous.setdefault(ident, set()).add(name)
             # 跨季连载持续检查。已完结但站内仍缺集的作品继续补采。
             for year, season, ident in db.execute("""
                     SELECT w.season_year, w.season, w.anilist_id FROM season_watch w
@@ -199,4 +262,4 @@ def discover(raw, slot, preview):
     if not preview:
         with psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=6) as db:
             track(db, rows)
-    return sources(doc, [row for row in rows if not row.get("skip")])
+    return sources(doc, [row for row in rows if not row.get("skip")], sweep, previous)

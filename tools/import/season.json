@@ -1,15 +1,49 @@
 {
   "seasonal": true,
   "interval_minutes": 60,
+  "target_lines": 2,
+  "probe_titles": ["千岁同学", "决斗大师", "芙莉莲"],
+  "keywords": {
+    "177636": "NINJA SKOOLER",
+    "198727": "千岁同学",
+    "208367": "决斗大师",
+    "209032": "魔法姐妹",
+    "210482": "飙马野郎",
+    "213657": "夜樱",
+    "213658": "钻石王牌",
+    "216895": "苍蓝"
+  },
+  "combined": {
+    "210482": {
+      "title": "JOJO的奇妙冒险 飙马野郎",
+      "rules": ["giriGiriLove", "lzizy", "DM84", "dalvdm"],
+      "first": 2,
+      "last": 12
+    }
+  },
+  "duration_seconds": {"210482": 1500},
+  "episode_offsets": {
+    "198727": {"giriGiriLove": 13, "TvTFun": 13, "sorani": 13},
+    "209032": {"TvTFun": 12, "sorani": 12},
+    "210482": {"sorani": 1, "7sefun": 1},
+    "213657": {"akianime": 39, "TvTFun": 39},
+    "213658": {"TvTFun": 13, "sorani": 13}
+  },
   "aliases": {
+    "177636": ["Ninja Skooler"],
     "185756": ["转生贵族凭鉴定技能扭转人生 第三季"],
     "195539": ["赛博朋克：边缘行者 第二季"],
-    "198727": ["弹珠汽水瓶里的千岁同学 Part 2"],
+    "198727": ["弹珠汽水瓶里的千岁同学 Part 2", "弹珠汽水瓶里的千岁同学 第2部分", "弹珠汽水瓶里的千岁同学 Part 二"],
     "199068": ["新网球王子 U-17世界杯 决赛成员决定战"],
     "204011": ["PSYREN 决战游戏"],
     "206814": ["七龙珠超：比鲁斯"],
+    "209032": ["魔法姐妹露露与莉莉2", "魔法姐妹露露与莉莉第二季", "魔法姐妹露露特莉莉 第2部分"],
     "209219": ["转生成哥布林有问题吗？"],
-    "216557": ["青蛙军曹☆"]
+    "210482": ["飙马野郎 JOJO的奇妙冒险 第二&第三赛段", "JOJO的奇妙冒险 飙马野郎 第二•第三赛段"],
+    "213657": ["夜樱家的大作战 第二季 第2部分", "夜樱家的大作战 第二季 Part 2", "夜樱家的大作战第二季Part 二"],
+    "213658": ["钻石王牌 act2 第二季 第2部分", "钻石王牌 第四季 Part 2"],
+    "216557": ["青蛙军曹☆"],
+    "216895": ["苍蓝传承", "苍蓝传承 WELSH & SHEDAR", "苍蓝传承 WELSH • SHEDAR", "苍蓝传承 威尔什&榭达", "Welsh & Shedar"]
   },
   "episode_info": {
     "176314": {"1": {"duration_seconds": 2820}},
@@ -18,6 +52,10 @@
   "rules": [
     {"rule":"giriGiriLove", "name":"GiriGiri", "priority":10, "roads":["chs","cht"]},
     {"rule":"lzizy", "name":"量子", "priority":20, "roads":["lzm3u8"]},
-    {"rule":"DM84", "priority":30}
+    {"rule":"DM84", "priority":30},
+    {"rule":"7sefun", "priority":40},
+    {"rule":"cyfz", "priority":50},
+    {"rule":"WYDM", "priority":60, "unlisted":true},
+    {"rule":"akianime", "priority":70, "unlisted":true}
   ]
 }

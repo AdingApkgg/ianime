@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import re
+from threading import Lock
 import time
 from urllib.parse import urlsplit
 
@@ -17,6 +18,19 @@ import season
 from public_net import public_network
 import webview
 from archive_source import check_stream, maccms, resolve
+
+
+_paused_until = {}
+_pause_lock = Lock()
+
+
+def pause_if_blocked(cfg, exc):
+    if isinstance(cfg, season.SeasonSource) and (
+            isinstance(exc, webview.Blocked) or re.fullmatch(r"来源 HTTP (401|403|429|503)", reason(exc))):
+        with _pause_lock:
+            _paused_until[cfg["rule"]] = time.monotonic() + 3600
+        return True
+    return False
 
 
 def register(db, cfg, enable_new):
@@ -79,6 +93,16 @@ def publish(db, cfg, ep):
         if not episode:
             raise ValueError("同集版本时长不符，需人工确认")
         eid = episode[0]
+        if cfg.get("target_lines"):
+            # 同集的签名、有效期或查询串变化不能充当另一条线路。
+            existing = db.execute("""SELECT manifest FROM playback_line WHERE episode_id=%s
+                AND provider IS DISTINCT FROM %s AND available AND enabled""", (eid, sid))
+            def address(url):
+                parts = urlsplit(url)
+                return parts.hostname, parts.path
+            occupied = {address(row[0]) for row in existing}
+            if any(address(line["manifest"]) in occupied for line in ep["lines"]):
+                raise ValueError("同集媒体地址重复")
         if cfg["kind"] == "archive":
             # 上游返回的镜像顺序会变化，保留已登记节点与人工停用状态的对应关系。
             previous = dict(db.execute("""SELECT manifest, name FROM playback_line
@@ -175,12 +199,24 @@ def incremental(db, cfg, rule, identity, exclude, force=False):
         AND updated_at > now() - interval '1 hour' * %s""", (sid, cfg.get("refresh_hours", 24))))
     own = dict(db.execute("""SELECT l.manifest,e.sort_order FROM playback_line l
         JOIN episode e ON l.episode_id=e.id WHERE l.provider=%s""", (sid,)))
+    covered = set()
+    if cfg.get("target_lines") and not force:
+        covered = {row[0] for row in db.execute("""
+            SELECT e.sort_order FROM playback_line l JOIN episode e ON e.id=l.episode_id
+            JOIN series s ON s.id=e.series_id JOIN import_job j
+              ON j.episode_id=e.id AND j.source_id=l.provider
+            WHERE s.slug=%s AND l.enabled AND l.available AND j.state='ready'
+              AND j.updated_at > now()-interval '1 hour' * %s
+            GROUP BY e.sort_order HAVING count(DISTINCT l.provider)>=%s
+        """, (cfg["series"]["slug"], cfg.get("refresh_hours", 24), cfg["target_lines"]))}
+        if all(n in covered or n in ready for n in range(1, cfg["max_episode"]+1)):
+            return []
     errors = []
     with public_network() as (proxy, browser_proxy):
         token = kazumi.site_proxy.set(proxy)
         try:
             items = list(kazumi.episodes(cfg, rule, identity))
-            pending = [e for e in reversed(items) if e["number"] not in ready]
+            pending = [e for e in reversed(items) if e["number"] not in ready and e["number"] not in covered]
             if not pending:
                 return []
             with webview.browser_session(browser_proxy) as browser:
@@ -203,7 +239,7 @@ def incremental(db, cfg, rule, identity, exclude, force=False):
                             start_job(db, sid, ep)
                             db.execute("""UPDATE import_job SET state='failed',last_error=%s,updated_at=now()
                                 WHERE source_id=%s AND episode_key=%s""", (msg, sid, str(number)))
-                        if isinstance(exc, webview.Blocked):
+                        if pause_if_blocked(cfg, exc) or isinstance(exc, webview.Blocked):
                             break
         finally:
             kazumi.site_proxy.reset(token)
@@ -272,6 +308,7 @@ def sync(db, cfg, force=False):
     except psycopg.errors.UniqueViolation:
         errors.append("媒体地址或条目重复，本轮未发布")
     except Exception as exc:
+        pause_if_blocked(cfg, exc)
         errors.append(reason(exc))
     error = " / ".join(errors)[:500] or None
     db.execute("""UPDATE anime_source SET last_finish_at=now(), last_poll_at=now(), last_error=%s
@@ -282,6 +319,10 @@ def sync(db, cfg, force=False):
 
 
 def run(cfg, enable_new, once, recheck=False):
+    if isinstance(cfg, season.SeasonSource):
+        with _pause_lock:
+            if _paused_until.get(cfg["rule"], 0) > time.monotonic():
+                return False
     try:
         with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, connect_timeout=6) as db:
             enabled, due = register(db, cfg, enable_new)
@@ -308,11 +349,17 @@ def due_configs(configs):
     return [cfg for cfg in configs if cfg["id"] not in idle]
 
 
-def load_configs(path, preview=False):
+def load_configs(path, preview=False, sweep=False):
     raw = path.read_text(encoding="utf-8-sig")
     if json.loads(raw).get("seasonal"):
-        return season.discover(raw, int(time.time()//900), preview)
+        return season.discover(raw, int(time.time()//900), preview, sweep)
     return kazumi.expand(path)
+
+
+def run_group(configs, enable_new, once, recheck):
+    # 同一部新番依次核验优先级较高的来源。下一条规则能看到上一条刚写入的线路。
+    return [run(cfg, enable_new, once, recheck)
+            for cfg in sorted(configs, key=lambda c: c.get("priority", 100))]
 
 
 if __name__ == "__main__":
@@ -322,11 +369,14 @@ if __name__ == "__main__":
     parser.add_argument("--preview", action="store_true", help="检查日漫身份和规则匹配结果，不入库")
     parser.add_argument("--audit", action="store_true", help="逐源检查日漫匹配和浏览器解码，不入库")
     parser.add_argument("--once", action="store_true")
+    parser.add_argument("--sweep", action="store_true", help="季度配置全仓预检，按覆盖缺口补采")
     parser.add_argument("--recheck", action="store_true", help="单次采集时重新解码近期已通过的集数")
     parser.add_argument("--enable-new", action="store_true", help="只启用首次登记的来源")
     args = parser.parse_args()
     if args.recheck and not args.once:
         parser.error("--recheck 必须配合 --once 使用")
+    if args.sweep and not (args.once or args.preview or args.audit):
+        parser.error("全仓检查请配合 --once、--preview 或 --audit 使用")
     if args.list_rules:
         for entry in kazumi.catalog("main", 0).values():
             print(entry["name"], entry["version"])
@@ -337,7 +387,7 @@ if __name__ == "__main__":
         failed = False
         for path in args.configs:
             seen = set()
-            for cfg in load_configs(path, preview=True):
+            for cfg in load_configs(path, preview=True, sweep=args.sweep):
                 try:
                     identity = identity_for(cfg)
                     rule, _ = kazumi.load_rule(cfg)
@@ -374,7 +424,7 @@ if __name__ == "__main__":
                 if retry_at.get(path, 0) > time.monotonic():
                     continue
                 try:
-                    configs.extend(load_configs(path))
+                    configs.extend(load_configs(path, sweep=args.sweep))
                 except Exception as exc:
                     retry_at[path] = time.monotonic() + 900
                     print(path.name, reason(exc), flush=True)
@@ -388,7 +438,13 @@ if __name__ == "__main__":
             # 先让索引内的源取得相同的播放地址，再检查上游已弃用的规则。
             for indexed in (True, False):
                 group = [cfg for cfg in configs if (cfg.get("_entry", True) is not None) == indexed]
-                ok.extend(pool.map(lambda cfg: run(cfg, args.enable_new, args.once, args.recheck), group))
+                batches = {}
+                for cfg in group:
+                    key = cfg["series"]["slug"] if isinstance(cfg, season.SeasonSource) else cfg["id"]
+                    batches.setdefault(key, []).append(cfg)
+                for results in pool.map(lambda batch: run_group(batch, args.enable_new, args.once, args.recheck),
+                                        batches.values()):
+                    ok.extend(results)
             if args.once:
                 raise SystemExit(0 if all(ok) else 1)
             time.sleep(10)

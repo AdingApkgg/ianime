@@ -2,6 +2,7 @@
 from collections import defaultdict
 from contextvars import ContextVar
 from functools import lru_cache
+from html import unescape
 import hashlib
 from io import BytesIO
 import json
@@ -233,17 +234,17 @@ def search(rule, hosts, keyword):
 
 
 def normalize(title):
-    text = "".join(unicodedata.normalize("NFKC", title).split()).casefold()
+    text = "".join(unicodedata.normalize("NFKC", unescape(title)).split()).casefold()
     # bangumi-data 给季度、分割放送标记加括号。保留标记及数字，避免混季。
     text = re.sub(r"\((第[一二三四五六七八九十\d]+(?:季|期|クール))\)", r"\1", text)
     def ordinal(m):
         raw = m[1]
         return "season" + (raw if raw.isdigit() else str("零一二三四五六七八九十".index(raw)))
-    return re.sub(r"第(\d+|[一二三四五六七八九十])[季期](?=$|第\d+クール$)", ordinal, text)
+    return re.sub(r"第(\d+|[一二三四五六七八九十])[季期](?=$|第\d+(?:クール|部分)$|part\d+$)", ordinal, text)
 
 
 def match_source(cfg, rule):
-    keyword = cfg.get("keyword", cfg["series"]["title"])
+    keyword = cfg.get("keyword") or cfg["series"]["title"]
     keywords = [keyword]
     if "_identity" in cfg and not cfg.get("keyword"):
         # 译名可能不同。仅检索两个不同关键词，结果仍要求完整标题唯一匹配。
@@ -253,6 +254,8 @@ def match_source(cfg, rule):
                        if t != cfg["series"]["native_title"] or t == keyword))[:2]
     titles = {normalize(t) for t in (cfg["series"]["title"], cfg["series"]["native_title"],
                                      *cfg.get("aliases", []))}
+    if cfg.get("combined"):
+        titles = {normalize(cfg["combined"]["title"])}
     for word in keywords:
         matches = {s for n, s in search(rule, cfg["site_hosts"], word)
                    if normalize(n) in titles and (not cfg.get("source") or s == str(cfg["source"]))}
@@ -318,12 +321,28 @@ def episode_links(cfg, rule, source):
         name = name.strip() or str(i+1)
         if cfg.get("roads") and name not in cfg["roads"]:
             continue
+        numbered = []
         for j, (label, value) in enumerate(entries):
             label = "".join(unicodedata.normalize("NFKC", label).split())
             found = pattern.fullmatch(label[:160], timeout=.03) if len(label) <= 160 else None
-            if not found or not 0 < int(found[1]) <= cfg.get("max_episode", 99999):
+            if found and int(found[1]) > 0:
+                numbered.append((j, int(found[1]), value))
+        # 仅针对已明确区分分割放送的作品和规则折算全剧话号。
+        # 同一列表若混入前半季，整条线路留待复核。请求仍使用源站原始索引。
+        offset = cfg.get("episode_offset", 0)
+        if combined := cfg.get("combined"):
+            # 已核对的合并季必须完整覆盖指定范围，不依赖数组下标或返回顺序。
+            first, last = combined["first"], combined["last"]
+            if not set(range(first, last+1)).issubset(n for _, n, _ in numbered):
                 continue
-            number = int(found[1])
+            numbered = [row for row in numbered if first <= row[1] <= last]
+            offset = first - 1
+        elif offset and min((n for _, n, _ in numbered), default=0) != offset + 1:
+            continue
+        for j, raw_number, value in numbered:
+            number = raw_number - offset
+            if not 0 < number <= cfg.get("max_episode", 99999):
+                continue
             link = urljoin(rule["baseURL"], value.strip()) if value else ""
             if page and not MEDIA.search(urlsplit(link).path):
                 variables = dict(source=source, episodeUrl=value, roadIndex=i, roadNumber=i+1,
