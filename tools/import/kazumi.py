@@ -269,7 +269,12 @@ def chapters(cfg, rule, source):
                     continue
                 area = str(detail.get("vod_area") or "").strip()
                 year = str(detail.get("vod_year") or "").strip()
-                if ((area and area not in ("日本", "JP", "Japan")) or
+                # GiriGiri 的 vod_area 会填季度（如“十月”）。只在该站绑定的条目上
+                # 把季度视作缺失的地区，产地仍须由 AniList 的 JP 标记确认。
+                season = (rule.get("name") == "giriGiriLove" and path == "$.info"
+                          and cfg.get("source") and str(detail.get("vod_id")) == str(cfg["source"])
+                          and area in ("一月", "四月", "七月", "十月"))
+                if ((area and not season and area not in ("日本", "JP", "Japan")) or
                         (year.isdigit() and int(year) != cfg["series"]["year"])):
                     raise ValueError("来源标明的产地或年份不匹配")
         for path, expected in cfg.get("checks", {}).items():

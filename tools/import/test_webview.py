@@ -26,6 +26,22 @@ ITEMS = [{"number": n, "title": str(n), "duration": 1561, "synopsis": "", "thumb
 
 
 class ProbeTest(unittest.TestCase):
+    @patch("kazumi.api")
+    def test_quarter_label_on_pinned_source(self, api):
+        cfg = {**CFG, "source": "123"}
+        rule = {**RULE, "name": "giriGiriLove", "chapterMode": "api",
+                "chapterApiConfig": {"format": "nested", "episodesPath": "$.rows[*]"}}
+        detail = {"vod_area": "十月", "vod_year": "2023", "vod_id": 123}
+        api.return_value = {"info": detail}
+        self.assertEqual(list(k.chapters(cfg, rule, "123")), [("", [])])
+        for change in ({"vod_area": "中国"}, {"vod_area": "韩国"}, {"vod_id": 456}, {"vod_year": "2024"}):
+            api.return_value = {"info": {**detail, **change}}
+            with self.assertRaisesRegex(ValueError, "产地或年份"):
+                list(k.chapters(cfg, rule, "123"))
+        api.return_value = {"info": detail}
+        with self.assertRaisesRegex(ValueError, "产地或年份"):
+            list(k.chapters(cfg, {**rule, "name": "another"}, "123"))
+
     @patch("kazumi.snapshot")
     def test_expansion(self, snapshot):
         snapshot.return_value = ({"giriGiriLove": {"version": "3"}},
