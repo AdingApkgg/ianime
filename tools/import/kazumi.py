@@ -227,7 +227,15 @@ def search(rule, hosts, keyword):
         names = relative(item, rule["searchName"])
         links = relative(item, rule["searchResult"])
         if names and links:
-            title = names[0] if isinstance(names[0], str) else names[0].text_content()
+            name = names[0]
+            if isinstance(name, str):
+                title = name
+            elif rule.get("name") == "yishijie":
+                # 该站把状态徽标放在标题链接内。只跳过标记元素，保留其后的片名及季数。
+                title = "".join(name.xpath(
+                    ".//text()[not(ancestor::span[@class='info_right' and normalize-space(.)='新番'])]"))
+            else:
+                title = name.text_content()
             href = links[0] if isinstance(links[0], str) else links[0].get("href")
             if href:
                 yield title.strip(), href.strip()

@@ -60,6 +60,8 @@ python3 -m venv .venv
 
 季度配置可按 AniList ID 指定额外的 `aliases` 或按集指定 `episode_info`。例如 [《佐佐木与文鸟小哔》第二季第 1 集](https://www.hulu.jp/sasaki-and-peeps-season2?season_id=1535294) 是 47 分钟加长集，[《僵尸搜寻中》第 9 集](https://tver.jp/episodes/epe6vmdl41) 的发行页标注 24 分钟。分集设置只覆盖该集的预期时长，仍须通过解码与跳转检查。
 
+《苍蓝传承》的[第 11 集](https://tv.apple.com/jp/episode/%E3%82%B7%E3%83%8A%E3%83%A2%E3%83%B3%E5%91%B3%E3%81%AE%E3%83%9E%E3%83%88%E3%83%AC%E3%83%BC%E3%83%8C/umc.cmc.6molqn83ur8fsuy2vrqv8qfic?showId=umc.cmc.1ex3rh5550nfwc605wengxizc)和[第 12 集](https://tv.apple.com/jp/episode/%E3%82%A6%E3%82%A7%E3%83%AB%E3%82%B7%E3%83%A5%E3%82%B7%E3%82%A7%E3%82%BF%E3%83%BC/umc.cmc.6mmz5gs1m9lwi9sq5i8cfyqz2?showId=umc.cmc.1ex3rh5550nfwc605wengxizc)分别按 25、26 分钟核验。对已入库分集，只有原时长仍是 AniList 的整季默认值、所有可用线路的解码记录都符合新时长时，采集器才会在发布同一事务内更新时长。缺少证据或版本冲突时保留原记录。
+
 增量模式 `incremental: true` 下，每集独立验证并提交。默认 24 小时内跳过已经成功的集数，可以用 `refresh_hours` 调整。单次更新用 `--once`，需要对已入库分集提前重新解码时加 `--recheck`。搜索无结果或单集探测失败时保留已有线路。外部源可能临时失效，追更依赖采集进程持续运行。
 
 ## 使用 Kazumi 规则

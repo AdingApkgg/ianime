@@ -29,6 +29,42 @@ def candidates(*items):
 
 
 class SeasonTest(unittest.TestCase):
+    @patch("kazumi.fetch")
+    def test_catalog_badge_is_not_a_title_prefix(self, fetch):
+        fetch.return_value = """<ul><li><a href="/1"><span class="info_right">新番</span>神秘面包小子</a></li>
+            <li><a href="/2">新番外篇<span class="info_right">第二季</span></a></li></ul>"""
+        rule = {**RULE, "name": "yishijie", "searchMode": "xpath", "searchURL": RULE["baseURL"],
+                "searchList": "//li", "searchName": "//a", "searchResult": "//a"}
+        self.assertEqual(list(kazumi.search(rule, [], "面包")),
+                         [("神秘面包小子", "/1"), ("新番外篇第二季", "/2")])
+        self.assertEqual(next(kazumi.search({**rule, "name": "other"}, [], "面包"))[0], "新番神秘面包小子")
+
+    def test_episode_duration_override(self):
+        cfg = {**CFG, **candidates({**ITEM, "duration": 23})[0], "target_lines": 2}
+        evidence = {"episode": 1, "frames": 8, "height": 720, "mode": "webview", "duration": 1454}
+        with psycopg.connect(os.environ["DATABASE_URL"]) as db, db.transaction(force_rollback=True):
+            def add(name, seconds, measured):
+                src = season.SeasonSource({**cfg, "id": "ci-duration-" + name})
+                worker.register(db, src, True)
+                line = {"manifest": RULE["baseURL"] + name, "origin": RULE["baseURL"],
+                        "name": name, "quality": "MP4"}
+                ep = {**ITEMS[0], "duration": seconds, "lines": [line]}
+                return worker.publish_verified(db, src, ep, {**evidence, "duration": measured})
+
+            self.assertTrue(add("first", 1380, 1454))
+            with self.assertRaisesRegex(ValueError, "解码记录"):
+                add("second", 1380, 1508)
+            with self.assertRaisesRegex(ValueError, "时长不符"):
+                add("second", 1500, 1508)
+            cfg["episode_info"] = {"1": {"duration_seconds": 1800}}
+            with self.assertRaisesRegex(ValueError, "时长不符"):
+                add("second", 1800, 1798)
+            cfg["episode_info"] = {"1": {"duration_seconds": 1500}}
+            self.assertTrue(add("second", 1500, 1508))
+            result = db.execute("""SELECT count(*), min(e.duration_seconds) FROM playback_line l
+                JOIN episode e ON e.id=l.episode_id WHERE l.provider LIKE 'ci-duration-%'""").fetchone()
+            self.assertEqual(result, (2, 1500))
+
     @patch("season.public_network", side_effect=lambda: nullcontext((None, None)))
     @patch("kazumi.search")
     def test_repository_sweep(self, search, network):

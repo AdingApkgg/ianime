@@ -112,6 +112,11 @@ def sniff(browser, link, hosts=None):
     return found
 
 
+def duration_matches(actual, expected):
+    return bool(actual and expected and actual > 0 and expected > 0 and
+                abs(actual - expected) <= max(45, expected * .08))
+
+
 def decode(browser, link, kind, duration, hosts=None):
     """在全新站点来源下检验 CORS、首帧、时长与跳转后的时间推进。"""
     if not public_url(link) or (hosts is not None and not kazumi.allowed(link, hosts)):
@@ -150,8 +155,7 @@ def decode(browser, link, kind, duration, hosts=None):
                     raise ValueError("跨站播放或视频解码失败")
                 state = page.locator("video").evaluate("""v=>({height:v.videoHeight,
                     duration:v.duration, time:v.currentTime, frames:v.getVideoPlaybackQuality().totalVideoFrames})""")
-                if (not state["duration"] or not duration or
-                        abs(state["duration"] - duration) > max(45, duration * .08)):
+                if not duration_matches(state["duration"], duration):
                     raise ValueError("视频时长不符")
         except Error:
             raise ValueError("视频解码或跳转超时") from None

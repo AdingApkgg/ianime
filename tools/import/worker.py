@@ -172,11 +172,37 @@ def start_job(db, sid, ep):
             updated_at=now(),last_error=NULL""", (sid, str(ep["number"]), ep["title"]))
 
 
+def apply_episode_duration(db, cfg, ep):
+    """仅把自动采集的整季默认时长改成已核对的分集时长，保留人工修订。"""
+    if not isinstance(cfg, season.SeasonSource):
+        return
+    key = str(ep["number"])
+    expected = cfg.get("episode_info", {}).get(key, {}).get("duration_seconds")
+    default = cfg["_identity"]["duration"] * 60
+    if not expected or expected != ep["duration"] or expected == default:
+        return
+    row = db.execute("""SELECT e.id FROM episode e JOIN series s ON s.id=e.series_id
+        WHERE s.slug=%s AND s.anilist_id=%s AND s.country_code='JP' AND s.source_id IS NOT NULL
+          AND e.episode_key=%s AND e.duration_seconds=%s FOR UPDATE OF e""",
+        (cfg["series"]["slug"], cfg["series"]["anilist_id"], key, default)).fetchone()
+    if not row:
+        return
+    # 没有解码证据或存在不兼容版本时，仍由 publish 的时长冲突检查拦截。
+    probes = db.execute("""SELECT a.playback_probe FROM playback_line l
+        LEFT JOIN anime_source a ON a.id=l.provider WHERE l.episode_id=%s AND l.available""",
+        (row[0],)).fetchall()
+    if probes and all(any(p.get("episode") == ep["number"] and
+                          webview.duration_matches(p.get("duration"), expected)
+                          for p in evidence or []) for (evidence,) in probes):
+        db.execute("UPDATE episode SET duration_seconds=%s WHERE id=%s", (expected, row[0]))
+
+
 def publish_verified(db, cfg, ep, evidence):
     """分集原子发布。缺集、失败或暂停不影响其他集已发布的版本。"""
     sid, number = cfg["id"], ep["number"]
     if (number != evidence["episode"] or number < 1 or number > cfg["max_episode"]
-            or evidence["height"] <= 0 or evidence["frames"] < 2):
+            or evidence["height"] <= 0 or evidence["frames"] < 2
+            or not webview.duration_matches(evidence["duration"], ep["duration"])):
         raise ValueError("分集解码记录无效")
     with db.transaction():
         enabled, previous = db.execute(
@@ -184,6 +210,7 @@ def publish_verified(db, cfg, ep, evidence):
         if not enabled:
             return False
         start_job(db, sid, ep)
+        apply_episode_duration(db, cfg, ep)
         publish(db, cfg, ep)
         passed = {p["episode"]: p for p in previous or []}
         passed[number] = {k: evidence[k] for k in ("episode","mode","height","duration","frames")}

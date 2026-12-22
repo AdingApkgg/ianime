@@ -5,6 +5,7 @@
   "probe_titles": ["千岁同学", "决斗大师", "芙莉莲"],
   "keywords": {
     "177636": "NINJA SKOOLER",
+    "187990": "绝界之空",
     "198727": "千岁同学",
     "208367": "决斗大师",
     "209032": "魔法姐妹",
@@ -49,7 +50,8 @@
   },
   "episode_info": {
     "176314": {"1": {"duration_seconds": 2820}},
-    "199007": {"9": {"duration_seconds": 1440}}
+    "199007": {"9": {"duration_seconds": 1440}},
+    "216895": {"11": {"duration_seconds": 1500}, "12": {"duration_seconds": 1560}}
   },
   "rules": [
     {"rule":"giriGiriLove", "name":"GiriGiri", "priority":10, "roads":["chs","cht"]},
