@@ -1,4 +1,5 @@
 [
+  {"bangumi": 3128, "previous": 2961, "anilist": 552, "year": 1999, "format": "TV", "native": "デジモンアドベンチャー", "reference": "デジモンアドベンチャー"},
   {"bangumi": 10742, "previous": 7762, "anilist": 10216, "year": 2011, "format": "TV_SHORT", "native": "よんでますよ、アザゼルさん。", "reference": "よんでますよ、アザゼルさん。"},
   {"bangumi": 24540, "previous": null, "anilist": 11701, "year": 2012, "format": "OVA", "native": "Another 第0話", "reference": "アナザー The Other -因果-"},
   {"bangumi": 26804, "previous": null, "anilist": 11743, "year": 2013, "format": "MOVIE", "native": "とある魔術の禁書目録―エンデュミオンの奇蹟―", "reference": "劇場版 とある魔術の禁書目録 エンデュミオンの奇蹟"},
@@ -7,6 +8,7 @@
   {"bangumi": 61534, "previous": null, "anilist": 3603, "year": 2007, "format": "MOVIE", "native": "ジョジョの奇妙な冒険 ファントムブラッド", "reference": "ジョジョの奇妙な冒険 ファントム ブラッド"},
   {"bangumi": 72767, "previous": null, "anilist": 12893, "year": 2012, "format": "SPECIAL", "native": "男子高校生の日常 特典映像", "reference": "男子高校生の日常"},
   {"bangumi": 77480, "previous": null, "anilist": 19363, "year": 2014, "format": "TV", "native": "銀の匙 Silver Spoon 第2期", "reference": "銀の匙 2"},
+  {"bangumi": 82777, "previous": null, "anilist": 18753, "year": 2013, "format": "OVA", "native": "やはり俺の青春ラブコメはまちがっている。 OVA", "reference": "やはり俺の青春ラブコメはまちがっている。「こちらとしても彼ら彼女らの行く末に幸多からんことを願わざるを得ない。」"},
   {"bangumi": 109375, "previous": null, "anilist": 20791, "year": 2017, "format": "MOVIE", "native": "劇場版 Fate/stay night [Heaven's Feel] I.presage flower", "reference": "Fate/stay night[Heaven's Feel] Ⅰ.presage flower"},
   {"bangumi": 110049, "previous": null, "anilist": 20811, "year": 2014, "format": "OVA", "native": "進撃の巨人 悔いなき選択 OAD", "reference": "進撃の巨人 外伝 悔いなき選択"},
   {"bangumi": 118908, "previous": null, "anilist": 20963, "year": 2015, "format": "MOVIE", "native": "境界の彼方 -I'LL BE HERE- 未来篇", "reference": "劇場版 境界の彼方 I'LL BE HERE 未来篇"},
