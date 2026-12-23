@@ -321,7 +321,7 @@ class Queue:
 
 @contextmanager
 def browser_session():
-    with public_network() as (proxy, browser_proxy):
+    with public_network(ikun_segments=True) as (proxy, browser_proxy):
         token = kazumi.site_proxy.set(proxy)
         try:
             with webview.browser_session(browser_proxy) as browser:

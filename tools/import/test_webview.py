@@ -74,6 +74,24 @@ class ProbeTest(unittest.TestCase):
                     public_net.connect("cdn.invalid")
             sock.assert_not_called()
 
+    def test_ikun_segment_is_not_an_entrypoint(self):
+        url = "https://kkzycdn.com:65/001.ts?token=example"
+        self.assertFalse(public_net.public_url(url))
+        self.assertTrue(public_net.ikun_segment(url))
+        for other in ("http://kkzycdn.com:65/001.ts", "https://user@kkzycdn.com:65/001.ts",
+                      "https://kkzycdn.com:65/001.m3u8", "https://kkzycdn.com:65/001.ts/k",
+                      "https://kkzycdn.com:66/001.ts", "https://a.kkzycdn.com:65/001.ts",
+                      "https://kkzycdn.com:65/\n001.ts", "https://127.0.0.1:65/001.ts"):
+            self.assertFalse(public_net.ikun_segment(other))
+        with patch("socket.getaddrinfo") as dns, patch("public_net.upstream") as upstream:
+            with self.assertRaises(OSError):
+                public_net.connect("other.invalid", port=65)
+            dns.assert_not_called()
+            dns.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 65))]
+            with self.assertRaises(OSError):
+                public_net.connect("kkzycdn.com", "http://127.0.0.1:20171", 65)
+            upstream.assert_not_called()
+
     @patch("webview.decode")
     @patch("webview.sniff")
     def test_no_partial_or_duplicate(self, sniff, decode):

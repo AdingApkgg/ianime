@@ -114,7 +114,7 @@
   {"id":107671,"anilist":20771,"year":2015,"title":"我被绑架到贵族女校当「庶民样本」","aliases":["关于我被绑架到大小姐学校当庶民样本这件事"]},
   {"id":68022,"anilist":18247,"year":2013,"title":"IS〈无限斯特拉托斯〉第二季","aliases":["无限斯特拉托斯第二季"]},
   {"id":823,"anilist":1363,"year":2000,"title":"名侦探柯南 瞳孔中的暗杀者","aliases":["名侦探柯南：瞳孔中的暗杀者"]},
-  {"id":1373,"anilist":3737,"year":2006,"title":"监狱兔 第一季","aliases":["越狱兔第一季"]},
+  {"id":1373,"anilist":3737,"year":2006,"title":"监狱兔 第一季","aliases":["越狱兔第一季"],"parts":[{"name":"越狱兔第一季","episodes":13,"ids":{"chang":"149457","modu":"5085"},"source_year":2004},{"name":"越狱兔 第一季","episodes":13,"ids":{"zy360":"67123"},"source_year":2004}],"duration_seconds":[90,90,90,90,90,90,90,90,90,90,90,90,90]},
   {"id":297969,"anilist":114446,"year":2020,"title":"寒蝉鸣泣之时 业","aliases":["寒蝉鸣泣之时·业"]},
   {"id":509355,"anilist":180523,"year":2025,"title":"野生的大魔王出现了！","aliases":["野生的最终BOSS出现了！","野生的最终BOSS出现了"]},
   {"id":344422,"anilist":137312,"year":2022,"title":"秘密内幕～女子警察的逆袭～","aliases":["秘密内幕～女警的逆袭～","女子警察的逆袭"]},
@@ -229,7 +229,7 @@
   {"id":142678,"anilist":21769,"year":2016,"title":"我的青春恋爱物语果然有问题 续 OVA","aliases":["我的青春恋爱物语果然有问题第二季 OVA"]},
   {"id":510710,"anilist":180745,"year":2026,"title":"欢迎来到实力至上主义的教室 第四季","aliases":["欢迎来到实力至上主义教室第四季"]},
   {"id":18692,"anilist":8687,"year":2005,"title":"哆啦A梦","aliases":["哆啦A梦（2005）","哆啦A梦2005","哆啦A梦2005版"]},
-  {"id":80993,"anilist":18397,"year":2013,"title":"进击的巨人 OAD","aliases":["进击的巨人OVA（2013）","进击的巨人 OAD 2013","进击的巨人第一季 OAD","进击的巨人第一季 OVA"]},
+  {"id":80993,"anilist":18397,"year":2013,"title":"进击的巨人 OAD","aliases":["进击的巨人OVA（2013）","进击的巨人 OAD 2013","进击的巨人第一季 OAD","进击的巨人第一季 OVA"],"parts":[{"name":"进击的巨人OAD：伊尔泽的笔记","episodes":3,"ids":{"modu":"6638"},"source_year":2013,"total":1,"target_episode":1},{"name":"进击的巨人OAD2：突然的来访者","episodes":3,"ids":{"modu":"6644","bfzy":"16827","suoni":"37216","niuniu":"37216","yaya":"37216","zuidazy":"37216","wujin":"82436"},"source_year":2014,"total":1,"target_episode":2},{"name":"进击的巨人OAD3：困难","episodes":3,"ids":{"modu":"6639"},"source_year":2014,"total":1,"target_episode":3}],"duration_seconds":[1400,1517,1437]},
   {"id":425211,"anilist":151384,"year":2023,"title":"辉夜大小姐想让我告白-初吻不会结束-","aliases":["辉夜大小姐想让我告白：初吻不会结束 TV版","辉夜大小姐想让我告白-初吻不会结束- TV版","辉夜大小姐想让我告白 初吻永不结束 TV版","辉夜大小姐想让我告白：初吻不会结束（2023）"],"parts":[{"name":"辉夜大小姐想让我告白：初吻不会结束","episodes":4,"ids":{"chang":"109342","uku":"46578"},"source_year":2022}]},
   {"id":504950,"anilist":179706,"year":2025,"title":"莉可丽丝：友谊是时间的窃贼","aliases":["莉可莉丝 朋友是时间小偷。","莉可丽丝 朋友是时间小偷。","莉可丽丝 短片","莉可莉丝 短片","莉可莉丝：友谊是时间的窃贼","Lycoris Recoil 莉可麗絲：友誼是時間的竊賊","Lycoris Recoil: Friends Are Thieves of Time.","「莉可丽丝」Friends are thieves of time."],"duration_seconds":[135,195,210,245,195,315]},
   {"id":551918,"anilist":190327,"year":2026,"title":"飙马野郎 JOJO的奇妙冒险 第一赛段","aliases":[],"parts":[{"name":"JOJO的奇妙冒险飙马野郎","episodes":1,"ids":{"bdzy":"48699","suoni":"141991","wujin":"156779","zuidazy":"122486","niuniu":"123451","yaya":"122500"}}]},
@@ -239,5 +239,11 @@
   {"id":840,"anilist":1033,"year":2002,"title":"千年女优","aliases":[],"parts":[{"name":"千年女优","episodes":1,"ids":{"suoni":"37429","wujin":"82275","modu-film":"1677","lzizy":"662","bfzy":"26397","zuidazy":"37429"},"source_year":2001}]},
   {"id":839,"anilist":437,"year":1998,"title":"蓝色恐惧","aliases":[],"parts":[{"name":"未麻的部屋","episodes":1,"ids":{"suoni":"38268","wujin":"81609","modu-film":"50537","lzizy":"572","bfzy":"35525","zuidazy":"38268"},"source_year":1997}]},
   {"id":99796,"anilist":20625,"year":2015,"title":"摇曳百合 夏日时光！","aliases":[],"parts":[{"name":"摇曳百合 暑假时光","episodes":1,"ids":{"modu":"6050"},"source_year":2014},{"name":"摇曳百合暑假时光","episodes":1,"ids":{"lzizy":"61757"},"source_year":2014}]},
-  {"id":47576,"anilist":15417,"year":2012,"title":"银魂' 延长战","aliases":[],"parts":[{"name":"银魂' 延长战 (253-265)","episodes":13,"ids":{"wydm":"/vodetail_yinhun039yanchangzhan253265.html"},"number_from":253}]}
+  {"id":47576,"anilist":15417,"year":2012,"title":"银魂' 延长战","aliases":[],"parts":[{"name":"银魂' 延长战 (253-265)","episodes":13,"ids":{"wydm":"/vodetail_yinhun039yanchangzhan253265.html"},"number_from":253}]},
+  {"id":332261,"anilist":131942,"year":2022,"title":"JOJO的奇妙冒险 石之海","aliases":[],"parts":[{"name":"JOJO的奇妙冒险 石之海","episodes":12,"ids":{"bfzy":"17594","chang":"125948","guangsu":"177229","haohua":"57571","hongniu":"146211","huya":"3022","ikunzy":"25220","lzizy":"1297","modu":"5357","niuniu":"39046","suoni":"39046","wujin":"81040","yaya":"39046","zuidazy":"39046"},"source_year":2021},{"name":"JOJO的奇妙冒险 石之海","episodes":12,"ids":{"uku":"43910"},"first":1,"total":38}]},
+  {"id":348335,"anilist":138714,"year":2022,"title":"平家物语","aliases":[],"parts":[{"name":"平家物语","episodes":11,"ids":{"bfzy":"26027","chang":"136777","lzizy":"4020","modu":"5163","niuniu":"36252","suoni":"36252","wujin":"25980","yaya":"36252","zuidazy":"36252"},"source_year":2021}]},
+  {"id":48289,"anilist":10464,"year":2013,"title":"学生会的一己之见 Lv.2","aliases":[],"parts":[{"name":"学生会的一己之见第二季","episodes":10,"ids":{"modu":"2472","bfzy":"40814","chang":"148622"},"source_year":2012}]},
+  {"id":8726,"anilist":6675,"year":2010,"title":"红线","aliases":[],"parts":[{"name":"红线","episodes":1,"ids":{"modu-film":"47907","chang-film":"120648"},"source_year":2009,"feature_label":"日语"}]},
+  {"id":233926,"anilist":100815,"year":2018,"title":"续・终物语","aliases":[],"parts":[{"name":"续·终物语","episodes":6,"ids":{"bfzy":"41088","modu":"6049","niuniu":"35857","suoni":"35857","wujin":"3391","yaya":"35857","zuidazy":"35857"}}]},
+  {"id":111762,"anilist":13469,"year":2013,"title":"冰菓 应该持有之物","aliases":[],"parts":[{"name":"冰果OAD：应该持有之物","episodes":1,"ids":{"dm84":"/v/6043.html"}}]}
 ]

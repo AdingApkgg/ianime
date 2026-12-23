@@ -2,9 +2,12 @@
 import argparse
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 import gzip
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -88,7 +91,64 @@ def directory(db):
     return titles, identity.index(titles.values(), [r for r, _ in rows])
 
 
-def save_page(db, pid, page, head, *, recheck=False):
+@dataclass(frozen=True)
+class HeadWindow:
+    since: datetime | None
+    last_full: datetime | None
+    started: datetime
+    hours: int | None
+    first: int
+    boundary: str | None
+
+
+def ensure_window_table(db):
+    # 独立于 Rust 迁移。旧库首次启用时才建表，并发启动的进程不能同时执行 DDL。
+    if db.execute("SELECT to_regclass('provider_head_window') IS NOT NULL").fetchone()[0]:
+        return
+    with db.transaction():
+        db.execute("SELECT pg_advisory_xact_lock(1095649616, 0)")
+        db.execute("""CREATE TABLE IF NOT EXISTS provider_head_window (
+            provider text PRIMARY KEY REFERENCES provider_cursor(provider),
+            last_success_at timestamptz, last_full_at timestamptz, started_at timestamptz,
+            hours integer CHECK (hours>0), next_page integer NOT NULL CHECK (next_page>=1),
+            boundary text
+        )""")
+
+
+def head_window(db, pid):
+    ensure_window_table(db)
+    now, since, full, started, hours, first, boundary, error = db.execute("""
+        SELECT now(),w.last_success_at,w.last_full_at,w.started_at,w.hours,w.next_page,w.boundary,c.last_error
+        FROM provider_cursor c LEFT JOIN provider_head_window w USING(provider)
+        WHERE c.provider=%s""", (pid,)).fetchone()
+    # h 相对每次请求的当前时间。续跑时向上取整并保留一小时重叠，不能沿用上次的固定 h。
+    # 接口格式异常时等暂停结束再走普通目录，不在失败当轮重试。
+    if error in ("ValueError", "JSONDecodeError"):
+        return HeadWindow(since, full, now, None, 1, None)
+    if started is None or started <= now - timedelta(days=1):
+        # 已完成窗口的 hours 仅供后台展示，下一轮按最新成功时间重新计算。
+        first, started, boundary = 1, now, None
+        hours = 1 if since and full and since <= now and full <= now < full + timedelta(days=1) else None
+    if hours is not None:
+        hours = max(hours, 1 + math.ceil((now - since).total_seconds() / 3600))
+    return HeadWindow(since, full, started, hours, first, boundary)
+
+
+def save_window(cur, pid, window, page, more):
+    # 成功时间取整轮开始时刻。扫描期间移到前页的新条目仍落在下一轮窗口内。
+    cur.execute("""INSERT INTO provider_head_window
+        (provider,last_success_at,last_full_at,started_at,hours,next_page,boundary)
+        VALUES (%s,%s,%s,%s,%s,%s,%s)
+        ON CONFLICT(provider) DO UPDATE SET last_success_at=excluded.last_success_at,
+          last_full_at=excluded.last_full_at,started_at=excluded.started_at,hours=excluded.hours,
+          next_page=excluded.next_page,boundary=excluded.boundary""",
+        (pid, window.since if more else window.started,
+         window.last_full if more or window.hours else window.started,
+         window.started if more else None, window.hours,
+         page.page+1 if more else 1, page.boundary if more else None))
+
+
+def save_page(db, pid, page, head, *, recheck=False, window=None):
     # 单页事务。游标只能越过已保存的页。未变化的条目不重复排队。
     with db.transaction(), db.cursor() as cur:
         cur.executemany("""INSERT INTO provider_item(provider,external_id,title,year,revision,payload)
@@ -101,18 +161,25 @@ def save_page(db, pid, page, head, *, recheck=False):
                 "area": i.area, "updated": i.updated,
                 "data": {k: v for k, v in i.data.items() if k in ("vod_play_url","vod_play_from")}}))
              for i in page.items])
-        changed = cur.rowcount
+        changed = max(cur.rowcount, 0)
         if recheck:
             return changed, page.has_next
         if head:
-            more = page.has_next and (changed > 0 or not page.items)
+            # h 结果须读到末页，同一时间更新的条目可分布在未变化页之后。
+            # 每日无 h 时至少回查最新四页，之后沿用普通追更的停止条件。
+            sweep = window and (window.hours is not None or page.page < 4)
+            more = page.has_next and (sweep or changed > 0 or not page.items)
+            if window:
+                save_window(cur, pid, window, page, more)
             db.execute("""UPDATE provider_cursor SET head_page=%s,
-                next_head_at=now()+%s*interval '1 minute',last_error=NULL,checked_at=now()
-                WHERE provider=%s""", (page.page+1 if more else 1, 0 if more else 10, pid))
+                next_head_at=now()+%s*interval '1 minute',checked_at=now(),
+                last_error=CASE WHEN paused_until>now() THEN last_error END
+                WHERE provider=%s""", (page.page+1 if more and not window else 1, 0 if more else 10, pid))
         else:
             db.execute("""UPDATE provider_cursor SET next_page=%s,
                 backfill_finished_at=CASE WHEN %s THEN NULL ELSE now() END,
-                checked_at=now(),last_error=NULL WHERE provider=%s""", (page.page+1,page.has_next,pid))
+                checked_at=now(),last_error=CASE WHEN paused_until>now() THEN last_error END
+                WHERE provider=%s""", (page.page+1,page.has_next,pid))
             more = page.has_next
         return changed, more
 
@@ -125,6 +192,16 @@ def scan(db, cfg, pages, spool):
     for incremental, first, limit in [(True, head, min(4, pages)), (False, start, pages)]:
         if incremental and (not due or spool or start == 1) or not incremental and done:
             continue
+        window = None
+        if incremental and feed.hourly(cfg):
+            window = head_window(db, pid)
+            first = window.first
+            if first > 1:
+                # h 扩大本身不会改变已读页。复查上一页，只有边界漂移才退回首页。
+                previous = feed.fetch_page(cfg, first-1, hours=window.hours)
+                time.sleep(1.1)
+                if previous.boundary != window.boundary or not previous.has_next:
+                    first = 1
         for n in range(first, first+limit):
             if spool:
                 path = spool / f"{pid}-{n}.gz"
@@ -135,9 +212,11 @@ def scan(db, cfg, pages, spool):
                     raise ValueError("快照页码不符")
                 data["items"] = [feed.FeedItem(**i) for i in data["items"]]
                 page = feed.FeedPage(**data)
+            elif window and window.hours:
+                page = feed.fetch_page(cfg, n, hours=window.hours)
             else:
                 page = feed.fetch_page(cfg, n)
-            changed, more = save_page(db, pid, page, incremental)
+            changed, more = save_page(db, pid, page, incremental, window=window)
             total += changed
             if not spool:
                 time.sleep(1.1)
@@ -160,6 +239,18 @@ def links_for(cfg, item, row, rule):
     start = part.get("first", 1)
     total = part.get("total", row["max_episode"])
     number_from = part.get("number_from", 1)
+    if "target_episode" in part:
+        # 只允许逐条复核的单话条目。上游每组必须恰好一条，不能把合集的第一话移作他用。
+        target = part["target_episode"]
+        s = row["series"]
+        if (cfg["kind"] != "maccms" or cfg.get("single") or not pinned
+                or type(target) is not int or not 1 <= target <= row["max_episode"]
+                or type(total) is not int or total != 1 or "first" in part or "number_from" in part
+                or part.get("episodes") != row["max_episode"] or row["_identity"].get("episodes") != row["max_episode"]
+                or item.year != part.get("source_year", s["year"])
+                or identity._PINS[key] != (row["id"], s["anilist_id"], s["year"], s["title"],
+                                           item.title, row["max_episode"])):
+            raise Conflict("单话映射与复核记录不符")
     if cfg["kind"] == "html":
         if not re.fullmatch(cfg["detail_pattern"], item.source):
             raise ValueError("来源详情路径已改变")
@@ -178,8 +269,9 @@ def links_for(cfg, item, row, rule):
                 limit = 1
             else:
                 limit = 999999
+        groups = feed.roads(item, limit, feature_label=part.get("feature_label"))
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
-                   for name, group in feed.roads(item, limit) for label, url in group)
+                   for name, group in groups for label, url in group)
     for number, name, url in entries:
         number -= number_from - 1
         if pinned and not 1 <= number <= total:
@@ -187,6 +279,10 @@ def links_for(cfg, item, row, rule):
         if 1 <= number <= total and public_url(url) and (name, url) not in links[number]:
             links[number].append((name, url))
     if pinned:
+        if "target_episode" in part:
+            if set(links) != {1}:
+                raise Conflict("单话条目缺少唯一正片")
+            return {target: links[1]}
         if len(links) != total or not 1 <= start <= total - row["max_episode"] + 1:
             raise Conflict("分季集数不符")
         return {n: links[start+n-1] for n in range(1, row["max_episode"]+1)}
@@ -206,7 +302,19 @@ def bind(db, cfg, item, row, links, rule):
             WHERE a.slug=%s AND a.rule_name=%s
             ORDER BY (b.provider=%s AND b.external_id=%s) DESC NULLS LAST,a.enabled DESC,a.id LIMIT 1""",
             (slug,cfg["rule"],pid,item.source)).fetchone()
-        sid = source[0] if source else slug+"-"+pid
+        # 每个单话条目独立持有永久绑定，提供方仍是原站。与同站整季互斥，不能重复计线。
+        key = (pid, item.source)
+        part = identity._PARTS.get(key, {})
+        prefix = f"{slug}-{pid}-oad-"
+        if "target_episode" in part:
+            target = part["target_episode"]
+            if key not in identity._PINS or set(links) != {target} or (source and not source[0].startswith(prefix)):
+                raise Conflict("单话与已有来源冲突")
+            sid = prefix + str(target)
+        else:
+            if source and source[0].startswith(prefix):
+                raise Conflict("同站已按单话绑定")
+            sid = source[0] if source else slug+"-"+pid
         kind = "kazumi" if cfg["kind"] == "html" else "maccms"
         db.execute("""INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes,rule_name)
             VALUES (%s,%s,%s,%s,true,360,%s) ON CONFLICT DO NOTHING""",
@@ -372,8 +480,10 @@ def collect(cfg, titles, index, args):
             if isinstance(exc, psycopg.Error):
                 raise
             msg = str(exc)[:30] if blocked(exc) else type(exc).__name__
-            db.execute("""UPDATE provider_cursor SET last_error=%s,paused_until=now()+%s*interval '1 minute'
-                WHERE provider=%s""",(msg,60 if blocked(exc) else 10,pid))
+            db.execute("""UPDATE provider_cursor SET
+                last_error=CASE WHEN paused_until>now() AND NOT %s THEN last_error ELSE %s END,
+                paused_until=greatest(paused_until,now()+%s*interval '1 minute')
+                WHERE provider=%s""",(blocked(exc),msg,60 if blocked(exc) else 10,pid))
             print(pid,"paused",msg,flush=True)
         finally:
             kazumi.site_proxy.reset(token)

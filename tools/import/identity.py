@@ -51,12 +51,12 @@ _LINKS = {e["bangumi"]: e for e in json.loads(Path(__file__).with_name("identity
 
 
 def reviewed(row):
-    """只修正核实过的漏映射和错季。榜单快照和历史绑定不变，旧映射的别名不得沿用。"""
+    """按榜单原始字段复核缺失、错季和异年发行。保留榜单和绑定，丢弃旧映射的别名。"""
     link = _LINKS.get(row["id"])
     if not link or (row.get("anilist"), row["year"], row["native"]) != (
             link["previous"], link["year"], link["native"]):
         return row
-    return dict(row, anilist=link["anilist"], aliases=[], _title_link=None, _review=link)
+    return dict(row, anilist=link["anilist"], aliases=[], _title_link=None, _review=link.copy())
 
 
 _RECAP = re.compile(r"総集|总集|總集|ダイジェスト|recap|compilation")
@@ -91,7 +91,9 @@ def _same_work(row, media):
         return False
     if review := row.get("_review"):
         return (review == _LINKS.get(row["id"]) and review["anilist"] == media["id"]
-                and review["reference"] == title["native"] and review["format"] == media.get("format"))
+                and review["native"] == row["native"] and review["year"] == row["year"]
+                and review["reference"] == title["native"] and review["format"] == media.get("format")
+                and ("episodes" not in review or review["episodes"] == media.get("episodes")))
     if source == native:
         return True
     # 同一对 ID 的跨语言标题也不能用共用译名覆盖季号、篇章或作品版本的差异。
@@ -163,12 +165,15 @@ def fetch_media(ids):
 
 def candidate(row, item):
     """只允许同时通过产地、年龄、首播年、原名和已播话数校验的条目。"""
+    # 电影节、网络先行与日本公映、电视首播可能跨年。仅在核实过的身份对内核对两侧日期。
+    # 系列、来源目录与详情页仍使用榜单年份，来源年份例外必须单独核定站点和条目 ID。
+    media_year = (row.get("_review") or {}).get("anilist_year", row.get("year"))
     if (not item or not _positive(row.get("anilist")) or not _positive(item.get("id"))
             or item["id"] != row["anilist"] or item.get("type", "ANIME") != "ANIME"
             or item.get("countryOfOrigin") != "JP" or item.get("isAdult") is not False
             or item.get("status") not in ("FINISHED", "RELEASING")
             or not _positive(item.get("duration"))
-            or (item.get("startDate") or {}).get("year") != row["year"]):
+            or not media_year or (item.get("startDate") or {}).get("year") != media_year):
         return None
     title = item.get("title") or {}
     native = title.get("native")

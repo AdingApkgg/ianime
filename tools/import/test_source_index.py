@@ -1,5 +1,8 @@
 """生产路径使用同样的分页事务。测试结束后回滚，不依赖外网。"""
+from contextlib import nullcontext
+from dataclasses import replace
 import os
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +26,34 @@ class RoutingTest(unittest.TestCase):
         with patch("public_net.upstream") as upstream, self.assertRaises(OSError):
             public_net.connect("127.0.0.1", "http://127.0.0.1:20171")
         upstream.assert_not_called()
+
+
+class SingleEpisodeTest(unittest.TestCase):
+    def test_only_reviewed_single_entries_can_target_a_specific_episode(self):
+        cfg = dict(id="ci-feed", kind="maccms")
+        key = ("ci-feed", "9")
+        pin = (1234567,990100,2025,"星之旅","星之旅 OAD2",3)
+        part = dict(total=1, target_episode=2, episodes=3, source_year=2026)
+        row = dict(id=1234567, max_episode=3, _identity={"episodes":3},
+                   series=dict(title="星之旅", year=2025, anilist_id=990100))
+        url = "https://cdn.invalid/special.mp4"
+        item = feed.FeedItem("9", pin[4], 2026, "日本", "", "a",
+                             dict(vod_play_from="a",vod_play_url="HD中字$"+url))
+        with patch.dict(identity._PARTS, {key:part}):
+            with self.assertRaises(sync.Conflict):
+                sync.links_for(cfg,item,row,{})
+            with patch.dict(identity._PINS, {key:pin}):
+                self.assertEqual(sync.links_for(cfg,item,row,{}), {2:[("a",url)]})
+                for change in (dict(target_episode=0), dict(target_episode=True), dict(target_episode=4),
+                               dict(total=2), dict(episodes=2), dict(first=2), dict(number_from=2)):
+                    with patch.dict(part, change), self.assertRaises(sync.Conflict):
+                        sync.links_for(cfg,item,row,{})
+                for bad in (replace(item,title="星之旅 OAD3"), replace(item,year=2025)):
+                    with self.assertRaises(sync.Conflict):
+                        sync.links_for(cfg,bad,row,{})
+                for text in ("第2集$"+url, "第1集$"+url+"#第2集$"+url):
+                    with patch.dict(item.data, vod_play_url=text), self.assertRaises(sync.Conflict):
+                        sync.links_for(cfg,item,row,{})
 
 
 class SourceIndexTest(unittest.TestCase):
@@ -149,6 +180,116 @@ class SourceIndexTest(unittest.TestCase):
             FROM provider_cursor WHERE provider='ci-feed'""").fetchone(),(230,1,True))
         self.assertEqual(self.match(),1)
 
+    def start_hourly(self, fetch):
+        self.cfg["incremental_hours"] = True
+        self.sql("""UPDATE provider_cursor SET next_page=20,backfill_finished_at=now()
+            WHERE provider='ci-feed'""")
+        fetch.return_value = self.page()
+        self.assertEqual(sync.scan(self.db, self.cfg, 4, None), 1)
+        fetch.assert_called_once_with(self.cfg, 1)
+        fetch.reset_mock()
+        self.sql("""UPDATE provider_cursor SET next_head_at=now() WHERE provider='ci-feed'""")
+        self.sql("""UPDATE provider_head_window SET last_success_at=now()-interval '10 minutes',
+            last_full_at=now()-interval '10 minutes' WHERE provider='ci-feed'""")
+
+    @patch("source_index.time.sleep")
+    @patch("provider_feed.fetch_page")
+    def test_hourly_resumes_after_failure_across_an_hour_and_same_timestamp(self, fetch, sleep):
+        self.start_hourly(fetch)
+        # 第一页已入库，第二页同一时间更新。第二页失败时不能把第一页的时间当成成功水位。
+        first = replace(self.page(), page_count=2, has_next=True, boundary="a")
+        fetch.side_effect = [first, TimeoutError()]
+        with self.assertRaises(TimeoutError):
+            sync.scan(self.db, self.cfg, 2, None)
+        self.assertEqual([(c.args[1], c.kwargs["hours"]) for c in fetch.call_args_list], [(1,2),(2,2)])
+        self.assertEqual(self.sql("""SELECT next_page,hours,boundary,last_success_at<started_at
+            FROM provider_head_window WHERE provider='ci-feed'""").fetchone(), (2,2,"a",True))
+        self.sql("""UPDATE provider_head_window SET last_success_at=now()-interval '125 minutes',
+            last_full_at=now()-interval '125 minutes',started_at=now()-interval '115 minutes'
+            WHERE provider='ci-feed'""")
+        fetch.reset_mock()
+        second = replace(first, items=[], page=2, page_count=3, boundary="b")
+        third = replace(self.page(), items=[replace(first.items[0], source="10")], page=3, page_count=3)
+        fetch.side_effect = [replace(first, page_count=3), second, second, third]
+        self.assertEqual(sync.scan(self.db, self.cfg, 1, None), 0)
+        self.assertEqual(sync.scan(self.db, self.cfg, 1, None), 1)
+        self.assertEqual([(c.args[1], c.kwargs["hours"]) for c in fetch.call_args_list],
+                         [(1,4),(2,4),(2,4),(3,4)])
+        self.assertEqual(self.sql("""SELECT next_page,hours,started_at,
+            last_success_at=now()-interval '115 minutes',last_full_at=now()-interval '125 minutes'
+            FROM provider_head_window WHERE provider='ci-feed'""").fetchone(), (1,4,None,True,True))
+        self.assertEqual(sync.head_window(self.db, "ci-feed").hours, 3)
+
+    @patch("source_index.time.sleep")
+    @patch("provider_feed.fetch_page")
+    def test_hourly_changed_boundary_rewinds_without_skipping_the_new_first_page(self, fetch, sleep):
+        self.start_hourly(fetch)
+        first = replace(self.page(), page_count=3, has_next=True, boundary="first")
+        second = replace(first, page=2, boundary="second")
+        fetch.side_effect = [first, second]
+        self.assertEqual(sync.scan(self.db, self.cfg, 2, None), 0)
+        fetch.reset_mock()
+        new = replace(first, items=[replace(first.items[0], source="11")], boundary="new")
+        fetch.side_effect = [replace(second, boundary="first"), new, second,
+                             replace(self.page(), page=3, page_count=3)]
+        self.assertEqual(sync.scan(self.db, self.cfg, 4, None), 1)
+        self.assertEqual([c.args[1] for c in fetch.call_args_list], [2,1,2,3])
+        self.assertIsNotNone(self.sql("SELECT 1 FROM provider_item WHERE external_id='11'").fetchone())
+
+    @patch("source_index.time.sleep")
+    @patch("provider_feed.fetch_page")
+    def test_hourly_empty_response_is_success_and_daily_recheck_is_unfiltered(self, fetch, sleep):
+        self.start_hourly(fetch)
+        fetch.return_value = feed.FeedPage([],1,0,False,0)
+        self.assertEqual(sync.scan(self.db, self.cfg, 4, None), 0)
+        self.assertEqual(sync.scan(self.db, self.cfg, 4, None), 0)
+        fetch.assert_called_once_with(self.cfg, 1, hours=2)
+        self.assertEqual(self.sql("""SELECT last_success_at=now(),last_full_at<now()
+            FROM provider_head_window WHERE provider='ci-feed'""").fetchone(), (True,True))
+        self.sql("UPDATE provider_cursor SET next_head_at=now() WHERE provider='ci-feed'")
+        self.sql("""UPDATE provider_head_window SET last_full_at=now()-interval '24 hours'
+            WHERE provider='ci-feed'""")
+        fetch.reset_mock()
+        fetch.side_effect = [replace(self.page(), page=i, page_count=10, has_next=True) for i in range(1,5)]
+        self.assertEqual(sync.scan(self.db, self.cfg, 4, None), 0)
+        self.assertEqual([(c.args[1], c.kwargs) for c in fetch.call_args_list], [(i,{}) for i in range(1,5)])
+        self.assertEqual(self.sql("""SELECT last_success_at=now(),last_full_at=now(),started_at,hours
+            FROM provider_head_window WHERE provider='ci-feed'""").fetchone(), (True,True,None,None))
+
+    @patch("source_index.time.sleep")
+    @patch("provider_feed.fetch_page")
+    def test_hourly_window_and_items_rollback_without_affecting_history_or_tail(self, fetch, sleep):
+        self.start_hourly(fetch)
+        self.cfg["recheck_tail"] = True
+        self.sql("UPDATE provider_cursor SET backfill_finished_at=NULL WHERE provider='ci-feed'")
+        fetch.side_effect = [self.page("new"), replace(self.page("new"), page=20, page_count=20)]
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(sync.scan(self.db, self.cfg, 2, None), 1)
+        self.assertEqual([(c.args[1], c.kwargs) for c in fetch.call_args_list], [(1,{"hours":2}), (20,{})])
+        self.assertEqual(self.sql("""SELECT c.next_page,w.last_success_at<now(),p.revision FROM provider_cursor c
+            JOIN provider_head_window w USING(provider) JOIN provider_item p USING(provider)
+            WHERE c.provider='ci-feed'""").fetchone(), (20,True,"a"))
+        self.sql("UPDATE provider_cursor SET backfill_finished_at=now() WHERE provider='ci-feed'")
+        fetch.reset_mock()
+        fetch.side_effect = [self.page(), feed.FeedPage([],18,19,True,0), feed.FeedPage([],19,19,False,0)]
+        self.assertEqual(sync.scan(self.db, self.cfg, 2, None), 0)
+        self.assertEqual([(c.args[1], c.kwargs) for c in fetch.call_args_list],
+                         [(1,{"hours":2}), (18,{}), (19,{})])
+
+    def test_collect_preserves_longer_resolver_pause(self):
+        def fail(*args):
+            self.sql("""UPDATE provider_cursor SET paused_until=now()+interval '2 hours',
+                last_error='来源 HTTP 429' WHERE provider='ci-feed'""")
+            raise TimeoutError()
+        with patch("source_index.connect", return_value=nullcontext(self.db)), \
+             patch("source_index.public_network", return_value=nullcontext(("proxy", {}))), \
+             patch("source_index.scan", side_effect=fail) as scan:
+            for _ in range(2):
+                sync.collect(self.cfg, {}, {}, SimpleNamespace(pages=1, spool=None))
+        self.assertEqual(scan.call_count, 1)
+        self.assertEqual(self.sql("""SELECT paused_until=now()+interval '2 hours',last_error
+            FROM provider_cursor WHERE provider='ci-feed'""").fetchone(), (True,"来源 HTTP 429"))
+
     def test_combined_edition_only_maps_reviewed_contiguous_range(self):
         key = ("ci-feed", "9")
         pin = (1234567,990100,2025,"星之旅","星之旅 合集",3)
@@ -188,6 +329,53 @@ class SourceIndexTest(unittest.TestCase):
             self.assertEqual(self.match(),1)
             self.assertEqual(self.sql("""SELECT duration_seconds FROM episode JOIN series s ON s.id=series_id
                 WHERE s.slug='ci-index' ORDER BY sort_order""").fetchall(),[(135,),(195,),(315,)])
+
+    def test_individual_oad_bindings_keep_one_provider_and_one_target_each(self):
+        pins = {}
+        parts = {}
+        items = []
+        for n in (1,2,3):
+            title = f"星之旅 OAD{n}"
+            key = ("ci-feed", str(n))
+            pins[key] = (1234567,990100,2025,"星之旅",title,3)
+            parts[key] = dict(target_episode=n, episodes=3, total=1)
+            items.append(replace(self.page(title=title).items[0], source=str(n),
+                                 data=dict(vod_play_from="hls", vod_play_url=f"正片$https://cdn.invalid/{n}.m3u8")))
+        with patch.dict(identity._PINS,pins), patch.dict(identity._PARTS,parts), \
+             patch.dict(identity._DURATIONS, {(1234567,990100,2025,"星之旅"):[135,195,315]}):
+            sync.save_page(self.db,"ci-feed",feed.FeedPage(items,1,1,False,3),False)
+            self.assertEqual(self.match(),3)
+            self.sql("UPDATE anime_source SET enabled=false WHERE id='ci-index-ci-feed-oad-2'")
+            self.sql("UPDATE provider_item SET status='new' WHERE provider='ci-feed'")
+            self.assertEqual(self.match(),3)
+            self.assertEqual(self.sql("""SELECT b.external_id,e.episode_key,e.duration_seconds,a.enabled
+                FROM source_binding b JOIN anime_source a ON a.id=b.source_id
+                JOIN source_candidate c ON c.source_id=b.source_id JOIN episode e ON e.id=c.episode_id
+                WHERE b.provider='ci-feed' ORDER BY e.sort_order""").fetchall(),
+                [("1","1",135,True),("2","2",195,False),("3","3",315,True)])
+            # 同一站再出现整季或另一个相同单话 ID，不能作为另一条独立线路。
+            pins[("ci-feed","4")] = pins[("ci-feed","1")]
+            parts[("ci-feed","4")] = parts[("ci-feed","1")]
+            duplicate = replace(items[0],source="4")
+            with patch.dict(identity._PINS,pins), patch.dict(identity._PARTS,parts):
+                sync.save_page(self.db,"ci-feed",feed.FeedPage(
+                    [duplicate,self.page(end=3).items[0]],1,1,False,2),True)
+                self.assertEqual(self.match(),0)
+            self.assertEqual(self.sql("""SELECT count(DISTINCT source_id),count(DISTINCT provider)
+                FROM source_binding WHERE provider='ci-feed'""").fetchone(), (3,1))
+
+    def test_separate_oad_does_not_repurpose_existing_normal_source(self):
+        sync.save_page(self.db,"ci-feed",self.page(end=3),False)
+        self.assertEqual(self.match(),1)
+        key = ("ci-feed","10")
+        pin = (1234567,990100,2025,"星之旅","星之旅 OAD2",3)
+        with patch.dict(identity._PINS,{key:pin}), \
+             patch.dict(identity._PARTS,{key:dict(target_episode=2, episodes=3, total=1)}):
+            item = replace(self.page(title=pin[4]).items[0],source="10")
+            sync.save_page(self.db,"ci-feed",feed.FeedPage([item],1,1,False,1),True)
+            self.assertEqual(self.match(),0)
+        self.assertEqual(self.sql("""SELECT source_id,external_id FROM source_binding
+            WHERE provider='ci-feed'""").fetchall(), [("ci-index-ci-feed","9")])
 
     def test_split_season_needs_reviewed_id_and_complete_numbering(self):
         key = identity._key("星之旅")

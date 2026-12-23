@@ -4,6 +4,7 @@
     "rule": "lzizy",
     "name": "量子",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://lzizy.net/api.php/provide/vod/",
     "site_hosts": [
       "lzizy.net"
@@ -19,6 +20,7 @@
     "rule": "ikunzy",
     "name": "iKun",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://ikunzyapi.com/api.php/provide/vod/",
     "site_hosts": [
       "ikunzyapi.com"
@@ -34,6 +36,7 @@
     "rule": "bdzy",
     "name": "百度",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://api.apibdzy.com/api.php/provide/vod/",
     "site_hosts": [
       "api.apibdzy.com"
@@ -49,6 +52,7 @@
     "rule": "zuidazy",
     "name": "最大",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://api.zuidapi.com/api.php/provide/vod/",
     "site_hosts": [
       "api.zuidapi.com"
@@ -65,6 +69,7 @@
     "rule": "guangsu",
     "name": "光速",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://api.guangsuapi.com/api.php/provide/vod/",
     "site_hosts": [
       "api.guangsuapi.com"
@@ -81,6 +86,7 @@
     "rule": "haohua",
     "name": "豪华",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://www.haohuazy.com/api.php/provide/vod/",
     "site_hosts": [
       "www.haohuazy.com"
@@ -97,6 +103,7 @@
     "rule": "hongniu",
     "name": "红牛",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://www.hongniuzy3.com/api.php/provide/vod/",
     "site_hosts": [
       "www.hongniuzy3.com"
@@ -113,6 +120,7 @@
     "rule": "huya",
     "name": "虎牙",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://www.huyaapi.com/api.php/provide/vod/",
     "site_hosts": [
       "www.huyaapi.com"
@@ -131,7 +139,15 @@
     "site_hosts": ["dm84.top"],
     "first_endpoint": "https://dm84.top/list-2.html",
     "endpoint": "https://dm84.top/list-2-{page}.html",
-    "detail_pattern": "/v/[0-9]+\\.html",
+    "detail_pattern": "/v/([0-9]+)\\.html",
+    "detail_xpath": {
+      "title": "//h1/a[starts-with(@href,'/v/')]",
+      "year": "//p[@class='v_desc']/em[1]/following-sibling::text()[1]",
+      "area": "//p[@class='v_desc']/em[2]/following-sibling::text()[1]",
+      "roads": "//ul[contains(concat(' ',normalize-space(@class),' '),' play_list ')]",
+      "play": "./li/a",
+      "pattern": "/p/([0-9]+)-[0-9]+-[0-9]+\\.html"
+    },
     "xpath": {
       "items": "//ul[@class='v_list']/li/div[@class='item']",
       "source": "./a[@class='title']/@href",
@@ -174,6 +190,7 @@
     "rule": "bfzy",
     "name": "暴风",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://apibfzy.com/api.php/provide/vod/",
     "site_hosts": [
       "apibfzy.com"
@@ -196,6 +213,7 @@
     "rule": "suoni",
     "name": "索尼",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://suoniapi.com/api.php/provide/vod/",
     "site_hosts": [
       "suoniapi.com"
@@ -217,6 +235,7 @@
     "rule": "zy360",
     "name": "360",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://360zyzz.com/api.php/provide/vod/",
     "site_hosts": [
       "360zyzz.com"
@@ -238,6 +257,7 @@
     "rule": "wujin",
     "name": "无尽",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://api.wujinapi.me/api.php/provide/vod/",
     "site_hosts": [
       "api.wujinapi.me"
@@ -259,6 +279,7 @@
     "rule": "modu",
     "name": "魔都",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://caiji.moduapi.cc/api.php/provide/vod/",
     "site_hosts": [
       "caiji.moduapi.cc"
@@ -363,6 +384,7 @@
     "rule": "uku",
     "name": "U酷",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://api.ukuapi88.com/api.php/provide/vod/",
     "site_hosts": [
       "api.ukuapi88.com"
@@ -384,6 +406,7 @@
     "rule": "yaya",
     "name": "鸭鸭",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://cj.yayazy.net/api.php/provide/vod/",
     "site_hosts": [
       "cj.yayazy.net"
@@ -405,6 +428,7 @@
     "rule": "chang",
     "name": "厂长",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://api.changzhang.tv/api.php/provide/vod/",
     "site_hosts": [
       "api.changzhang.tv"
@@ -426,6 +450,7 @@
     "rule": "niuniu",
     "name": "牛牛",
     "kind": "maccms",
+    "incremental_hours": true,
     "endpoint": "https://api.niuniuzy.me/api.php/provide/vod/",
     "site_hosts": [
       "api.niuniuzy.me"
@@ -441,5 +466,27 @@
       ]
     },
     "priority": 36
+  },
+  {
+    "id": "sdzy",
+    "rule": "sdzy",
+    "name": "闪电",
+    "kind": "maccms",
+    "endpoint": "https://caiji.shandianzy.vip/api.php/provide/vod/",
+    "site_hosts": [
+      "caiji.shandianzy.vip"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 39,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 37,
+    "incremental_hours": true
   }
 ]

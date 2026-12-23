@@ -22,14 +22,28 @@ def public_url(url):
         return False
 
 
-def upstream(proxy, ip):
+IKUN_SEGMENT = "kkzycdn.com:65"
+
+
+def ikun_segment(url):
+    """只用于 iKun HLS 验播中的 TS 子请求，入口和目录仍只接受默认 HTTPS。"""
+    try:
+        u = urlsplit(url)
+        return (u.netloc == IKUN_SEGMENT and u.path.endswith(".ts") and len(url) <= 8192
+                and not any(c.isspace() or c == "\\" or ord(c) < 32 for c in url)
+                and u.scheme == "https")
+    except ValueError:
+        return False
+
+
+def upstream(proxy, ip, port):
     """只把已审核的数字地址交给本机 HTTP 代理，TLS 仍由请求方校验原始域名。"""
     url = urlsplit(proxy)
     if (url.scheme != "http" or url.hostname not in ("127.0.0.1", "::1") or not url.port
             or url.username or url.path not in ("", "/") or url.query or url.fragment):
         raise OSError("请指定本机 HTTP 代理")
     sock = socket.create_connection((url.hostname, url.port), timeout=7)
-    endpoint = f"[{ip}]:443" if ip.version == 6 else f"{ip}:443"
+    endpoint = f"[{ip}]:{port}" if ip.version == 6 else f"{ip}:{port}"
     try:
         sock.sendall(f"CONNECT {endpoint} HTTP/1.1\r\nHost: {endpoint}\r\n\r\n".encode("ascii"))
         response = bytearray()
@@ -46,14 +60,16 @@ def upstream(proxy, ip):
         raise
 
 
-def connect(host, proxy_url=None):
+def connect(host, proxy_url=None, port=443):
+    if port != 443 and f"{host}:{port}" != IKUN_SEGMENT:
+        raise OSError("媒体端口未获允许")
     # 用本次解析的地址发起 TCP 连接，不将域名交给下层再次解析。
-    for family, kind, proto, _, addr in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
+    for family, kind, proto, _, addr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(addr[0])
         if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local:
             continue
         if proxy := (proxy_url or os.getenv("IANIME_SITE_PROXY")):
-            return upstream(proxy, ip)
+            return upstream(proxy, ip, port)
         sock = socket.socket(family, kind, proto)
         sock.settimeout(6)
         try:
@@ -86,11 +102,12 @@ class Tunnel(BaseHTTPRequestHandler):
             return
         self.close_connection = True
         host, _, port = self.path.rpartition(":")
-        if port != "443" or not re.fullmatch(r"[\w.-]+\.[a-zA-Z]{2,63}", host, re.ASCII):
+        segment = self.server.ikun_segments and self.path == IKUN_SEGMENT
+        if (not segment and port != "443") or not re.fullmatch(r"[\w.-]+\.[a-zA-Z]{2,63}", host, re.ASCII):
             self.send_error(403)
             return
         try:
-            upstream = connect(host, self.server.proxy_url)
+            upstream = connect(host, self.server.proxy_url, int(port))
         except OSError:
             self.send_error(502)
             return
@@ -110,8 +127,9 @@ class Tunnel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def public_network(proxy_url=None):
+def public_network(proxy_url=None, *, ikun_segments=False):
     with ThreadingHTTPServer(("127.0.0.1", 0), Tunnel) as server:
+        server.ikun_segments = ikun_segments
         server.proxy_url = proxy_url
         token = secrets.token_hex(20)
         server.auth = "Basic " + base64.b64encode(f"worker:{token}".encode()).decode()

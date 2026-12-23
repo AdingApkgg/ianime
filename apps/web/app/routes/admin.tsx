@@ -1,15 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Activity, ArrowRight, RefreshCw, ShieldCheck } from "lucide-react";
+import { CollectionReport } from "../components/collection-report";
 
 export const meta = () => [{title:"采集管理 · iAnime"}, {name:"robots",content:"noindex,nofollow"}];
 
 type Source = {
   provider:string|null; last_indexed:string|null; next_head_at:string|null; paused_until:string|null;
-  id:string; name:string; kind:string; enabled:boolean; interval_minutes:number;
+  id:string; name:string; kind:string; enabled:boolean;
   slug:string; rule_name:string|null; rule_version:string|null; search_mode:string|null; chapter_mode:string|null;
-  rule_indexed:boolean|null; playback_probe:{episode:number;mode:string;height:number}[]|null;
-  last_poll_at:string|null; next_run_at:string; last_error:string|null;
+  rule_indexed:boolean|null; probe_count:number; min_height:number|null; used_webview:boolean|null;
+  last_error:string|null;
 };
 type Job = {source_id:string; episode_key:string; title:string; state:string; attempts:number; last_error:string|null};
 type Line = {id:number; name:string; quality:string; enabled:boolean; available:boolean};
@@ -29,7 +30,9 @@ export default function Admin() {
   const [notice,setNotice] = useState("");
   const [busy,setBusy] = useState(false);
   const [filter,setFilter] = useState(initial);
+  const [revision,setRevision] = useState(0);
   const generation = useRef(0);
+  const searchForm = useRef<HTMLFormElement>(null);
   const refresh = useCallback(async (key:string, change?:Command, query=filter) => {
     if (!key) return;
     const id = ++generation.current;
@@ -44,12 +47,18 @@ export default function Admin() {
       }
       const params = new URLSearchParams({q:query.q,page:String(query.page),ep:String(query.ep),sources:String(query.sources)});
       const r = await fetch("/api/admin/overview?"+params, {headers,cache:"no-store",signal:AbortSignal.timeout(8000)});
-      if (!r.ok) throw Error(r.status === 404 ? "管理接口未启用" : "请检查管理令牌");
+      if (!r.ok) {
+        if (r.status===401 && id===generation.current) {
+          setToken(""); setData(null); setFilter(initial);
+        }
+        throw Error(r.status === 404 ? "管理接口未启用" : r.status === 401 ? "请检查管理令牌" : "暂时无法读取管理数据");
+      }
       const overview = await r.json();
       if (id !== generation.current) return;
       setData(overview);
       setFilter(query);
       setToken(key);
+      if (change) setRevision(r=>r+1);
       setNotice(change?.type === "sync" ? "已安排同步，等待采集器领取" : "");
     } catch (e) {
       if (id === generation.current) setNotice(e instanceof Error ? e.message : "暂时无法连接后台");
@@ -75,8 +84,8 @@ export default function Admin() {
     <p role="status">{notice || "令牌仅在当前页面有效"}</p>
   </section>;
   const {sources, jobs, catalog} = data;
-  const selected = sources.filter(s=>s.provider || s.rule_indexed == null || s.playback_probe);
-  const pending = sources.filter(s=>!s.provider && s.rule_indexed != null && !s.playback_probe);
+  const selected = sources.filter(s=>s.provider || s.rule_indexed == null || s.probe_count);
+  const pending = sources.filter(s=>!s.provider && s.rule_indexed != null && !s.probe_count);
   function search(query:typeof initial) {
     setBusy(true);
     void refresh(token,undefined,query);
@@ -97,8 +106,8 @@ export default function Admin() {
       {s.rule_indexed != null && (s.rule_indexed ? " · 索引内" : " · 未列入索引")}
       {s.rule_name && <p>{s.rule_name} {s.rule_version ? "v"+s.rule_version : ""}
         {s.search_mode && " · 检索 "+s.search_mode.toUpperCase()+" → 分集 "+s.chapter_mode?.toUpperCase()}</p>}
-      {s.playback_probe && <p>上次通过 · {s.playback_probe.some(p=>p.mode==="webview")?"WebView":"直连"}
-        {" · "+s.playback_probe.length+" 集 · "+Math.min(...s.playback_probe.map(p=>p.height))+"p"}</p>}
+      {s.probe_count>0 && <p>历次验播留档 · {s.used_webview?"WebView":"直连"} · {s.probe_count} 集
+        {s.min_height ? " · 最低 "+s.min_height+"p" : ""}</p>}
       <p>{s.id} · {s.provider || "旧来源，未绑定增量采集"}{!s.enabled && " · 已暂停"}</p>
       {s.provider && <p>最近索引 {stamp(s.last_indexed)} · 下次检查 {stamp(s.next_head_at)}
         {s.paused_until && Date.parse(s.paused_until)>Date.now() && " · 冷却至 "+stamp(s.paused_until)}</p>}
@@ -113,7 +122,12 @@ export default function Admin() {
         <button onClick={()=>{generation.current++;setFilter(initial);setBusy(false);setToken("");setData(null);setNotice("");}}>退出</button></div>
     </div>
     <p role="status">{notice}</p>
-    <form className="flex gap-3 flex-wrap" key={filter.q} onSubmit={e=>{
+    <CollectionReport token={token} revision={revision} disabled={busy} onInspect={slug=>{
+      search({...initial,q:slug});
+      searchForm.current?.scrollIntoView({block:"start"});
+    }}/>
+    <h2>番剧管理</h2>
+    <form ref={searchForm} className="flex gap-3 flex-wrap" key={filter.q} onSubmit={e=>{
       e.preventDefault();
       search({...initial,q:String(new FormData(e.currentTarget).get("q")).trim()});
     }}>
@@ -133,7 +147,7 @@ export default function Admin() {
         })}
       </details>
     </>}
-    <h2><Activity size={20}/> 在线来源 <small>共 {data.source_count} 条</small></h2>
+    <h2><Activity size={20}/> 番剧来源 <small>共 {data.source_count} 条</small></h2>
     {pages("sources",data.source_count)}
     <p>仅收录 AniList 标记为日本出品的动画。<a className="admin-link" href="https://github.com/Predidit/KazumiRules">Kazumi 规则库 ↗</a></p>
     {!data.sources.length && <p>暂无匹配的来源。</p>}
@@ -142,7 +156,7 @@ export default function Admin() {
       <summary className="cursor-pointer">未接入的规则 · {pending.length}</summary>
       {pending.map(sourceRow)}
     </details>}
-    <h2>最近任务 <small>{jobs.length}</small></h2>
+    <h2>入库任务 <small>最近 {jobs.length} 条</small></h2>
     {jobs.map(j=><div className="row" key={j.source_id+"/"+j.episode_key}>
       <span className="grow">{j.source_id} · 第 {j.episode_key} 集 · {j.title}</span>
       <small>已检查 {j.attempts} 次</small><b>{states[j.state]}</b>

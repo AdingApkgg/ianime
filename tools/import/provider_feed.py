@@ -32,6 +32,11 @@ class FeedPage:
     page_count: int | None
     has_next: bool
     raw_count: int
+    boundary: str = ""
+
+
+def hourly(cfg):
+    return cfg.get("kind") == "maccms" and cfg.get("incremental_hours") is True
 
 
 def load_providers(path=None):
@@ -162,13 +167,15 @@ def parse_maccms(cfg, raw, page=1):
         raise ValueError("源站页数与条目数不符")
     items = _deduplicate(_maccms_item(cfg, row) for row in rows)
     # 本页未命中日本动画也要继续翻页。
-    return FeedPage(items, page, count, page < count, len(rows))
+    # 仅记录原始页的顺序和版本时间。非日漫也占页，不能用过滤后的条目判断翻页漂移。
+    boundary = _revision([(r.get("vod_id"), r.get("vod_time")) for r in rows]) if hourly(cfg) else ""
+    return FeedPage(items, page, count, page < count, len(rows), boundary)
 
 
 _FEATURE = re.compile(r"(?:正片|HD|BD|蓝光|高清|超清|720P|1080P|4K)(?:日语|日文|双语)?(?:中字|中字幕|中文字幕|高清|完整版)?", re.I)
 
 
-def roads(item, max_episode):
+def roads(item, max_episode, *, feature_label=None):
     """只读 MacCMS 详情自带的正片直链。整季上限由已核对的作品身份提供。"""
     if type(max_episode) is not int or max_episode < 1:
         raise ValueError("无效的作品集数")
@@ -196,7 +203,8 @@ def roads(item, max_episode):
             label, _, link = entry.partition("$")
             label = "".join(unicodedata.normalize("NFKC", label).split())
             if max_episode == 1 and len(entries) == 1:
-                if _FEATURE.fullmatch(label) or (_year(item.year) and label == f"剧场版{item.year}"):
+                if (_FEATURE.fullmatch(label) or (feature_label and label == feature_label)
+                        or (_year(item.year) and label == f"剧场版{item.year}")):
                     label = "第1集"
             number = re.fullmatch(kazumi.NUMBER, label)
             if not number or not 1 <= int(number[1]) <= max_episode:
@@ -328,6 +336,8 @@ def fetch_page(cfg, page=1, hours=None):
     params = {}
     if cfg["kind"] == "maccms":
         params = {**cfg.get("params", {}), "ac": "detail", "pg": page}
+        # 时间窗口由追更游标决定。历史回填和无时间限制的复查不得继承固定 h。
+        params.pop("h", None)
         if cfg.get("type_id"):
             params["t"] = cfg["type_id"]
         if hours is not None:

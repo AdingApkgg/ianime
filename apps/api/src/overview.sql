@@ -1,5 +1,5 @@
 WITH shows AS (
-    SELECT id,slug,title,published,source_id,anilist_id,country_code,artwork
+    SELECT id,slug,title,published,source_id,anilist_id,country_code
     FROM series WHERE $1='' OR slug=$1 OR strpos(lower(title),lower($1))>0
 ), matching_sources AS (
     SELECT id FROM anime_source WHERE $1='' OR slug=$1 OR slug IN (SELECT slug FROM shows)
@@ -17,23 +17,33 @@ SELECT jsonb_build_object(
   ), '[]'),
   'sources', COALESCE((
       SELECT jsonb_agg(to_jsonb(src) ORDER BY id) FROM (
-          SELECT a.*, b.provider, b.last_indexed, c.next_head_at, c.paused_until
-          FROM anime_source a JOIN matching_sources m USING(id)
+          SELECT a.id,a.name,a.kind,a.enabled,a.slug,a.rule_name,a.rule_version,
+                 a.search_mode,a.chapter_mode,a.rule_indexed,a.last_error,
+                 b.provider, b.last_indexed, c.next_head_at, c.paused_until,
+                 probe.probe_count,probe.min_height,
+                 a.playback_probe @> '[{"mode":"webview"}]'::jsonb AS used_webview
+          FROM (SELECT id FROM matching_sources ORDER BY id LIMIT 24 OFFSET $4::bigint*24) m
+          JOIN anime_source a USING(id)
           LEFT JOIN source_binding b ON b.source_id=a.id
           LEFT JOIN provider_cursor c ON c.provider=b.provider
-          ORDER BY a.id LIMIT 24 OFFSET $4::bigint*24
+          CROSS JOIN LATERAL (
+              SELECT count(*) AS probe_count,
+                     min(CASE WHEN jsonb_typeof(value->'height')='number' THEN (value->>'height')::numeric END) AS min_height
+              FROM jsonb_array_elements(CASE WHEN jsonb_typeof(a.playback_probe)='array' THEN a.playback_probe ELSE '[]' END)
+          ) probe
       ) src
   ), '[]'),
   'jobs', COALESCE((
       SELECT jsonb_agg(to_jsonb(j) ORDER BY j.updated_at DESC) FROM
-        (SELECT * FROM import_job WHERE source_id IN (SELECT id FROM matching_sources)
+        (SELECT source_id,episode_key,title,state,attempts,last_error,updated_at
+         FROM import_job WHERE source_id IN (SELECT id FROM matching_sources)
          ORDER BY updated_at DESC LIMIT 40) j
   ), '[]'),
   'catalog', COALESCE((
     SELECT jsonb_agg(jsonb_build_object(
       'id', s.id, 'slug', s.slug, 'title', s.title, 'published', s.published,
       'source_id', s.source_id, 'anilist_id', s.anilist_id, 'country_code', s.country_code,
-      'artwork', s.artwork, 'episode_count', (SELECT count(*) FROM episode WHERE series_id=s.id),
+      'episode_count', (SELECT count(*) FROM episode WHERE series_id=s.id),
       'episodes', COALESCE((
         SELECT jsonb_agg(jsonb_build_object(
           'id', e.id, 'label', e.label, 'key', e.episode_key, 'title', e.title,

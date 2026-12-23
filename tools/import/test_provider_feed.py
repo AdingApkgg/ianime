@@ -77,6 +77,33 @@ class FeedTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 feed.parse_maccms(config, page(current=n,count=count), n)
 
+    def test_hourly_is_opt_in_and_separate_for_movies(self):
+        self.assertFalse(feed.hourly(CMS))
+        self.assertFalse(feed.hourly(dict(WEB, incremental_hours=True)))
+        self.assertFalse(feed.hourly(dict(CMS, incremental_hours="false")))
+        cfg = dict(CMS, incremental_hours=True, film={"type_id": 53})
+        for override in (False, True):
+            if override:
+                cfg["film"]["incremental_hours"] = False
+            with patch("provider_feed.Path.read_bytes", return_value=json.dumps([cfg]).encode()):
+                series, movie = feed.load_providers()
+            self.assertTrue(feed.hourly(series))
+            self.assertEqual(feed.hourly(movie), not override)
+
+    def test_hourly_boundary_uses_unfiltered_ids_and_time_not_pagecount(self):
+        cfg = dict(CMS, incremental_hours=True)
+        def read(*rows, count=3):
+            return feed.parse_maccms(cfg, page(*rows, count=count))
+        other = dict(JP, vod_id=8, vod_area="韩国")
+        first = read(JP, other)
+        self.assertEqual(len(first.items), 1)
+        self.assertEqual(first.boundary, read(dict(JP, vod_hits=200), other, count=4).boundary)
+        self.assertNotEqual(first.boundary, read(other, JP).boundary)
+        self.assertNotEqual(first.boundary, read(JP, dict(other, vod_time="2026-12-03")).boundary)
+        empty = read(count=0)
+        self.assertFalse(empty.has_next)
+        self.assertEqual(empty.raw_count, 0)
+
     def test_wrong_page_or_response(self):
         for raw in [page(JP, current=2), page(JP, count=0), page(), "{}", "[]", "<html/>",
                     '{"code":0,"page":1,"pagecount":1,"list":[]}']:
@@ -93,6 +120,10 @@ class FeedTest(unittest.TestCase):
             self.assertEqual(parse("road", label+"$"+url, 1), [("road", [("第1集", url)])])
             self.assertEqual(parse("road", label+"$"+url, 2), [])
         self.assertEqual(parse("road", "预告$"+url, 1), [])
+        feature = feed.parse_maccms(CMS, page(dict(JP, vod_play_from="road", vod_play_url="日语$"+url))).items[0]
+        self.assertEqual(feed.roads(feature, 1), [])
+        self.assertEqual(feed.roads(feature, 2, feature_label="日语"), [])
+        self.assertEqual(feed.roads(feature, 1, feature_label="日语"), [("road", [("第1集", url)])])
         self.assertEqual(parse("road", "HD$"+url+"#正片$"+url, 1), [])
         self.assertEqual(parse("a$$$b", "第 １ 集$"+url+"#第4集$"+url+"$$$EP02$"+mp4, 2),
                          [("a", [("第1集", url)]), ("b", [("EP02", mp4)])])
@@ -181,7 +212,7 @@ class FeedTest(unittest.TestCase):
                                       params={"pg": 3, "t": 52, "ac": "detail", "h": 12}, proxy="proxy")
         token = kazumi.site_proxy.set("configured")
         try:
-            feed.fetch_page(CMS, 3)
+            feed.fetch_page(dict(CMS, incremental_hours=True, params={"h": 6}), 3)
             self.assertNotIn("h", fetch.call_args.kwargs["params"])
             network.assert_called_once()
         finally:
@@ -215,6 +246,22 @@ class FeedTest(unittest.TestCase):
         self.assertNotEqual(result.items[0].revision, updated.items[0].revision)
         with self.assertRaises(ValueError):
             feed.parse_html(WEB, "<html>无目录条目</html>")
+
+    @patch("kazumi.fetch")
+    def test_dm84_reads_release_year_and_country_before_binding(self, fetch):
+        cfg = next(p for p in feed.load_providers() if p["id"] == "dm84")
+        item = feed.FeedItem("/v/17.html", "星之旅 OAD", None, "", "", "a")
+        row = {"series": {"year": 2013}, "_identity": {"episodes": 1}}
+        body = """<h1><a href="/v/17.html">星之旅 OAD</a></h1>
+        <p class="v_desc"><span>完结</span><em>|</em>2013<em>|</em>日本<em>|</em>校园</p>
+        <ul class="play_list current"><li><a href="/p/17-1-1.html">1</a></li>
+        <li><a href="/p/18-1-2.html">2</a></li></ul>"""
+        fetch.return_value = body
+        self.assertEqual(list(feed.html_links(cfg, item, row)), [(1, "1", "https://dm84.top/p/17-1-1.html")])
+        for old, new in (("日本","韩国"), ("2013","2012"), ("星之旅 OAD","星之旅")):
+            fetch.return_value = body.replace(old, new)
+            with self.assertRaises(feed.DetailConflict):
+                list(feed.html_links(cfg, item, row))
 
     @patch("kazumi.fetch", return_value=WYDM_DETAIL)
     def test_wydm_detail_identity_and_play_paths(self, fetch):

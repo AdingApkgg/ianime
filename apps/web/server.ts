@@ -18,7 +18,8 @@ const server = Bun.serve({
       return online(request, api).catch(() => new Response(null, {status:502}));
     }
     if (pathname.startsWith("/media/") || pathname.startsWith("/api/")) {
-      const admin = pathname === "/api/admin/control" || pathname === "/api/admin/overview";
+      const admin = pathname === "/api/admin/control" || pathname === "/api/admin/overview" ||
+        pathname === "/api/admin/stats";
       const write = pathname === "/api/admin/control" && request.method === "POST";
       const demand = request.method === "POST" &&
         /^\/api\/v1\/series\/[a-z0-9-]+\/episodes\/[1-9]\d*\/resolve$/.test(pathname);

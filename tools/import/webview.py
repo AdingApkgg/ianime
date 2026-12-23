@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import Error, sync_playwright
 
 import kazumi
-from public_net import public_url
+from public_net import ikun_segment, public_url
 
 HLS_JS = Path(__file__).resolve().parents[2] / "apps/web/node_modules/hls.js/dist/hls.min.js"
 PROBE = os.getenv("IANIME_PROBE_ORIGIN") or "https://ianime.invalid/"
@@ -61,7 +61,7 @@ def browser_session(proxy):
 
 
 @contextmanager
-def isolated(browser, probe=False, hosts=None):
+def isolated(browser, probe=False, hosts=None, *, ikun=False):
     context = browser.new_context(accept_downloads=False, service_workers="block")
     try:
         page = context.new_page()
@@ -74,7 +74,9 @@ def isolated(browser, probe=False, hosts=None):
             count += 1
             if probe and req.url == PROBE and req.resource_type == "document":
                 return route.fulfill(content_type="text/html", body="<video muted playsinline></video>")
-            if (count > 220 or not public_url(req.url) or req.method not in ("GET", "HEAD", "POST", "OPTIONS")
+            segment = (probe and ikun and req.method in ("GET", "OPTIONS")
+                       and req.resource_type in ("xhr", "fetch", "media") and ikun_segment(req.url))
+            if (count > 220 or not (public_url(req.url) or segment) or req.method not in ("GET", "HEAD", "POST", "OPTIONS")
                     or req.resource_type in ("image", "font", "ping")
                     or (probe and (req.method == "POST" or (hosts and not kazumi.allowed(req.url, hosts))))):
                 return route.abort()
@@ -193,7 +195,8 @@ def decode(browser, link, kind, duration, hosts=None):
     if not public_url(link) or (hosts is not None and not kazumi.allowed(link, hosts)):
         raise ValueError("媒体域名未获允许")
     refused = []
-    with isolated(browser, probe=True, hosts=hosts) as page:
+    ikun = kind == "HLS" and urlsplit(link).hostname == "bfikuncdn.com"
+    with isolated(browser, probe=True, hosts=hosts, ikun=ikun) as page:
         changed = observe_network(page, hosts or [urlsplit(link).hostname])
         page.on("response", lambda r: refused.append(r.status) if r.status in DENIED else None)
         page.goto(PROBE)

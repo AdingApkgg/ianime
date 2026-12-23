@@ -18,6 +18,74 @@ MAPPING = dict(lang="ja", title=ROW["native"], sites=[
 
 
 class IdentityTest(unittest.TestCase):
+    def test_reviewed_release_dates_do_not_change_provider_year(self):
+        for bgm, aid, year, release, episodes in (
+            (8726, 6675, 2010, 2009, 1),
+            (48289, 10464, 2013, 2012, 10),
+            (111762, 13469, 2013, 2012, 1),
+            (233926, 100815, 2018, 2019, 6),
+            (234349, 100855, 2017, 2018, 13),
+            (332261, 131942, 2022, 2021, 12),
+            (348335, 138714, 2022, 2021, 11),
+        ):
+            with self.subTest(bangumi=bgm):
+                link = identity._LINKS[bgm]
+                raw = dict(ROW, id=bgm, anilist=link["previous"], slug=f"bgm-{bgm}",
+                           title=link["native"], native=link["native"], year=year)
+                row = identity.reviewed(raw)
+                media = dict(MEDIA, id=aid, title={"native": link["reference"]},
+                             format=link["format"], startDate={"year":release}, episodes=episodes)
+                self.assertIsNone(identity.candidate(raw, media))
+                record = identity.candidate(row, media)
+                self.assertEqual(record["series"]["year"], year)
+                self.assertEqual(record["max_episode"], episodes)
+                names = identity.index([record], [row])
+                self.assertIs(identity.match(names, row["title"], year), record)
+                self.assertIsNone(identity.match(names, row["title"]))
+                self.assertIsNone(identity.match(names, row["title"], release, check_detail=True))
+                for change in (dict(id=aid+1), dict(format="TV"), dict(episodes=episodes+1),
+                               dict(startDate={"year":year}), dict(title={"native":link["reference"]+" 総集編"}),
+                               dict(countryOfOrigin="CN"), dict(isAdult=True), dict(status="NOT_YET_RELEASED")):
+                    self.assertIsNone(identity.candidate(row, dict(media, **change)))
+                for change in (dict(id=1), dict(year=release), dict(native="別作品"),
+                               dict(_review=dict(link, episodes=episodes+1))):
+                    self.assertIsNone(identity.candidate(dict(row, **change), media))
+
+    def test_stone_ocean_first_part_does_not_take_merged_sequels(self):
+        native = "ジョジョの奇妙な冒険 ストーンオーシャン"
+        first = dict(ROW, id=332261, slug="bgm-332261", title="JOJO的奇妙冒险 石之海",
+                     native=native, anilist=146722, year=2022)
+        second = dict(first, id=375913, slug="bgm-375913", title=first["title"]+" 第2部分",
+                      native=native+" 第2クール", anilist=131942)
+        a, b = map(identity.reviewed, (first, second))
+        self.assertIsNone(b["anilist"])
+        media = dict(MEDIA, id=131942, title={"native":native}, format="ONA",
+                     startDate={"year":2021}, episodes=12)
+        merged = dict(media, id=146722, title={"native":native+" 2クール"},
+                      startDate={"year":2022}, episodes=26)
+        self.assertIsNone(identity.candidate(a, merged))
+        self.assertIsNone(identity.candidate(b, merged))
+        self.assertIsNone(identity.candidate(b, media))
+        record = identity.candidate(a, media)
+        names = identity.index([record], [a,b])
+        self.assertIs(identity.match(names, first["title"], 2022), record)
+        self.assertIsNone(identity.match(names, second["title"], 2022))
+
+    def test_ova_collections_do_not_stand_in_for_individual_releases(self):
+        for bgm, original, year, aid, reference, release, count in (
+            (225462, "Re:ゼロから始める異世界生活 Memory Snow", 2019, 100049,
+             "Re:ゼロから始める異世界生活 OVA", 2018, 2),
+            (261805, "Re:ゼロから始める異世界生活 氷結の絆", 2019, 100049,
+             "Re:ゼロから始める異世界生活 OVA", 2018, 2),
+            (289138, "岸辺露伴は動かない OVA", 2020, 21778, "岸辺露伴は動かない", 2017, 4),
+            (17160, "生徒会役員共 OAD", 2011, 10119, "生徒会役員共 OVA", 2011, 8),
+        ):
+            with self.subTest(bangumi=bgm):
+                row = identity.reviewed(dict(ROW, id=bgm, anilist=aid, native=original, year=year))
+                media = dict(MEDIA, id=aid, title={"native":reference}, format="OVA",
+                             startDate={"year":release}, episodes=count)
+                self.assertIsNone(identity.candidate(row, media))
+
     def test_reviewed_link_never_reuses_previous_aliases_or_changes_catalog(self):
         link = identity._LINKS[331752]
         raw = dict(ROW, id=331752, year=link["year"], title="进击的巨人 最终季 Part.2",
