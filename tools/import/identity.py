@@ -28,9 +28,15 @@ _EQUIVALENTS = {
     (entry["bangumi"], entry["anilist"]): (entry["year"], entry["format"], entry["native"], entry["reference"])
     for entry in json.loads(Path(__file__).with_name("title_equivalents.json").read_bytes())
 }
+_ALIASES = json.loads(Path(__file__).with_name("provider_aliases.json").read_bytes())
 _PROVIDER_ALIASES = {
     (i["id"],i["anilist"],i["year"],i["title"]): i["aliases"]
-    for i in json.loads(Path(__file__).with_name("provider_aliases.json").read_bytes())
+    for i in _ALIASES
+}
+_PINS = {
+    (provider, external_id): (i["id"], i["anilist"], i["year"], i["title"], part["name"], part["episodes"])
+    for i in _ALIASES for part in i.get("parts", [])
+    for provider, external_id in part["ids"].items()
 }
 _LINKS = {e["bangumi"]: e for e in json.loads(Path(__file__).with_name("identity_links.json").read_bytes())}
 
@@ -271,5 +277,21 @@ def match(index, title, year=None, *, check_detail=False):
                 row["id"] in _LINKS or (row["id"], row["series"]["anilist_id"]) in _EQUIVALENTS
                 or _key(title) in row.get("_reviewed", ())):
             return None
+        return row
+    return None
+
+
+def reviewed_part(index, provider, external_id, title, year):
+    """只在同年同名的分割放送里使用已核对的站点 ID。调用方还需核对该站完整集序。"""
+    pin = _PINS.get((provider, external_id))
+    if not pin or (title, year) != (pin[4], pin[2]):
+        return None
+    hits = [row for y, row in index.get(_key(title), {}).values() if y == year and row]
+    if len(hits) != 1:
+        return None
+    row = hits[0]
+    series = row["series"]
+    if (row["id"], series["anilist_id"], series["year"], series["title"]) == pin[:4] and (
+            row["_identity"].get("episodes") == row["max_episode"] == pin[5]):
         return row
     return None

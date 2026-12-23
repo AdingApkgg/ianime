@@ -119,3 +119,19 @@ class SourceIndexTest(unittest.TestCase):
             f'<li><div class="item"><a class="title" href="/v/{n}.html" title="{t}"></a></div></li>'
             for n,t in [(1,"A"),(1,"B"),(2,"C")]) + '</ul>'
         self.assertEqual([i.title for i in feed.parse_html(config,body).items],["C"])
+
+    def test_split_season_needs_reviewed_id_and_complete_numbering(self):
+        key = identity._key("星之旅")
+        self.index[key]["other-half"] = (2025, None)
+        pin = (1234567,990100,2025,"星之旅","星之旅",3)
+        with patch.dict(identity._PINS, {("ci-feed","9"):pin}):
+            self.assertIsNone(identity.match(self.index,"星之旅",2025))
+            self.assertIsNone(identity.reviewed_part(self.index,"ci-feed","8","星之旅",2025))
+            self.assertIsNone(identity.reviewed_part(self.index,"ci-feed","9","星之旅",2024))
+            self.assertIsNone(identity.reviewed_part(self.index,"ci-feed","9","星之旅 续",2025))
+            sync.save_page(self.db,"ci-feed",self.page("a",3),False)
+            self.assertEqual(self.match(),1)
+            sync.save_page(self.db,"ci-feed",self.page("b",6),True)
+            self.assertEqual(self.match(),0)
+            self.assertFalse(self.sql("SELECT 1 FROM indexed_episode").fetchone())
+            self.assertTrue(self.sql("SELECT 1 FROM source_binding WHERE provider='ci-feed'").fetchone())

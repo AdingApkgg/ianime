@@ -174,9 +174,9 @@
     "rule": "bfzy",
     "name": "暴风",
     "kind": "maccms",
-    "endpoint": "https://bfzyapi.com/api.php/provide/vod/",
+    "endpoint": "https://apibfzy.com/api.php/provide/vod/",
     "site_hosts": [
-      "bfzyapi.com"
+      "apibfzy.com"
     ],
     "type_id": 41,
     "type_names": [

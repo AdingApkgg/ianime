@@ -49,6 +49,8 @@ journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
 
 身份复核分三处。identity_links.json 按 Bangumi ID、旧映射、首播年和原名修正错季或漏填的 AniList ID，保留原始榜单。title_equivalents.json 核对已唯一映射的两侧完整原名和作品形式。provider_aliases.json 为同一对 ID、年份和标题补充站点译名，使用时还要校验年份。已有绑定一旦冲突会冻结解析，保留之前已验播的线路。
 
+同年同名的分割放送可在 provider_aliases.json 的 parts 中记录核实过的提供方条目 ID、站点原始标题和集数。只允许匹配唯一通过身份校验的一部，分集须从 1 到该部分末集连续完整。合并整季或缺集会触发隔离。站点主域名与备用域名共用同一来源和游标。
+
 更新复核表后可单次传入 `--reviewed-media media.json --revisit-unmatched`，使用 catalog_snapshot.py 生成的受信任 AniList 快照补充身份，提前重查尚未绑定的未命中条目。这个开关不解除站点暂停或失败退避。常规任务无需传入。
 
 ## 解析与核验

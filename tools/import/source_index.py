@@ -142,11 +142,18 @@ def links_for(cfg, item, row, rule):
             entries = kazumi.episode_links({**cfg, **row, "source":item.source}, rule, item.source)
     else:
         limit = row["_identity"].get("episodes") or max(2, row["max_episode"])
+        if (cfg["id"],item.source) in identity._PINS:
+            # 防止对站点重新合并后的整季先截断再当成前半季。
+            limit = 999999
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
                    for name, group in feed.roads(item, limit) for label, url in group)
     for number, name, url in entries:
+        if (cfg["id"],item.source) in identity._PINS and number > row["max_episode"]:
+            raise Conflict("来源已合并分季")
         if 1 <= number <= row["max_episode"] and public_url(url) and (name, url) not in links[number]:
             links[number].append((name, url))
+    if (cfg["id"],item.source) in identity._PINS and len(links) != row["max_episode"]:
+        raise Conflict("分季集数不符")
     return links
 
 
@@ -232,7 +239,12 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
         ORDER BY b.anilist_id IS NULL, p.retry_at, p.external_id""", (pid,revisit)).fetchall()
     skipped, matched = [], []
     for source, title, year, revision, payload, aid in pending:
-        if aid is not None:
+        if (pid,source) in identity._PINS:
+            row = identity.reviewed_part(index,pid,source,title,year)
+            if not row or (aid is not None and row["series"]["anilist_id"] != aid):
+                isolate(db,pid,source)
+                continue
+        elif aid is not None:
             row = titles.get(aid)
             if row:
                 s = row["series"]
