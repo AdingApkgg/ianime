@@ -50,7 +50,8 @@ def isolated(browser, probe=False, hosts=None):
             return route.continue_()
 
         context.route("**/*", guard)
-        context.route_web_socket("**/*", lambda ws: ws.close())
+        # 路由默认不连接上游。保持离线直到上下文销毁，避免在同步回调里等待关闭握手。
+        context.route_web_socket("**/*", lambda _: None)
         page.on("popup", lambda popup: popup.close())
         yield page
     finally:

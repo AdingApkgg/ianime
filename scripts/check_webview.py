@@ -19,7 +19,13 @@ def fixture(route):
         return route.fulfill(content_type="text/html", body='<iframe src="https://player.invalid/embed"></iframe>')
     if path == "/embed":
         return route.fulfill(content_type="text/html", body="""
-        <script>setTimeout(()=>fetch("https://cdn.invalid/index.m3u8"), 80)</script>""")
+        <script>
+        const socket = new WebSocket("wss://offline.invalid/events");
+        socket.onopen = () => {
+            socket.send("offline");
+            setTimeout(() => fetch("https://cdn.invalid/index.m3u8"), 80);
+        };
+        </script>""")
     if re.fullmatch(r"/index(?:\.m3u8|\d+\.ts)", path):
         return route.fulfill(path=ROOT / "media/sea-train/1/a" / path[1:],
                              headers={"Access-Control-Allow-Origin": "*"})
