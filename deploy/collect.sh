@@ -11,10 +11,14 @@ export PLAYWRIGHT_NODEJS_PATH=/usr/bin/node
 if test -d runtime; then export PYTHONPATH="$PWD/runtime"; fi
 python="$HOME/ianime/.venv/bin/python"
 state="$HOME/ianime/receipts"
-exec 9>"$state/collector.lock"
-flock -n 9 || exit 0
-# 分开记录首集与补集进度，中断后从上个完成的批次继续。
-timeout 2400 "$python" -u tools/import/popular_worker.py popular.json --first --threads 2 --limit 12 \
-  --cursor "$state/first.cursor" --providers lzizy giriGiriLove DM84
-timeout 3200 "$python" -u tools/import/popular_worker.py popular.json --threads 1 --limit 2 \
-  --cursor "$state/rest.cursor" --providers lzizy giriGiriLove DM84 WYDM
+case "${1:-sync}" in
+  sync)
+    exec 9>"$state/collector.lock"
+    flock -n 9 || exit 0
+    exec timeout 900 "$python" -u tools/import/source_index.py --threads 3 --pages 8 --details 24
+    ;;
+  resolve)
+    exec "$python" -u tools/import/resolve_worker.py --threads "${IANIME_WARM_THREADS:-2}"
+    ;;
+  *) exit 2 ;;
+esac

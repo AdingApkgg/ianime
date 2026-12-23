@@ -1,0 +1,164 @@
+[
+  {
+    "id": "lzizy",
+    "rule": "lzizy",
+    "name": "量子",
+    "kind": "maccms",
+    "endpoint": "https://lzizy.net/api.php/provide/vod/",
+    "site_hosts": [
+      "lzizy.net"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "priority": 20
+  },
+  {
+    "id": "ikunzy",
+    "rule": "ikunzy",
+    "name": "iKun",
+    "kind": "maccms",
+    "endpoint": "https://ikunzyapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "ikunzyapi.com"
+    ],
+    "type_id": 37,
+    "type_names": [
+      "日本动漫"
+    ],
+    "priority": 21
+  },
+  {
+    "id": "bdzy",
+    "rule": "bdzy",
+    "name": "百度",
+    "kind": "maccms",
+    "endpoint": "https://api.apibdzy.com/api.php/provide/vod/",
+    "site_hosts": [
+      "api.apibdzy.com"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "priority": 22
+  },
+  {
+    "id": "zuidazy",
+    "rule": "zuidazy",
+    "name": "最大",
+    "kind": "maccms",
+    "endpoint": "https://api.zuidapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "api.zuidapi.com"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "priority": 23
+  },
+  {
+    "id": "guangsu",
+    "film": {"type_id": 20, "type_names": ["动漫电影"]},
+    "rule": "guangsu",
+    "name": "光速",
+    "kind": "maccms",
+    "endpoint": "https://api.guangsuapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "api.guangsuapi.com"
+    ],
+    "type_id": 42,
+    "type_names": [
+      "日本动漫"
+    ],
+    "priority": 24
+  },
+  {
+    "id": "haohua",
+    "film": {"type_id": 23, "type_names": ["动画片"]},
+    "rule": "haohua",
+    "name": "豪华",
+    "kind": "maccms",
+    "endpoint": "https://www.haohuazy.com/api.php/provide/vod/",
+    "site_hosts": [
+      "www.haohuazy.com"
+    ],
+    "type_id": 25,
+    "type_names": [
+      "日本动漫"
+    ],
+    "priority": 25
+  },
+  {
+    "id": "hongniu",
+    "film": {"type_id": 20, "type_names": ["动漫电影"]},
+    "rule": "hongniu",
+    "name": "红牛",
+    "kind": "maccms",
+    "endpoint": "https://www.hongniuzy3.com/api.php/provide/vod/",
+    "site_hosts": [
+      "www.hongniuzy3.com"
+    ],
+    "type_id": 37,
+    "type_names": [
+      "日本动漫"
+    ],
+    "priority": 26
+  },
+  {
+    "id": "huya",
+    "film": {"type_id": 23, "type_names": ["动画片"]},
+    "rule": "huya",
+    "name": "虎牙",
+    "kind": "maccms",
+    "endpoint": "https://www.huyaapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "www.huyaapi.com"
+    ],
+    "type_id": 25,
+    "type_names": [
+      "日本动漫"
+    ],
+    "priority": 27
+  },
+  {
+    "id": "dm84",
+    "rule": "DM84",
+    "name": "动漫巴士",
+    "kind": "html",
+    "site_hosts": ["dm84.top"],
+    "first_endpoint": "https://dm84.top/list-2.html",
+    "endpoint": "https://dm84.top/list-2-{page}.html",
+    "detail_pattern": "/v/[0-9]+\\.html",
+    "xpath": {
+      "items": "//ul[@class='v_list']/li/div[@class='item']",
+      "source": "./a[@class='title']/@href",
+      "title": "./a[@class='title']/@title",
+      "status": "./span[@class='desc']",
+      "next": "//div[contains(@class,'pages')]/a[normalize-space(.)='下一页' and starts-with(@href,'/list-2-')]/@href",
+      "last": "//div[contains(@class,'pages')]/a[normalize-space(.)='尾页']/@href"
+    },
+    "priority": 30
+  },
+  {
+    "id": "wydm",
+    "rule": "WYDM",
+    "name": "樱花动漫网",
+    "kind": "html",
+    "site_hosts": ["www.vdm5.com"],
+    "first_endpoint": "https://www.vdm5.com/show_ribendongman-----------.html",
+    "endpoint": "https://www.vdm5.com/show_ribendongman--------{page}---.html",
+    "detail_pattern": "/vodetail_[A-Za-z0-9_-]+\\.html",
+    "xpath": {
+      "items": "//ul[contains(concat(' ',normalize-space(@class),' '),' stui-vodlist ')]/li/div[@class='stui-vodlist__box']",
+      "source": "./a[contains(@class,'stui-vodlist__thumb')]/@href",
+      "title": "./a[contains(@class,'stui-vodlist__thumb')]/@title",
+      "status": "./a/span[contains(@class,'pic-text')]",
+      "next": "//ul[contains(@class,'stui-page')]/li/a[normalize-space(.)='下一页' and starts-with(@href,'/show_ribendongman-')]/@href",
+      "last": "//ul[contains(@class,'stui-page')]/li/a[normalize-space(.)='尾页']/@href"
+    },
+    "priority": 60
+  }
+]

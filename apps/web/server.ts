@@ -20,7 +20,18 @@ const server = Bun.serve({
     if (pathname.startsWith("/media/") || pathname.startsWith("/api/")) {
       const admin = pathname === "/api/admin/control" || pathname === "/api/admin/overview";
       const write = pathname === "/api/admin/control" && request.method === "POST";
-      if (!write && !["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });
+      const demand = request.method === "POST" &&
+        /^\/api\/v1\/series\/[a-z0-9-]+\/episodes\/[1-9]\d*\/resolve$/.test(pathname);
+      if (demand) {
+        const site = request.headers.get("sec-fetch-site");
+        const origin = request.headers.get("origin");
+        const host = request.headers.get("host");
+        if ((site && site !== "same-origin") ||
+            (origin && origin !== "https://" + host && origin !== "http://" + host))
+          return new Response(null, { status: 403 });
+        if (search || await request.text()) return new Response(null, { status: 400 });
+      }
+      if (!write && !demand && !["GET", "HEAD"].includes(request.method)) return new Response(null, { status: 405 });
       const headers = new Headers();
       if (admin) headers.set("authorization", request.headers.get("authorization") ?? "");
       if (write) headers.set("content-type","application/json");

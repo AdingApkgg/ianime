@@ -1,11 +1,13 @@
 mod admin;
+mod demand;
 
 use axum::{
     Json, Router,
     extract::{Path, State},
     http::StatusCode,
-    routing::get,
+    routing::{get, post},
 };
+use demand::IndexedCount;
 use serde::Serialize;
 use sqlx::{FromRow, PgPool, postgres::PgPoolOptions};
 use std::{env, error::Error};
@@ -60,8 +62,15 @@ struct PlaybackLine {
 
 #[derive(OpenApi)]
 #[openapi(
-    paths(catalog, detail, playback),
-    components(schemas(Series, Episode, Detail, PlaybackLine))
+    paths(
+        catalog,
+        detail,
+        playback,
+        demand::indexed,
+        demand::pending,
+        demand::resolve
+    ),
+    components(schemas(Series, Episode, Detail, PlaybackLine, IndexedCount))
 )]
 struct Spec;
 
@@ -190,7 +199,13 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/health", get(health))
         .route("/api/openapi.json", get(|| async { Json(Spec::openapi()) }))
         .route("/api/v1/series", get(catalog))
+        .route("/api/v1/indexed", get(demand::indexed))
         .route("/api/v1/series/{slug}", get(detail))
+        .route("/api/v1/series/{slug}/indexed", get(demand::pending))
+        .route(
+            "/api/v1/series/{slug}/episodes/{key}/resolve",
+            post(demand::resolve),
+        )
         .route("/api/v1/series/{slug}/episodes/{key}/lines", get(playback));
     if let Ok(secret) = env::var("IANIME_ADMIN_TOKEN") {
         if secret.len() < 32 || !secret.bytes().all(|c| c.is_ascii_graphic()) {

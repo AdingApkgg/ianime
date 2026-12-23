@@ -85,33 +85,46 @@ def publish(db, cfg, ep):
         if not db.execute("SELECT enabled FROM anime_source WHERE id=%s FOR UPDATE", (sid,)).fetchone()[0]:
             db.execute("UPDATE import_job SET state='pending' WHERE source_id=%s AND episode_key=%s", (sid, key))
             return
-        # 同一 slug 必须由运营明确映射。已有发布状态与人工下架操作优先。
-        row = db.execute("""
-            INSERT INTO series(slug,title,year,tags,synopsis,artwork,source_id,credit,homepage,license_url,published,
-                anilist_id,country_code)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true,%s,'JP')
-            ON CONFLICT (slug) DO UPDATE SET anilist_id=excluded.anilist_id,country_code=excluded.country_code,
-                artwork=excluded.artwork, synopsis=excluded.synopsis, tags=excluded.tags, credit=excluded.credit,
-                homepage=excluded.homepage, license_url=excluded.license_url
-            WHERE series.source_id IS NOT NULL AND series.title=excluded.title AND series.year=excluded.year
-                AND (series.anilist_id IS NULL OR series.anilist_id=excluded.anilist_id)
-            RETURNING id
-            """, (series["slug"], series["title"], series["year"], series["tags"], series["synopsis"],
-                  series["artwork"], sid, series["credit"], series["homepage"], series.get("license"),
-                  series["anilist_id"])).fetchone()
-        if not row:
-            raise ValueError("站内番剧映射冲突，需人工确认")
-        episode = db.execute("""
-            INSERT INTO episode(series_id,episode_key,sort_order,label,title,synopsis,thumbnail,duration_seconds,published)
-            VALUES (%s,%s,%s,%s,%s,%s,%s,%s,true)
-            ON CONFLICT (series_id,episode_key) DO UPDATE SET thumbnail=excluded.thumbnail,
-                title=excluded.title, synopsis=excluded.synopsis
-            WHERE abs(episode.duration_seconds - excluded.duration_seconds) <= 2
-            RETURNING id
-            """, (row[0], key, ep["number"], f"第 {key} 集", ep["title"], ep["synopsis"],
-                  ep["thumbnail"], ep["duration"])).fetchone()
-        if not episode:
-            raise ValueError("同集版本时长不符，需人工确认")
+        if "indexed_episode_id" in cfg:
+            # 目录已有正式分集。仅复核身份、时长和上架状态，保留手工维护的元数据。
+            episode = db.execute("""
+                SELECT e.id FROM episode e JOIN series s ON e.series_id=s.id
+                JOIN anime_source a ON a.slug=s.slug AND a.id=%s
+                WHERE e.id=%s AND e.episode_key=%s AND e.duration_seconds=%s
+                  AND s.slug=%s AND s.country_code='JP' AND s.anilist_id=%s
+                  AND s.published AND e.published FOR UPDATE OF e,s
+                """, (sid, cfg["indexed_episode_id"], key, ep["duration"],
+                      series["slug"], series["anilist_id"])).fetchone()
+            if not episode:
+                raise ValueError("已收录分集发生变更")
+        else:
+            # 同一 slug 必须由运营明确映射。已有发布状态与人工下架操作优先。
+            row = db.execute("""
+                INSERT INTO series(slug,title,year,tags,synopsis,artwork,source_id,credit,homepage,license_url,published,
+                    anilist_id,country_code)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,true,%s,'JP')
+                ON CONFLICT (slug) DO UPDATE SET anilist_id=excluded.anilist_id,country_code=excluded.country_code,
+                    artwork=excluded.artwork, synopsis=excluded.synopsis, tags=excluded.tags, credit=excluded.credit,
+                    homepage=excluded.homepage, license_url=excluded.license_url
+                WHERE series.source_id IS NOT NULL AND series.title=excluded.title AND series.year=excluded.year
+                    AND (series.anilist_id IS NULL OR series.anilist_id=excluded.anilist_id)
+                RETURNING id
+                """, (series["slug"], series["title"], series["year"], series["tags"], series["synopsis"],
+                      series["artwork"], sid, series["credit"], series["homepage"], series.get("license"),
+                      series["anilist_id"])).fetchone()
+            if not row:
+                raise ValueError("站内番剧映射冲突，需人工确认")
+            episode = db.execute("""
+                INSERT INTO episode(series_id,episode_key,sort_order,label,title,synopsis,thumbnail,duration_seconds,published)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,true)
+                ON CONFLICT (series_id,episode_key) DO UPDATE SET thumbnail=excluded.thumbnail,
+                    title=excluded.title, synopsis=excluded.synopsis
+                WHERE abs(episode.duration_seconds - excluded.duration_seconds) <= 2
+                RETURNING id
+                """, (row[0], key, ep["number"], f"第 {key} 集", ep["title"], ep["synopsis"],
+                      ep["thumbnail"], ep["duration"])).fetchone()
+            if not episode:
+                raise ValueError("同集版本时长不符，需人工确认")
         eid = episode[0]
         if cfg.get("target_lines"):
             # 同集的签名、有效期或查询串变化不能充当另一条线路。

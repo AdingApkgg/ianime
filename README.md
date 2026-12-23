@@ -6,6 +6,10 @@
 
 只收录日本动画。示例配置覆盖 [《葬送的芙莉莲》第一季](https://frieren-anime.jp/story/1st/) 第 1 至 28 集和当季新番，通过 [AniList](https://anilist.co/anime/154587) 复核日本产地、日文原名和首播年份。元数据无法确认时暂停本次更新，保留已经核验的旧版。升级前未标明产地的记录保留在数据库，不进入公开目录、详情或播放接口。
 
+## 热门榜采集
+
+[生产部署说明](deploy/README.md) 包含榜单快照、增量同步、后台补线、按需解析和恢复步骤。每个站点独立维护分页进度，已绑定的站内条目按外部 ID 追更。可播分集直接播放，待解析分集由用户点选，解码通过后进入播放页。下文的季番采集器仍可独立使用。
+
 ## 运行 GitHub Actions 交付包
 
 从 [Actions](https://github.com/AdingApkgg/ianime/actions/workflows/ci.yml) 下载成功的 main 构建产物 `ianime-linux-x64-<commit>`，解压外层归档。需要 Linux x86_64、Bun 1.4.5、Python 3.11+ 和独立的 PostgreSQL 17 或 18 数据库。包内包含 API、Web 生产依赖、采集脚本和示例配置，不含媒体文件。
@@ -110,7 +114,7 @@ ANIMOTVSLASH 按完整片名、日文别名、发行年份和分集路径区分�
 - 自动发现或手动开启 `webview: true` 时，直链优先。规则开启 `useWebview` 的播放页由 Playwright Chromium 执行，观察 iframe、video、source 和网络请求。新上下文用项目的 hls.js 或原生 MP4 试播，不携带来源页面的登录态。源码运行需先在 `apps/web` 完成 `bun install --frozen-lockfile`。浏览器与发现过程的站点请求经过临时本地通道，限制为公网 443 端口。需要验证码、访问被拒、仅在原站可播的来源不会自动接入。
 - 现有 [MacCMS 配置](tools/import/maccms.example.json) 也需要通过日漫校验。旧来源配置缺失 AniList ID 或日文原名时不会继续发布。
 
-来源默认暂停，首次登记传 `--enable-new` 或在后台启用。加 `--once` 可立即检查一次所有启用来源。后台可以启停采集、排队同步、失败重试、上下架番剧和单集、开关线路。暂停采集保留已有内容，重新采集不会恢复人工下架的条目。
+来源默认暂停，首次登记传 `--enable-new` 或在后台启用。加 `--once` 可立即检查一次所有启用来源。后台可以启停采集、对已绑定的来源排队同步、上下架番剧和单集、开关线路。暂停采集保留已有内容，重新采集不会恢复人工下架的条目。
 
 ## 换线策略
 

@@ -224,3 +224,20 @@ aside .ep-body small { font-size:12px; }
 @media (prefers-reduced-motion:reduce) {
   .poster img,button,a { transition:none; }
 }
+
+.poster .pending-badge { color:#ffb6cf; }
+.on-demand { min-width:0; padding:22px; border:1px solid #2c2d3b; border-radius:20px; background:var(--panel); }
+.wrap>.on-demand { margin-block:20px 32px; }
+.on-demand .section-title { margin-bottom:6px; }
+.on-demand small { margin-left:auto; color:var(--muted); font-size:13px; }
+.on-demand p { color:var(--muted); font-size:14px; line-height:1.7; }
+.request-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(86px,1fr)); gap:8px; margin-top:14px; }
+.request-grid button { display:flex; align-items:center; justify-content:center; gap:4px; font-size:14px; min-height:42px; border-radius:10px; background:#252432; }
+.request-grid button:disabled { opacity:.65; cursor:progress; }
+.request-grid button:enabled:hover,.request-grid button:has(svg) { color:#ff94ba; background:#ed4f8520; }
+.watch-grid .on-demand { padding:16px 0 0; margin:16px 0 0; border:none; border-top:1px solid #2c2d3b; border-radius:0; }
+.watch-grid .on-demand h2 { font-size:17px; }
+@media(max-width:720px) {
+  .on-demand { padding:16px; }
+  .request-grid { grid-template-columns:repeat(auto-fill,minmax(78px,1fr)); gap:6px; }
+}

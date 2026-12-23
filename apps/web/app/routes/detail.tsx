@@ -1,26 +1,37 @@
 import type { Route } from "./+types/detail";
-import { detail } from "../lib/api.server";
+import { detail, pending } from "../lib/api.server";
 import { subject } from "../lib/popular.server";
 import { Follow, Showcase } from "../components/catalog";
+import { OnDemand } from "../components/on-demand";
 import { Link } from "react-router";
 import { ExternalLink } from "lucide-react";
 
 export async function loader({params}: Route.LoaderArgs) {
   const row = subject(params.slug);
   if (process.env.IANIME_POPULAR && !row) throw new Response(null,{status:404});
-  try {
-    return {data:await detail(params.slug), row};
-  } catch (err) {
-    if (!row || !(err instanceof Response) || err.status!==404) throw err;
-    return {row,data:null};
-  }
+  const [data, indexed] = await Promise.all([
+    detail(params.slug).catch(err => {
+      if (!row || !(err instanceof Response) || err.status!==404) throw err;
+      return null;
+    }),
+    pending(params.slug).catch(() => []),
+  ]);
+  const live = new Set(data?.episodes.map(e => e.episode_key));
+  const keys = indexed.filter(key => !live.has(key));
+  if (data) return {data, row, keys};
+  if (!row) throw new Response(null, {status:404});
+  return {data:null, row, keys};
 }
 export const meta = ({loaderData}: Route.MetaArgs) => [
   {title: (loaderData?.row?.title ?? loaderData?.data?.series.title ?? "番剧详情") + " · iAnime"},
   {name: "description", content: loaderData?.row?.synopsis || loaderData?.data?.series.synopsis},
 ];
-export default function Anime({loaderData:{row,data}}: Route.ComponentProps) {
-  if (data) return <Showcase data={data}/>;
+export default function Anime({loaderData:{row,data,keys}}: Route.ComponentProps) {
+  if (data) return <Showcase data={data}>
+    {keys.length>0 && <div className="wrap">
+      <OnDemand key={data.series.slug} slug={data.series.slug} keys={keys}/>
+    </div>}
+  </Showcase>;
   return <div className="wrap front">
     <section className="featured detail">
       <img className="back" src={row.poster} alt=""/>
@@ -37,8 +48,9 @@ export default function Anime({loaderData:{row,data}}: Route.ComponentProps) {
       </div>
       <div className="feature-poster"><img src={row.poster} alt=""/></div>
     </section>
+    <OnDemand key={row.slug} slug={row.slug} keys={keys}/>
     <section className="intro"><h2>番剧简介</h2><p>{row.synopsis || "暂无简介"}</p>
-      <div>暂无已验证的播放线路 <Link to="/library?play=1">查看可播番剧</Link></div>
+      {!keys.length && <div>暂无已验证的播放线路 <Link to="/library?play=1">查看可播番剧</Link></div>}
     </section>
   </div>;
 }

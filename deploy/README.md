@@ -12,7 +12,7 @@
 python3 tools/import/popular.py dump.zip data.json popular.json
 ```
 
-取动画条目中带日本标签、非成人、有首播年份的前 1,200 部。按想看、看过、在看、搁置、抛弃五项人数之和降序排列，同分按 Bangumi ID 排序。首发使用 2026-12-22 的归档。近期热度榜和评分排名不参与排序。目录与数据库分离，前端按 slug 合并，待匹配的条目可以追番，播放按钮只对已发布的有效分集显示。
+取动画条目中带日本标签、非成人、有首播年份的前 1,200 部。按想看、看过、在看、搁置、抛弃五项人数之和降序排列，同分按 Bangumi ID 排序。首发使用 2026-12-22 的归档。近期热度榜和评分排名不参与排序。目录与数据库分离，前端按 slug 合并，用户可追番，已有入口的分集支持按需解析，只有通过解码验证的线路才显示为可直接播放。
 
 ## 目录与启动
 
@@ -21,4 +21,33 @@ python3 tools/import/popular.py dump.zip data.json popular.json
 - secrets 目录仅放当前隧道的 tunnel.json 和 tunnel.yml。配置采用 protocol 为 auto，credentials-file 为 /etc/cloudflared/tunnel.json，入口为 anime.saop.cc 到 http://caddy:80，末尾为 http_status:404。
 - 执行 `docker compose config --quiet` 和 `docker compose up -d --wait`。先用带 Host 请求头的回环地址检验目录、可播详情和后台鉴权，再检查 tunnel 连接并绑定代理 CNAME。已有版本回滚时改回原 RELEASE，再执行 Compose 更新。数据库卷独立保留，结构不兼容时先检查迁移。
 - 宿主机的 .venv 使用 tools/import/requirements.txt，需支持 Chromium 沙箱和对应 Playwright 浏览器。若使用离线依赖，可将按宿主机 Python ABI 解析的 wheel 内容放在版本下的 runtime，使用系统 Node。要复用现有的 Chromium，可在 .env 设置 IANIME_CHROMIUM 为已验证的可执行文件路径，浏览器沙箱始终启用。采集器从环境读取数据库地址，不在日志打印凭据。
-- 将 collect.sh 和两个 systemd 单元放到项目根目录。通过 `systemctl --user link "$PWD/ianime-collect.service" "$PWD/ianime-collect.timer"` 和 `systemctl --user enable --now ianime-collect.timer` 启用。用 `journalctl --user -u ianime-collect.service` 和 receipts 下的两个游标跟踪进度。首集与整季补集独立轮转，每轮结束 5 分钟后再启动。浏览器实际解码、时长及跳转通过后才入库，目标每集两条独立线路。自动匹配跳过缺少映射、身份冲突和无法确认放送状态的条目。《葬送的芙莉莲》保留独立的 frieren.json 配置。
+
+## 初始化与追更
+
+在发布目录运行。命令继承服务使用的 DATABASE_URL、PYTHONPATH 和 Chromium 设置。首次导入使用生成 popular.json 时的同一份 bangumi-data。快照、原始规则、采集日志和密钥留在私有工作目录，勿提交。
+
+```sh
+python3 tools/import/catalog_snapshot.py popular.json /path/to/data.json /path/to/new-snapshot
+python3 tools/import/source_index.py --catalog /path/to/new-snapshot/catalog.json \
+  --media /path/to/new-snapshot/media.json --pages 8
+```
+
+- 生产启用 providers.json 的站点目录。附加的电影分类与主分类共用来源标识约束。MacCMS 校验日本地区、年份和分类，HTML 规则按配置的详情路径解析。可在版本目录放置已审核的 DM84.json、WYDM.json 规则快照。未提供时从 KazumiRules 索引读取。
+- provider_cursor 分开记录历史翻页和最近更新。每页写入与游标提交在同一事务。内容摘要变化时才更新 provider_item，未命中的条目保留一周再复查。首次仅接受在热门榜唯一、AniList 确认为非成人日本动画且有已播集数的记录。source_binding 保存站点 ID 与作品身份。冲突进入 conflict，原绑定与旧线路保留。
+- 在项目根目录放置 collect.sh、ianime-collect.service、ianime-collect.timer、ianime-resolver.service。对新服务执行以下命令。升级前先停止旧任务并备份数据库，旧的 popular_worker.py 任务不再与新服务同时运行。
+
+```sh
+systemctl --user link "$PWD/ianime-collect.service" "$PWD/ianime-collect.timer" "$PWD/ianime-resolver.service"
+systemctl --user daemon-reload
+systemctl --user enable --now ianime-collect.timer ianime-resolver.service
+systemctl --user start --no-block ianime-collect.service
+journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
+```
+
+每轮结束五分钟后再次检查新页、补历史页和已绑定条目的分集变化。增量任务可单独执行 `python3 tools/import/source_index.py`。可选的 `--spool` 只用于受信任的离线回放，文件名为 `站点ID-页码.gz`，内容为 UTF-8 JSON 格式的 FeedPage，已提交页自动跳过。不要传入用户上传的内容。
+
+## 解析与核验
+
+- 前端通过 `POST /api/v1/series/{slug}/episodes/{key}/resolve` 请求单集。204 表示已可播，202 表示等待，429 表示队列已满或暂时退避。单集同时只允许一份解析租约。地址、请求头和规则不由访客指定。
+- 解析器保留一个按需线程，另有两个后台线程，可用 IANIME_WARM_THREADS 调整后台数量。后台轮转补齐缺集、第二条独立线路和临期链接。不同查询串、同一媒体路径不会计作两条线路。解码失败不覆盖旧线路，禁止访问或限流时单源退避。
+- 核对覆盖时分别统计 indexed_episode、playable_episode 和 playable_line。分集候选数只能说明已找到入口。检查管理端下架状态、公开目录、实际视频播放进度和切换线路。升级可保留原版本目录和 PostgreSQL 备份。遇到问题先停止新采集器，回退 Web 时保留能识别新迁移的 API。切勿直接让旧 SQLx 二进制连接有未知迁移的库，或用旧备份覆盖新增数据。

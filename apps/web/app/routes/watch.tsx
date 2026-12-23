@@ -1,25 +1,32 @@
 import { lazy, Suspense, useEffect, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { Link, redirect, useNavigate } from "react-router";
 import { ChevronLeft, ListVideo, SkipForward } from "lucide-react";
 import { EpisodeLink, Follow } from "../components/catalog";
-import { detail, lines } from "../lib/api.server";
+import { OnDemand } from "../components/on-demand";
+import { detail, lines, pending } from "../lib/api.server";
 import { watchPath } from "../lib/library";
 import type { Route } from "./+types/watch";
 
 const Player = lazy(() => import("../components/player"));
 
 export async function loader({ params }: Route.LoaderArgs) {
-  const [data, sources] = await Promise.all([detail(params.slug), lines(params.slug, params.key)]);
+  const indexed = pending(params.slug).catch((): string[] => []);
+  const [data, sources] = await Promise.all([detail(params.slug), lines(params.slug, params.key)]).catch(async err => {
+    if (err instanceof Response && err.status === 404 && (await indexed).includes(params.key))
+      throw redirect("/anime/" + encodeURIComponent(params.slug));
+    throw err;
+  });
   const index = data.episodes.findIndex(ep => ep.episode_key === params.key);
   if (index < 0 || sources.length === 0) throw new Response(null, { status: 404 });
-  return { ...data, index, sources };
+  const live = new Set(data.episodes.map(e => e.episode_key));
+  return { ...data, index, sources, keys:(await indexed).filter(key => !live.has(key)) };
 }
 export const meta = ({loaderData}: Route.MetaArgs) => [
   {title: loaderData ? loaderData.series.title + " " + loaderData.episodes[loaderData.index].label + " · iAnime" : "iAnime"},
 ];
 
 export default function Watch({loaderData}: Route.ComponentProps) {
-  const {series, episodes, index, sources} = loaderData;
+  const {series, episodes, index, sources, keys} = loaderData;
   const [mounted, setMounted] = useState(false);
   const [auto, setAuto] = useState(true);
   const navigate = useNavigate();
@@ -58,6 +65,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
           <label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)} /> 自动连播</label>
           {nextPath && <Link to={nextPath}>{adjacent ? "下一集" : "跳到"+next.label} <SkipForward size={15}/></Link>}
         </div>
+        <OnDemand key={watchPath(series.slug, ep.episode_key)} slug={series.slug} keys={keys}/>
       </aside>
     </div>
   </div>;

@@ -1,0 +1,19 @@
+[Unit]
+Description=iAnime on-demand playback and background verification
+After=network-online.target
+
+[Service]
+WorkingDirectory=%h/ianime
+ExecStart=/usr/bin/bash %h/ianime/collect.sh resolve
+Restart=always
+RestartSec=10
+TimeoutStopSec=20
+CPUQuota=180%
+MemoryHigh=1500M
+MemoryMax=2100M
+TasksMax=480
+Nice=5
+UMask=0077
+
+[Install]
+WantedBy=default.target

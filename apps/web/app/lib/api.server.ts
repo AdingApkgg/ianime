@@ -20,6 +20,12 @@ function read<T>({data, response}: {data?: T; response: Response}): T {
 export async function catalog() {
   return read(await api.GET("/api/v1/series"));
 }
+export async function indexed() {
+  return read(await api.GET("/api/v1/indexed"));
+}
+export async function pending(slug: string) {
+  return read(await api.GET("/api/v1/series/{slug}/indexed", {params: {path: {slug}}}));
+}
 export async function detail(slug: string) {
   return read(await api.GET("/api/v1/series/{slug}", {params: {path: {slug}}}));
 }

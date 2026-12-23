@@ -1,0 +1,261 @@
+"""按站点翻页获取候选条目。这里只负责采集列表，作品身份和可播性需分别核验。"""
+from dataclasses import dataclass, field
+from hashlib import sha256
+from html import unescape
+import json
+from pathlib import Path
+import re
+import unicodedata
+from urllib.parse import urljoin, urlsplit
+
+from lxml import html
+
+import kazumi
+from public_net import public_network, public_url
+
+
+@dataclass(frozen=True)
+class FeedItem:
+    source: str
+    title: str
+    year: int | None
+    area: str
+    updated: str
+    revision: str
+    data: dict = field(default_factory=dict, repr=False)
+
+
+@dataclass(frozen=True)
+class FeedPage:
+    items: list[FeedItem]
+    page: int
+    page_count: int | None
+    has_next: bool
+    raw_count: int
+
+
+def load_providers(path=None):
+    providers = json.loads(Path(path or Path(__file__).with_name("providers.json")).read_bytes())
+    if not isinstance(providers, list) or not providers:
+        raise ValueError("缺少来源列表")
+    ids = set()
+    for cfg in providers:
+        if (cfg.get("kind") not in ("maccms", "html")
+                or not re.fullmatch(r"[a-z0-9-]+", cfg.get("id", ""))
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", cfg.get("rule", ""))
+                or cfg["id"] in ids):
+            raise ValueError("来源列表配置无效或重复")
+        ids.add(cfg["id"])
+        if cfg["kind"] == "maccms":
+            names = cfg.get("type_names", [])
+            if not isinstance(names, list) or not (cfg.get("type_id") or names):
+                raise ValueError("请指定动画分类")
+        _endpoint(cfg, 1)
+        if cfg["kind"] == "html":
+            if "{page}" not in cfg["endpoint"]:
+                raise ValueError("分类地址缺少翻页参数")
+            _endpoint(cfg, 2)
+    # 同一站的剧场版与连载使用独立游标，共用规则名，不能为同一集凑两条线路。
+    movies = [{**cfg, **cfg["film"], "id": cfg["id"]+"-film", "single": True}
+              for cfg in providers if "film" in cfg]
+    if any(m["id"] in ids or not m.get("type_id") for m in movies):
+        raise ValueError("电影分类配置冲突")
+    return providers + movies
+
+
+def _endpoint(cfg, page):
+    url = cfg.get("first_endpoint") if page == 1 else None
+    url = url or cfg["endpoint"].replace("{page}", str(page))
+    if not public_url(url) or not kazumi.allowed(url, cfg["site_hosts"]):
+        raise ValueError("目录地址不在站点白名单内")
+    return url
+
+
+def _text(value):
+    # lxml 的 XPath 属性值是 str 的子类。
+    return unescape(str(value)).strip() if isinstance(value, str) or type(value) is int else ""
+
+
+def _number(value):
+    raw = _text(value)
+    if not re.fullmatch(r"[0-9]{1,10}", raw):
+        raise ValueError("无效的目录分页数据")
+    return int(raw)
+
+
+def _year(value):
+    year = _text(value)
+    return int(year) if re.fullmatch(r"(?:19|20)[0-9]{2}", year) else None
+
+
+def _revision(*parts):
+    return sha256(json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+
+
+def _maccms_item(cfg, row):
+    if not isinstance(row, dict):
+        raise ValueError("目录条目格式无效")
+    if cfg.get("type_id") and _text(row.get("type_id")) != str(cfg["type_id"]):
+        return None
+    if cfg.get("type_names") and _text(row.get("type_name")) not in cfg["type_names"]:
+        return None
+    area = _text(row.get("vod_area"))
+    year = _year(row.get("vod_year"))
+    source = _text(row.get("vod_id"))
+    title = _text(row.get("vod_name"))
+    if (area not in ("日本", "JP", "Japan") or not year or not title
+            or not re.fullmatch(r"[1-9][0-9]{0,17}", source)):
+        return None
+    updated = _text(row.get("vod_time"))
+    revision = _revision(title, year, area, updated, row.get("vod_remarks"), row.get("vod_total"),
+                         row.get("vod_play_from"), row.get("vod_play_url"))
+    return FeedItem(source, title, year, area, updated, revision, row)
+
+
+def _deduplicate(items):
+    unique = {}
+    for item in items:
+        if item is not None:
+            if item.source in unique and unique[item.source].revision != item.revision:
+                raise ValueError("同一目录 ID 对应多个版本")
+            unique[item.source] = item
+    return list(unique.values())
+
+
+def parse_maccms(cfg, raw, page=1):
+    response = json.loads(raw)
+    if (not isinstance(response, dict) or _text(response.get("code", 1)) not in ("1", "200")
+            or not isinstance(response.get("list"), list)):
+        raise ValueError("无效的 MacCMS 目录响应")
+    rows = response["list"]
+    if _number(response.get("page")) != page:
+        raise ValueError("源站返回页码与请求不符")
+    count = _number(response.get("pagecount"))
+    if (page > count and rows) or (page < count and not rows):
+        raise ValueError("源站页数与条目数不符")
+    items = _deduplicate(_maccms_item(cfg, row) for row in rows)
+    # 本页未命中日本动画也要继续翻页。
+    return FeedPage(items, page, count, page < count, len(rows))
+
+
+_FEATURE = re.compile(r"(?:正片|HD|BD|蓝光|高清|超清|720P|1080P|4K)(?:日语|日文|双语)?(?:中字|中字幕|中文字幕|高清|完整版)?", re.I)
+
+
+def roads(item, max_episode):
+    """只读 MacCMS 详情自带的正片直链。整季上限由已核对的作品身份提供。"""
+    if type(max_episode) is not int or max_episode < 1:
+        raise ValueError("无效的作品集数")
+    names = _text(item.data.get("vod_play_from")).split("$$$")
+    groups = str(item.data.get("vod_play_url") or "").split("$$$")
+    if len(names) != len(groups):
+        raise ValueError("播放组与地址组数不符")
+    result = []
+    for name, group in zip(names, groups):
+        name = name.strip()
+        if not name or len(name) > 80:
+            continue
+        entries = [entry for entry in group.split("#") if entry.strip()]
+        links = []
+        for entry in entries:
+            label, _, link = entry.partition("$")
+            label = "".join(unicodedata.normalize("NFKC", label).split())
+            if max_episode == 1 and len(entries) == 1 and _FEATURE.fullmatch(label):
+                label = "第1集"
+            number = re.fullmatch(kazumi.NUMBER, label)
+            if not number or not 1 <= int(number[1]) <= max_episode:
+                continue
+            link = link.strip()
+            if public_url(link) and kazumi.MEDIA.search(urlsplit(link).path):
+                links.append((label, link))
+        if links:
+            result.append((name, links))
+    return result
+
+
+def _first(node, selector):
+    if not selector:
+        return ""
+    values = kazumi.relative(node, selector)
+    if not isinstance(values, list):
+        return _text(values)
+    if not values:
+        return ""
+    value = values[0]
+    return _text(value.text_content() if hasattr(value, "text_content") else value)
+
+
+def parse_html(cfg, raw, page=1):
+    doc = html.fromstring(raw)
+    selectors = cfg["xpath"]
+    entries = doc.xpath(selectors["items"])
+    if not entries:
+        raise ValueError("未找到目录条目，需检查分类页结构")
+    base = _endpoint(cfg, page)
+    items = []
+    for entry in entries:
+        href = _first(entry, selectors["source"])
+        title = _first(entry, selectors["title"])
+        if not href or not title:
+            continue
+        try:
+            link = urljoin(base, href)
+        except ValueError:
+            continue
+        if not public_url(link) or not kazumi.allowed(link, cfg["site_hosts"]):
+            continue
+        source = urlsplit(link).path
+        if not re.fullmatch(cfg["detail_pattern"], source):
+            continue
+        area = _first(entry, selectors.get("area"))
+        if area and area not in ("日本", "JP", "Japan"):
+            continue
+        year = _year(_first(entry, selectors.get("year")))
+        updated = _first(entry, selectors.get("updated"))
+        status = _first(entry, selectors.get("status"))
+        items.append(FeedItem(source, title, year, area, updated, _revision(title, year, area, updated, status)))
+    # 仅使用站点的下一页提示。实际请求仍从本地配置生成，不跟随远端提供的任意链接。
+    next_page = bool(doc.xpath(selectors["next"])) if selectors.get("next") else False
+    count = None
+    if selectors.get("last"):
+        last = _first(doc, selectors["last"])
+        prefix, suffix = urlsplit(cfg["endpoint"]).path.split("{page}")
+        match = re.fullmatch(re.escape(prefix) + r"([0-9]+)" + re.escape(suffix), last)
+        if match:
+            count = _number(match[1])
+            if count < page or (page < count and not next_page):
+                raise ValueError("分类页翻页信息不匹配")
+            next_page = page < count
+        if next_page and _first(doc, selectors["next"]) != urlsplit(_endpoint(cfg, page + 1)).path:
+            raise ValueError("分类页返回页码与请求不符")
+    # HTML 同页可能出现指向同一详情的两个不同标题。只排除冲突 ID，不能卡死整站翻页。
+    by_id, conflicts = {}, set()
+    for item in items:
+        if item.source in by_id and by_id[item.source].revision != item.revision:
+            conflicts.add(item.source)
+        by_id[item.source] = item
+    valid = [item for key, item in by_id.items() if key not in conflicts]
+    return FeedPage(valid, page, count, next_page, len(entries))
+
+
+def fetch_page(cfg, page=1, hours=None):
+    if type(page) is not int or page < 1 or (hours is not None and (type(hours) is not int or hours < 1)):
+        raise ValueError("页码和增量窗口必须为正整数")
+    endpoint = _endpoint(cfg, page)
+    params = {}
+    if cfg["kind"] == "maccms":
+        params = {**cfg.get("params", {}), "ac": "detail", "pg": page}
+        if cfg.get("type_id"):
+            params["t"] = cfg["type_id"]
+        if hours is not None:
+            params["h"] = hours
+        parse = parse_maccms
+    elif cfg["kind"] == "html":
+        parse = parse_html
+    else:
+        raise ValueError("未知的来源目录类型")
+    if kazumi.site_proxy.get():
+        raw = kazumi.fetch(endpoint, cfg["site_hosts"], params=params)
+    else:
+        with public_network() as (proxy, _):
+            raw = kazumi.fetch(endpoint, cfg["site_hosts"], params=params, proxy=proxy)
+    return parse(cfg, raw, page)

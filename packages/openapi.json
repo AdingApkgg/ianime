@@ -10,6 +10,32 @@
     "version": "0.1.0"
   },
   "paths": {
+    "/api/v1/indexed": {
+      "get": {
+        "tags": [
+          "demand"
+        ],
+        "operationId": "indexed",
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/IndexedCount"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/series": {
       "get": {
         "tags": [],
@@ -112,6 +138,85 @@
           }
         }
       }
+    },
+    "/api/v1/series/{slug}/episodes/{key}/resolve": {
+      "post": {
+        "tags": [
+          "demand"
+        ],
+        "operationId": "resolve",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "等待采集器验播"
+          },
+          "204": {
+            "description": "已有可用线路"
+          },
+          "404": {
+            "description": ""
+          },
+          "429": {
+            "description": ""
+          },
+          "503": {
+            "description": ""
+          }
+        }
+      }
+    },
+    "/api/v1/series/{slug}/indexed": {
+      "get": {
+        "tags": [
+          "demand"
+        ],
+        "operationId": "pending",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": ""
+          }
+        }
+      }
     }
   },
   "components": {
@@ -162,6 +267,22 @@
             "type": "string"
           },
           "title": {
+            "type": "string"
+          }
+        }
+      },
+      "IndexedCount": {
+        "type": "object",
+        "required": [
+          "slug",
+          "pending"
+        ],
+        "properties": {
+          "pending": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "slug": {
             "type": "string"
           }
         }
