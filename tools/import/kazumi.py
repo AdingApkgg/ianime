@@ -330,13 +330,22 @@ def catalog_roads(cfg, rule, doc, source):
     if (len(titles) != 1 or normalize(titles[0].text_content()) not in expected
             or not doc.xpath(rule["detailYear"], year=str(series["year"]))):
         raise ValueError("独立片源的标题或年份不符")
-    if rule["name"] == "external-miruro":
+    if rule["name"] in ("external-miruro", "external-anispy"):
         canonical = urljoin(rule["baseURL"], source)
         ids = doc.xpath('//a[starts-with(@href,"https://anilist.co/anime/")]/@href')
         if (doc.xpath('//link[@rel="canonical"]/@href') != [canonical]
                 or (ids and series["homepage"] not in ids)
                 or doc.xpath('//dt[normalize-space(.)="Country"]/following-sibling::dd[1][normalize-space(.)!="Japan"]')):
             raise ValueError("独立片源的条目或产地不符")
+        if rule["name"] == "external-anispy":
+            # 页面可能列出未播占位集。仅收同一作品、集号与链接完全对应的分集。
+            entries = []
+            for anchor in doc.xpath('//*[@class="ep-all-grid"]/a[@href]'):
+                number = anchor.text_content().strip()
+                if re.fullmatch(r"[1-9][0-9]{0,4}", number) and anchor.get("href") == f"{source}/episode/{number}":
+                    entries.append((number, anchor.get("href")))
+            yield "", entries
+            return
         prefix = canonical.replace("/anime/", "/watch/") + "/ep-"
         entries = []
         for anchor in doc.xpath('//a[@data-num or @class="info-ep"][@href]'):

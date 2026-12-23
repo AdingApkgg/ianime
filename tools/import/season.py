@@ -163,6 +163,7 @@ def independent_sources(doc, row, target):
                             "webview": True, "incremental": True, "target_lines": target,
                             "priority": catalog.get("priority", 80),
                             "interval_minutes": catalog.get("interval_minutes", doc["interval_minutes"]),
+                            "max_age_minutes": catalog.get("max_age_minutes"),
                             "expiry_param": catalog.get("expiry_param"), "detail_name": item.get("title"),
                             "site_hosts": catalog["site_hosts"], "media_hosts": catalog["media_hosts"],
                             "detail": item["path"], "episode_info": doc.get("episode_info", {}).get(ident, {}),

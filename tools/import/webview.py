@@ -2,7 +2,7 @@
 from contextlib import contextmanager
 from pathlib import Path
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import Error, sync_playwright
 
@@ -165,6 +165,16 @@ def decode(browser, link, kind, duration, hosts=None):
         return state
 
 
+def catalog_media(cfg, url, kind):
+    if cfg.get("rule") != "external-anispy":
+        return True
+    # 只接收播放器实际请求的本站清单，排除广告、预告以及未知上游。
+    parts = urlsplit(url)
+    targets = parse_qs(parts.query, keep_blank_values=True).get("url", [])
+    return (kind == "HLS" and kazumi.allowed(url, cfg["media_hosts"]) and parts.path == "/playlist.m3u8"
+            and len(targets) == 1 and public_url(targets[0]) and kazumi.allowed(targets[0], ["megavid.buzz"]))
+
+
 def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=None):
     """验证指定单集，或同一条路线上连续的全部目标集。"""
     required = [episode_number] if episode_number else list(range(1, cfg.get("max_episode", 2) + 1))
@@ -205,6 +215,8 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     candidates[media] = media_type(media)
             trace["error"] = "未发现公开媒体"
             for url, kind in list(candidates.items())[:3]:
+                if not catalog_media(cfg, url, kind):
+                    continue
                 if url in exclude:
                     trace["error"] = "与已有来源使用相同媒体"
                     continue

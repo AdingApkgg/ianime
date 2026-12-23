@@ -3,6 +3,26 @@
   "interval_minutes": 60,
   "target_lines": 2,
   "catalogs": {
+    "anispy": {
+      "name": "Anispy",
+      "priority": 105,
+      "interval_minutes": 10,
+      "max_age_minutes": 30,
+      "site_hosts": ["anispy.com"],
+      "media_hosts": ["anispy.com"],
+      "titles": {
+        "188034": {"path": "/girls-und-panzer-motto-love-love-sakusen-desu", "title": "Girls und Panzer: Motto Love Love Sakusen desu!", "native": "ガールズ＆パンツァー もっとらぶらぶ作戦です！", "year": 2026},
+        "194207": {"path": "/pan-dorobou", "title": "Pan Dorobou", "native": "パンどろぼう", "year": 2026},
+        "215835": {"path": "/umayuru-full-gate", "title": "Umayuru: Full Gate!", "native": "うまゆるふるげ〜と!", "year": 2026},
+        "217782": {"path": "/my-girlfriend-s-friend-mini-anime", "title": "My Girlfriend's Friend Mini Anime", "native": "彼女の友達 ミニアニメ劇場", "year": 2026},
+        "218039": {"path": "/demvamps", "title": "DemVAMPS", "native": "デヴァンプス", "year": 2026}
+      },
+      "definition": {
+        "version": "1", "baseURL": "https://anispy.com/", "useWebview": true,
+        "detailTitle": "//h1",
+        "detailYear": "//li[@class='wo-cur']/span[@class='wo-meta'][contains(.,concat('· ',$year,' ·'))] | //details/p[contains(.,concat('first aired in ',$year,'.'))]"
+      }
+    },
     "dm7go": {
       "name": "DM7GO",
       "site_hosts": ["www.dm7go.com"],

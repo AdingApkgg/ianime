@@ -57,16 +57,23 @@ def register(db, cfg, enable_new):
 
 
 def line_expiry(cfg, manifest):
+    # 对不公开有效期的临时地址设置本地复验上限，不能按永久线路处理。
+    age = cfg.get("max_age_minutes")
+    cutoff = None
+    if age is not None:
+        if type(age) is not int or age <= 15 or age > 1440:
+            raise ValueError("线路复验期限无效")
+        cutoff = int(time.time()) + age * 60
     key = cfg.get("expiry_param")
     if not key:
-        return None
+        return cutoff
     values = parse_qs(urlsplit(manifest).query, keep_blank_values=True).get(key, [])
     if len(values) != 1 or not re.fullmatch(r"[0-9]{10}", values[0]):
         raise ValueError("临时线路缺少有效的到期时间")
     expiry = int(values[0])
     if expiry <= time.time() + 120:
         raise ValueError("临时线路已过期或即将过期")
-    return expiry
+    return min(expiry, cutoff) if cutoff is not None else expiry
 
 
 def publish(db, cfg, ep):

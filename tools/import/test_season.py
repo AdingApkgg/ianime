@@ -11,6 +11,7 @@ import psycopg
 
 import kazumi
 import season
+import webview
 import worker
 from test_webview import CFG, ITEMS, RULE
 
@@ -29,22 +30,59 @@ def candidates(*items):
 
 
 class SeasonTest(unittest.TestCase):
+    @patch("kazumi.fetch")
+    def test_anispy_bound_episodes(self, fetch):
+        doc = json.loads(Path(__file__).with_name("season.json").read_text())
+        item = {**ITEM, "id": 215835, "title": {"native": "うまゆるふるげ〜と!"}}
+        cfg = next(c for c in season.sources({**doc, "rules": []}, candidates(item))
+                   if c["rule"] == "external-anispy")
+        rule, _ = kazumi.load_rule(cfg)
+        page = """<link rel="canonical" href="https://anispy.com/umayuru-full-gate">
+            <h1>Umayuru: Full Gate!</h1>
+            <li class="wo-cur"><span class="wo-meta">ONA · 2026 · 26 eps</span></li>
+            <div class="ep-all-grid">
+              <a href="/umayuru-full-gate/episode/1">1</a>
+              <a href="/umayuru-full-gate/episode/2">1</a>
+              <a href="/umayuru/episode/2">2</a>
+              <a href="/umayuru-full-gate/episode/3">3</a>
+            </div>"""
+        fetch.return_value = page
+        self.assertEqual(list(kazumi.episode_links(cfg, rule, cfg["detail"])),
+                         [(1, "1", "https://anispy.com/umayuru-full-gate/episode/1")])
+        for old, new in (("2026", "2025"), ("wo-cur", "other"), ("Full Gate!", "PV"),
+                         ("full-gate\">", "other\">")):
+            fetch.return_value = page.replace(old, new)
+            with self.assertRaisesRegex(ValueError, "独立片源"):
+                list(kazumi.episode_links(cfg, rule, cfg["detail"]))
+        url = "https://anispy.com/playlist.m3u8?url=https%3A%2F%2Fmegavid.buzz%2Fone"
+        self.assertTrue(webview.catalog_media(cfg, url, "HLS"))
+        for invalid in (url + "&url=", url.replace("megavid.buzz", "localhost"),
+                        url.replace("anispy.com", "example.net"), url.replace("playlist", "ad")):
+            self.assertFalse(webview.catalog_media(cfg, invalid, "HLS"))
+        with patch("worker.time.time", return_value=1800000000):
+            self.assertEqual(worker.line_expiry(cfg, url), 1800001800)
+            self.assertEqual(worker.line_expiry({**cfg, "expiry_param": "exp"},
+                                                url + "&exp=1800001200"), 1800001200)
+            with self.assertRaises(ValueError):
+                worker.line_expiry({**cfg, "max_age_minutes": 0}, url)
+
     @patch("kazumi.episode_links")
     def test_external_episode_duration(self, links):
         doc = json.loads(Path(__file__).with_name("season.json").read_text())
         item = {**ITEM, "id": 217782, "duration": 12, "title": {"native": "彼女の友達 ミニアニメ劇場"}}
-        cfg, = season.sources({**doc, "rules": []}, candidates(item))
-        rule, _ = kazumi.load_rule(cfg)
-        links.return_value = [(n, "1", f"https://miruro.at{cfg['detail']}/ep-{n}") for n in (1, 2)]
         # 万代频道第 1 集标注 11 分钟，其他集继续沿用整季默认值。
-        self.assertEqual([ep["duration"] for ep in kazumi.episodes(cfg, rule, worker.identity_for(cfg))],
-                         [660, 720])
+        for cfg in season.sources({**doc, "rules": []}, candidates(item)):
+            rule, _ = kazumi.load_rule(cfg)
+            links.return_value = [(n, "1", f"{rule['baseURL']}episode/{n}") for n in (1, 2)]
+            self.assertEqual([ep["duration"] for ep in kazumi.episodes(cfg, rule, worker.identity_for(cfg))],
+                             [660, 720])
 
     @patch("kazumi.fetch")
     def test_miruro_episode_identity_and_expiry(self, fetch):
         doc = json.loads(Path(__file__).with_name("season.json").read_text())
         item = {**ITEM, "id": 215835, "title": {"native": "うまゆるふるげ〜と!"}}
-        cfg, = season.sources({**doc, "rules": []}, candidates(item))
+        cfg = next(c for c in season.sources({**doc, "rules": []}, candidates(item))
+                   if c["rule"] == "external-miruro")
         rule, _ = kazumi.load_rule(cfg)
         root = "https://miruro.at/watch/umayuru-full-gate-ea61th"
         page = f"""<link rel="canonical" href="{root}">
