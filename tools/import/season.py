@@ -165,6 +165,7 @@ def independent_sources(doc, row, target):
                             "interval_minutes": catalog.get("interval_minutes", doc["interval_minutes"]),
                             "max_age_minutes": catalog.get("max_age_minutes"),
                             "expiry_param": catalog.get("expiry_param"), "detail_name": item.get("title"),
+                            "detail_native": item.get("native_alias"),
                             "site_hosts": catalog["site_hosts"], "media_hosts": catalog["media_hosts"],
                             "detail": item["path"], "episode_info": doc.get("episode_info", {}).get(ident, {}),
                             "_entry": None, "_raw": json.dumps(rule, ensure_ascii=False, sort_keys=True)})

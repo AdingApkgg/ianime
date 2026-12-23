@@ -26,6 +26,15 @@ ITEMS = [{"number": n, "title": str(n), "duration": 1561, "synopsis": "", "thumb
 
 
 class ProbeTest(unittest.TestCase):
+    def test_retry_only_network_change(self):
+        from unittest.mock import Mock
+        for error, calls in ((webview.NetworkChanged(), 2), (webview.Blocked("HTTP 429"), 1),
+                             (ValueError("视频时长不符"), 1)):
+            attempt = Mock(side_effect=error)
+            with self.assertRaises(type(error)):
+                webview.retry_network_change(attempt)()
+            self.assertEqual(attempt.call_count, calls)
+
     @patch("kazumi.api")
     def test_quarter_label_on_pinned_source(self, api):
         cfg = {**CFG, "source": "123"}

@@ -15,6 +15,15 @@ import webview
 
 def fixture(route):
     path = urlsplit(route.request.url).path
+    if path.startswith("/en/anime/"):
+        return route.fulfill(content_type="text/html", body="""
+        <div id="player">
+          <button class="kp-bigplay" aria-label="Play: Mini, Episode 2 of 12"
+            onclick="document.querySelector('video').src='https://cdn.invalid/stream'">Play</button>
+          <video muted></video>
+        </div>""")
+    if path == "/stream":
+        return route.fulfill(content_type="application/vnd.apple.mpegurl", body="#EXTM3U\n#EXT-X-ENDLIST")
     if path == "/watch":
         return route.fulfill(content_type="text/html", body='<iframe src="https://player.invalid/embed"></iframe>')
     if path == "/embed":
@@ -50,6 +59,15 @@ with sync_playwright() as pw, patch.object(webview, "isolated", offline):
         url, kind = next(iter(found.items()))
         result = webview.decode(browser, url, kind, 24)
         assert result["height"] == 720 and result["time"] > 12 and result["frames"] > 1, result
+        link = "https://show.invalid/en/anime/mini/episode-2#player"
+        assert webview.sniff(browser, link, ["cdn.invalid"], kadr_title="Mini") == {
+            "https://cdn.invalid/stream": "HLS"}
+        try:
+            webview.sniff(browser, link.replace("-2#", "-1#"), ["cdn.invalid"], kadr_title="Mini")
+        except ValueError as error:
+            assert "集号" in str(error)
+        else:
+            raise AssertionError("不应点击其他集的播放按钮")
         assert not browser.contexts
         print("PASS iframe → fetch → HLS", result)
     finally:

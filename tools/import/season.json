@@ -3,6 +3,38 @@
   "interval_minutes": 60,
   "target_lines": 2,
   "catalogs": {
+    "kadr": {
+      "name": "KADR",
+      "priority": 108,
+      "interval_minutes": 10,
+      "max_age_minutes": 30,
+      "site_hosts": ["anikadr.watch"],
+      "media_hosts": ["media.anikadr.watch"],
+      "titles": {
+        "218532": {"path": "/en/anime/maomao-no-hitorigoto-3rd-season", "title": "Maomao no Hitorigoto 3rd Season", "native": "猫猫のひとりごと 第3期", "year": 2026},
+        "218938": {"path": "/en/anime/hotaru-no-yomeiri-choitashi", "title": "Hotaru no Yomeiri: Choitashi", "native": "ホタルの嫁入り ちょいたし", "year": 2026}
+      },
+      "definition": {
+        "version": "1", "baseURL": "https://anikadr.watch/", "useWebview": true,
+        "detailTitle": "//h1",
+        "detailYear": "//h1/following-sibling::div[1]/span[normalize-space(.)=$year]"
+      }
+    },
+    "animotvslash": {
+      "name": "ANIMOTVSLASH",
+      "priority": 110,
+      "site_hosts": ["animotvslash.org"],
+      "media_hosts": ["cdn.videas.fr", "hugh.cdn.rumble.cloud"],
+      "titles": {
+        "215835": {"path": "/anime/umayuru-full-gate-ona/", "title": "Umayuru: Full Gate! (ONA)", "native": "うまゆるふるげ〜と!", "year": 2026},
+        "218217": {"path": "/anime/dark-summoner-to-dekiteiru-mini-anime-gekijou-tv-short/", "title": "Dark Summoner to Dekiteiru Mini Anime Gekijou (TV Short)", "native": "JKダークサモナーとデキ……ていない!?", "native_alias": "ダークサモナーとできているミニアニメ劇場", "year": 2026}
+      },
+      "definition": {
+        "version": "1", "baseURL": "https://animotvslash.org/", "useWebview": true,
+        "detailTitle": "//h1[@class='entry-title' and @itemprop='name']",
+        "detailYear": "//span[@class='split'][b[normalize-space(.)='Released:'] and substring(normalize-space(.), string-length(normalize-space(.))-3)=$year]"
+      }
+    },
     "anispy": {
       "name": "Anispy",
       "priority": 105,
@@ -128,7 +160,12 @@
     "176314": {"1": {"duration_seconds": 2820}},
     "199007": {"9": {"duration_seconds": 1440}},
     "216895": {"11": {"duration_seconds": 1500}, "12": {"duration_seconds": 1560}},
-    "217782": {"1": {"duration_seconds": 660}}
+    "217782": {"1": {"duration_seconds": 660}},
+    "218217": {
+      "1": {"duration_seconds": 660}, "2": {"duration_seconds": 660}, "3": {"duration_seconds": 660},
+      "4": {"duration_seconds": 660}, "5": {"duration_seconds": 660}, "6": {"duration_seconds": 660},
+      "7": {"duration_seconds": 660}
+    }
   },
   "rules": [
     {"rule":"giriGiriLove", "name":"GiriGiri", "priority":10, "roads":["chs","cht"]},

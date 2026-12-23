@@ -1,6 +1,8 @@
 """按需打开隔离的 Chromium，嗅探完成即销毁站点上下文。"""
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
+import re
 import time
 from urllib.parse import parse_qs, urlsplit
 
@@ -16,6 +18,33 @@ DENIED = (401, 403, 429, 503)
 
 class Blocked(ValueError):
     """遇到来源拒绝或限流，结束本轮来源检查。"""
+
+
+class NetworkChanged(ValueError):
+    """Chromium 报告本机网络切换，当前连接已中断。"""
+
+
+def retry_network_change(fn):
+    @wraps(fn)
+    def run(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except NetworkChanged:
+            # 同一个浏览器、同一路径只重试一次。HTTP 拒绝或普通解码失败不重试。
+            return fn(*args, **kwargs)
+    return run
+
+
+def observe_network(page, hosts):
+    changed = []
+
+    def failed(req):
+        if (req.failure == "net::ERR_NETWORK_CHANGED" and
+                (req.resource_type == "document" or (hosts and kazumi.allowed(req.url, hosts)))):
+            changed.append(True)
+
+    page.on("requestfailed", failed)
+    return changed
 
 
 @contextmanager
@@ -67,7 +96,8 @@ def media_type(link, mime=""):
     return None
 
 
-def sniff(browser, link, hosts=None):
+@retry_network_change
+def sniff(browser, link, hosts=None, *, kadr_title=None):
     found = {}
     refused = []
 
@@ -79,26 +109,48 @@ def sniff(browser, link, hosts=None):
 
     def response(res):
         mime = res.headers.get("content-type", "")
-        if res.status in DENIED and (res.request.resource_type == "document" or media_type(res.url, mime)):
+        if res.status in DENIED and (res.request.resource_type == "document" or media_type(res.url, mime)
+                                     or (kadr_title and kazumi.allowed(res.url, hosts))):
             refused.append(res.status)
         if res.status in (200, 206):
             remember(res.url, mime)
 
     with isolated(browser) as page:
+        changed = observe_network(page, hosts)
         page.on("response", response)
         def request(req):
-            if req.method == "GET":
+            # KADR 的代理链接没有后缀。media 请求也可能返回 HLS，等响应中的实际类型。
+            if req.method == "GET" and not kadr_title:
                 remember(req.url, "video/mp4" if req.resource_type == "media" else "")
 
         page.on("request", request)
         end = time.monotonic() + 14
         try:
-            page.goto(link, wait_until="commit")
-        except Error:
-            if not found:
+            page.goto(link, wait_until="domcontentloaded" if kadr_title else "commit")
+            if kadr_title and not refused:
+                # 目录会先列出未上线的集数。仅点击当前正片的播放按钮，排除预告与跳转。
+                match = re.fullmatch(r"/en/anime/[a-z0-9-]+/episode-([1-9][0-9]*)", urlsplit(link).path)
+                button = page.locator("#player button.kp-bigplay")
+                if not match or page.url != link or not button.is_visible():
+                    raise ValueError("当前分集未提供播放")
+                label = f"Play: {kadr_title}, Episode {match[1]}"
+                if not re.fullmatch(re.escape(label) + r"(?: of [0-9]+)?", button.get_attribute("aria-label") or ""):
+                    raise ValueError("分集播放按钮与标题或集号不符")
+                found.clear()
+                button.click(timeout=3500)
+        except Error as exc:
+            if refused:
+                raise Blocked(f"WebView HTTP {refused[0]}") from None
+            if changed or "net::ERR_NETWORK_CHANGED" in str(exc):
+                raise NetworkChanged("播放页网络切换") from None
+            if kadr_title or not found:
                 raise ValueError("WebView 播放页加载失败") from None
         while time.monotonic() < end and not refused and not found:
             page.wait_for_timeout(300)
+            if kadr_title:
+                if changed:
+                    break
+                continue
             for frame in page.frames[:10]:
                 try:
                     for url, tag in frame.evaluate("""() => Array.from(
@@ -110,6 +162,8 @@ def sniff(browser, link, hosts=None):
                     continue  # iframe 正在跳转
         if refused:
             raise Blocked(f"WebView HTTP {refused[0]}")
+        if changed and not found:
+            raise NetworkChanged("播放页网络切换")
     return found
 
 
@@ -118,12 +172,14 @@ def duration_matches(actual, expected):
                 abs(actual - expected) <= max(45, expected * .08))
 
 
+@retry_network_change
 def decode(browser, link, kind, duration, hosts=None):
     """在全新站点来源下检验 CORS、首帧、时长与跳转后的时间推进。"""
     if not public_url(link) or (hosts is not None and not kazumi.allowed(link, hosts)):
         raise ValueError("媒体域名未获允许")
     refused = []
     with isolated(browser, probe=True, hosts=hosts) as page:
+        changed = observe_network(page, hosts or [urlsplit(link).hostname])
         page.on("response", lambda r: refused.append(r.status) if r.status in DENIED else None)
         page.goto(PROBE)
         if kind == "HLS":
@@ -153,12 +209,16 @@ def decode(browser, link, kind, duration, hosts=None):
                         !v.seeking && v.currentTime>t+.4 && v.getVideoPlaybackQuality().totalVideoFrames>1)
                 }""", arg=target, timeout=14000)
                 if page.evaluate("window.failed"):
+                    if changed:
+                        raise NetworkChanged("播放连接网络切换")
                     raise ValueError("跨站播放或视频解码失败")
                 state = page.locator("video").evaluate("""v=>({height:v.videoHeight,
                     duration:v.duration, time:v.currentTime, frames:v.getVideoPlaybackQuality().totalVideoFrames})""")
                 if not duration_matches(state["duration"], duration):
                     raise ValueError("视频时长不符")
         except Error:
+            if changed:
+                raise NetworkChanged("播放连接网络切换") from None
             raise ValueError("视频解码或跳转超时") from None
         finally:
             if refused:
@@ -167,13 +227,24 @@ def decode(browser, link, kind, duration, hosts=None):
 
 
 def catalog_media(cfg, url, kind):
-    if cfg.get("rule") != "external-anispy":
+    if cfg.get("rule") == "external-animotvslash":
+        parts = urlsplit(url)
+        if not kazumi.allowed(url, cfg["media_hosts"]) or parts.query or parts.fragment:
+            return False
+        if parts.hostname == "cdn.videas.fr":
+            return kind == "HLS" and "/hlsv1/" in parts.path and parts.path.endswith(".m3u8")
+        return (parts.hostname == "hugh.cdn.rumble.cloud" and kind == "MP4"
+                and parts.path.startswith("/video/") and parts.path.endswith(".mp4"))
+    nested = {"external-anispy": ("/playlist.m3u8", "megavid.buzz"),
+              "external-kadr": ("/api/proxy", "ashdi.vip")}.get(cfg.get("rule"))
+    if not nested:
         return True
     # 只接收播放器实际请求的本站清单，排除广告、预告以及未知上游。
     parts = urlsplit(url)
     targets = parse_qs(parts.query, keep_blank_values=True).get("url", [])
-    return (kind == "HLS" and kazumi.allowed(url, cfg["media_hosts"]) and parts.path == "/playlist.m3u8"
-            and len(targets) == 1 and public_url(targets[0]) and kazumi.allowed(targets[0], ["megavid.buzz"]))
+    path, upstream = nested
+    return (kind == "HLS" and kazumi.allowed(url, cfg["media_hosts"]) and parts.path == path
+            and len(targets) == 1 and public_url(targets[0]) and kazumi.allowed(targets[0], [upstream]))
 
 
 def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=None):
@@ -203,11 +274,16 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
             elif rule.get("useWebview") and kazumi.allowed(link, cfg["site_hosts"]):
                 trace["mode"] = "webview"
                 try:
-                    candidates = sniff(browser, link, hosts)
+                    if cfg.get("rule") == "external-kadr":
+                        candidates = sniff(browser, link, hosts, kadr_title=cfg["detail_name"])
+                    else:
+                        candidates = sniff(browser, link, hosts)
                 except Blocked:
                     raise
-                except ValueError:
+                except ValueError as exc:
                     trace["error"] = "WebView 播放页加载失败"
+                    if isinstance(exc, NetworkChanged) or str(exc) in ("当前分集未提供播放", "分集播放按钮与标题或集号不符"):
+                        trace["error"] = str(exc)
                     break
             elif hosts:
                 media = kazumi.media_link(cfg, link)

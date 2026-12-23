@@ -31,6 +31,65 @@ def candidates(*items):
 
 class SeasonTest(unittest.TestCase):
     @patch("kazumi.fetch")
+    def test_animotvslash_version_and_number(self, fetch):
+        doc = json.loads(Path(__file__).with_name("season.json").read_text())
+        item = {**ITEM, "id": 218217, "duration": 10, "title": {"native": "JKダークサモナーとデキ……ていない!?"}}
+        cfg = next(c for c in season.sources({**doc, "rules": []}, candidates(item))
+                   if c["rule"] == "external-animotvslash")
+        rule, _ = kazumi.load_rule(cfg)
+        root = "https://animotvslash.org"
+        slug = "dark-summoner-to-dekiteiru-mini-anime-gekijou-tv-short"
+        page = f"""<link rel="canonical" href="{root}/anime/{slug}/">
+            <h1 class="entry-title" itemprop="name">Dark Summoner to Dekiteiru Mini Anime Gekijou (TV Short)</h1>
+            <span class="split"><b>Released:</b> Oct 05, 2026</span>
+            <span class="alter">Other, ダークサモナーとできているミニアニメ劇場</span>
+            <li data-index="0"><a href="{root}/{slug}-episode-1/"><div class="epl-num">1</div></a></li>
+            <li data-index="1"><a href="{root}/{slug}-episode-2/"><div class="epl-num">1</div></a></li>
+            <li data-index="2"><a href="{root}/main-episode-2/"><div class="epl-num">2</div></a></li>"""
+        fetch.return_value = page
+        eps = list(kazumi.episodes(cfg, rule, worker.identity_for(cfg)))
+        self.assertEqual([(e["number"], e["duration"]) for e in eps], [(1, 660)])
+        for old, new in (("2026", "2025"), ("ミニアニメ劇場", ""), ("Mini Anime", "Main"),
+                         ("/anime/", "/other/")):
+            fetch.return_value = page.replace(old, new)
+            with self.assertRaisesRegex(ValueError, "独立片源"):
+                list(kazumi.episode_links(cfg, rule, cfg["detail"]))
+        video = "https://cdn.videas.fr/media/s5/hlsv1/test/master.m3u8"
+        self.assertTrue(webview.catalog_media(cfg, video, "HLS"))
+        self.assertTrue(webview.catalog_media(cfg, "https://hugh.cdn.rumble.cloud/video/1.mp4", "MP4"))
+        for url in (video + "?token=1", video.replace("hlsv1", "ad"), video.replace("cdn.", "other.")):
+            self.assertFalse(webview.catalog_media(cfg, url, "HLS"))
+
+    @patch("kazumi.fetch")
+    def test_kadr_player_links(self, fetch):
+        doc = json.loads(Path(__file__).with_name("season.json").read_text())
+        item = {**ITEM, "id": 218532, "title": {"native": "猫猫のひとりごと 第3期"}}
+        cfg = next(c for c in season.sources({**doc, "rules": []}, candidates(item))
+                   if c["rule"] == "external-kadr")
+        rule, _ = kazumi.load_rule(cfg)
+        root = "https://anikadr.watch/en/anime/maomao-no-hitorigoto-3rd-season"
+        page = f"""<link rel="canonical" href="{root}">
+            <p class="text-sakura-200/80">猫猫のひとりごと 第3期</p>
+            <h1>Maomao no Hitorigoto 3rd Season</h1><div><span>2026</span></div>
+            <a href="https://anilist.co/anime/218532">AniList</a>
+            <a aria-label="Episode 1" href="{root}/episode-1#player">1</a>
+            <a aria-label="Episode 1" href="{root}/episode-2#player">2</a>
+            <a aria-label="Episode 2" href="{root}/episode-1#player">2</a>
+            <a aria-label="Episode 2" href="{root}/episode-2#trailer">2</a>"""
+        fetch.return_value = page
+        self.assertEqual(list(kazumi.episode_links(cfg, rule, cfg["detail"])),
+                         [(1, "1", root + "/episode-1#player")])
+        for old, new in (("2026", "2024"), ("第3期", "第2期"), ("218532", "1")):
+            fetch.return_value = page.replace(old, new)
+            with self.assertRaisesRegex(ValueError, "独立片源"):
+                list(kazumi.episode_links(cfg, rule, cfg["detail"]))
+        url = "https://media.anikadr.watch/api/proxy?url=https%3A%2F%2Fashdi.vip%2Fhls%2Ftest.m3u8"
+        self.assertTrue(webview.catalog_media(cfg, url, "HLS"))
+        self.assertFalse(webview.catalog_media(cfg, url, "MP4"))
+        for invalid in (url + "&url=", url.replace("ashdi.vip", "localhost"), url.replace("proxy", "ads")):
+            self.assertFalse(webview.catalog_media(cfg, invalid, "HLS"))
+
+    @patch("kazumi.fetch")
     def test_anispy_bound_episodes(self, fetch):
         doc = json.loads(Path(__file__).with_name("season.json").read_text())
         item = {**ITEM, "id": 215835, "title": {"native": "うまゆるふるげ〜と!"}}

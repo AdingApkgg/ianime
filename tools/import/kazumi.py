@@ -330,13 +330,43 @@ def catalog_roads(cfg, rule, doc, source):
     if (len(titles) != 1 or normalize(titles[0].text_content()) not in expected
             or not doc.xpath(rule["detailYear"], year=str(series["year"]))):
         raise ValueError("独立片源的标题或年份不符")
-    if rule["name"] in ("external-miruro", "external-anispy"):
+    if rule["name"] in ("external-miruro", "external-anispy", "external-animotvslash", "external-kadr"):
         canonical = urljoin(rule["baseURL"], source)
         ids = doc.xpath('//a[starts-with(@href,"https://anilist.co/anime/")]/@href')
         if (doc.xpath('//link[@rel="canonical"]/@href') != [canonical]
                 or (ids and series["homepage"] not in ids)
                 or doc.xpath('//dt[normalize-space(.)="Country"]/following-sibling::dd[1][normalize-space(.)!="Japan"]')):
             raise ValueError("独立片源的条目或产地不符")
+        if rule["name"] == "external-kadr":
+            native = doc.xpath('//p[contains(@class,"text-sakura-200/80")]/text()')
+            if len(native) != 1 or normalize(native[0]) != normalize(series["native_title"]):
+                raise ValueError("独立片源的日文原名不符")
+            entries = []
+            for anchor in doc.xpath('//a[starts-with(@aria-label,"Episode ") and @href]'):
+                number = anchor.text_content().strip()
+                if (re.fullmatch(r"[1-9][0-9]{0,4}", number) and anchor.get("aria-label") == f"Episode {number}"
+                        and anchor.get("href") == f"{canonical}/episode-{number}#player"):
+                    entries.append((number, anchor.get("href")))
+            yield "", entries
+            return
+        if rule["name"] == "external-animotvslash":
+            # 同一季的本篇、迷你剧和先导片有各自的详情页。分集链接沿用详情页的完整 slug。
+            match = re.fullmatch(r"/anime/([a-z0-9-]+)/", source)
+            aliases = {normalize(alias) for text in doc.xpath('//span[@class="alter"]/text()')
+                       for alias in text.split(",")}
+            if not match or normalize(cfg.get("detail_native") or series["native_title"]) not in aliases:
+                raise ValueError("独立片源的原名或版本不符")
+            prefix = urljoin(rule["baseURL"], match[1] + "-episode-")
+            entries = []
+            for anchor in doc.xpath('//li[@data-index]/a[@href]'):
+                numbers = anchor.xpath('./div[@class="epl-num"]/text()')
+                if len(numbers) != 1:
+                    continue
+                number = numbers[0].strip()
+                if re.fullmatch(r"[1-9][0-9]{0,4}", number) and anchor.get("href") == f"{prefix}{number}/":
+                    entries.append((number, anchor.get("href")))
+            yield "", entries
+            return
         if rule["name"] == "external-anispy":
             # 页面可能列出未播占位集。仅收同一作品、集号与链接完全对应的分集。
             entries = []
