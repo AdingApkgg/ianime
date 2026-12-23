@@ -2,6 +2,62 @@
   "seasonal": true,
   "interval_minutes": 60,
   "target_lines": 2,
+  "catalogs": {
+    "dm7go": {
+      "name": "DM7GO",
+      "site_hosts": ["www.dm7go.com"],
+      "media_hosts": ["v.fengbao14.com"],
+      "titles": {
+        "208367": {"path": "/v/12001.html", "native": "Duel Masters LOST ～断罪の少年～", "year": 2026}
+      },
+      "definition": {
+        "version": "1", "baseURL": "https://www.dm7go.com/", "useWebview": true,
+        "detailTitle": "//article//h1/a",
+        "detailJapan": "//article[.//h1]//p/a[normalize-space(.)='日本']",
+        "detailYear": "//article[.//h1]//p/a[normalize-space(.)=$year]",
+        "chapterRoads": "//main//ul[starts-with(@id,'ewave-playlist-')]",
+        "chapterResult": ".//li/a[starts-with(@href,concat('/p/',$code,'-'))]"
+      }
+    },
+    "haixing": {
+      "name": "海星动漫",
+      "site_hosts": ["www.haixingdmx.com"],
+      "media_hosts": ["v.fengbao14.com"],
+      "titles": {
+        "194207": {"path": "/view/89934.html", "native": "パンどろぼう", "year": 2026},
+        "208367": {"path": "/view/9a4fd.html", "native": "Duel Masters LOST ～断罪の少年～", "year": 2026}
+      },
+      "definition": {
+        "version": "1", "baseURL": "https://www.haixingdmx.com/", "useWebview": true,
+        "detailTitle": "//div[@class='rate r']/h1",
+        "detailJapan": "//div[@class='sinfo']//a[normalize-space(.)='日本']",
+        "detailYear": "//div[@class='sinfo']//a[normalize-space(.)=$year]",
+        "chapterRoads": "//div[@class='movurl']/ul",
+        "chapterResult": ".//li/a[starts-with(@href,concat('/play/',$code,'-'))]"
+      }
+    },
+    "miruro": {
+      "name": "Miruro",
+      "priority": 95,
+      "interval_minutes": 10,
+      "expiry_param": "exp",
+      "site_hosts": ["miruro.at"],
+      "media_hosts": ["cdn.anihoshi.tv"],
+      "titles": {
+        "177636": {"path": "/watch/ninja-skooler-qi1ab8", "title": "Ninja Skooler", "native": "ニンジャ スクーラー パイロットフィルム", "year": 2026},
+        "194207": {"path": "/anime/pan-dorobou-jyib2u", "title": "Pan Dorobou", "native": "パンどろぼう", "year": 2026},
+        "215835": {"path": "/watch/umayuru-full-gate-ea61th", "title": "Umayuru: Full Gate!", "native": "うまゆるふるげ〜と!", "year": 2026},
+        "216860": {"path": "/anime/punirunes-puni-4-knbj5k", "title": "Punirunes Puni 4", "native": "ぷにるんず ぷに４", "year": 2026},
+        "217782": {"path": "/watch/my-girlfriends-friend-mini-anime-oqodyk", "title": "My Girlfriend's Friend Mini Anime", "native": "彼女の友達 ミニアニメ劇場", "year": 2026},
+        "218039": {"path": "/watch/demvamps-oue438", "title": "DemVAMPS", "native": "デヴァンプス", "year": 2026}
+      },
+      "definition": {
+        "version": "1", "baseURL": "https://miruro.at/", "useWebview": true,
+        "detailTitle": "//h1[contains(@class,'info-title')] | //h2[@class='mr-ep-title']/span[@class='d-title']",
+        "detailYear": "//*[contains(@class,'mr-w-desc-m')]/span[contains(.,$year)] | //*[@class='info-meta']/li[contains(.,$year)]"
+      }
+    }
+  },
   "probe_titles": ["千岁同学", "决斗大师", "芙莉莲"],
   "keywords": {
     "177636": "NINJA SKOOLER",

@@ -30,6 +30,88 @@ def candidates(*items):
 
 class SeasonTest(unittest.TestCase):
     @patch("kazumi.fetch")
+    def test_miruro_episode_identity_and_expiry(self, fetch):
+        doc = json.loads(Path(__file__).with_name("season.json").read_text())
+        item = {**ITEM, "id": 215835, "title": {"native": "うまゆるふるげ〜と!"}}
+        cfg, = season.sources({**doc, "rules": []}, candidates(item))
+        rule, _ = kazumi.load_rule(cfg)
+        root = "https://miruro.at/watch/umayuru-full-gate-ea61th"
+        page = f"""<link rel="canonical" href="{root}">
+            <h2 class="mr-ep-title"><span class="d-title">Umayuru: Full Gate!</span></h2>
+            <div class="mr-w-desc-m"><span>Fall 2026</span></div>
+            <a data-num="2" href="{root}/ep-2">02Episode 2</a>
+            <a data-num="1" href="{root}/ep-1#comments">1</a>
+            <a data-num="2" href="{root}/ep-1">2</a>
+            <a data-num="1" href="https://miruro.at/watch/other/ep-1">1</a>"""
+        fetch.return_value = page
+        self.assertEqual(list(kazumi.episode_links(cfg, rule, cfg["detail"])), [(2, "1", root + "/ep-2")])
+        fetch.return_value = page + '<a href="https://anilist.co/anime/999">其他条目</a>'
+        with self.assertRaisesRegex(ValueError, "条目"):
+            list(kazumi.episode_links(cfg, rule, cfg["detail"]))
+        with patch("worker.time.time", return_value=1800000000):
+            self.assertEqual(worker.line_expiry(cfg, root + "?exp=1800001800"), 1800001800)
+            self.assertIsNone(worker.line_expiry({}, root))
+            for value in ("", "?exp=invalid", "?exp=1800000000", "?exp=1800000333&exp=1800004444"):
+                with self.assertRaisesRegex(ValueError, "临时线路"):
+                    worker.line_expiry(cfg, root + value)
+
+    @patch("worker.public_network", return_value=nullcontext((None, None)))
+    @patch("kazumi.episodes", return_value=[])
+    def test_expiring_line_reenters_queue(self, episodes, network):
+        cfg = season.SeasonSource({**CFG, **candidates(ITEM)[0], "incremental": True, "target_lines": 1,
+                                   "max_episode": 1, "expiry_param": "exp", "id": "test-expiring"})
+        with psycopg.connect(os.environ["DATABASE_URL"]) as db, db.transaction(force_rollback=True):
+            worker.register(db, cfg, True)
+            line = {"manifest": RULE["baseURL"] + "one?exp=2200000000", "origin": RULE["baseURL"],
+                    "name": "临时线路", "quality": "MP4"}
+            ev = {"episode": 1, "frames": 8, "height": 720, "mode": "webview", "duration": 1561}
+            worker.publish_verified(db, cfg, {**ITEMS[0], "duration": 1560, "lines": [line]}, ev)
+            worker.incremental(db, cfg, RULE, ITEM, set())
+            episodes.assert_not_called()
+            db.execute("UPDATE playback_line SET expires_at=now()+interval '8 minutes' WHERE provider=%s", (cfg["id"],))
+            worker.incremental(db, cfg, RULE, ITEM, set())
+            episodes.assert_called_once()
+
+    @patch("kazumi.fetch")
+    def test_independent_catalog(self, fetch):
+        doc = json.loads(Path(__file__).with_name("season.json").read_text())
+        item = {**ITEM, "id": 208367, "title": {"native": "Duel Masters LOST ～断罪の少年～"}}
+        translated = {**TRANS, "sites": [{"site": "anilist", "id": "208367"}],
+                      "titleTranslate": {"zh-Hans": ["决斗大师 LOST ～断罪的少年～"]}}
+        rows = season.candidates([item, ITEM], [translated], 2026, "FALL", 100)
+        with patch("kazumi.snapshot", side_effect=TimeoutError):
+            cfg, extra = season.sources(doc, rows)
+            self.assertEqual(extra["rule"], "external-haixing")
+            self.assertRaises(TimeoutError, season.sources, doc, candidates(ITEM))
+        self.assertEqual(cfg["id"], "anilist-208367-external-dm7go")
+        self.assertEqual(cfg["max_episode"], 2)
+        rule, _ = kazumi.load_rule(cfg)
+        identity = worker.identity_for(cfg)
+        detail = """<main><article>
+            <h1><a href="/v/12001.html">决斗大师 LOST ～断罪的少年～</a></h1>
+            <p><a>日本</a><a>2026</a></p></article>
+            <ul id="ewave-playlist-1">
+              <li><a href="/p/12001-1-1.html">第1集</a></li>
+              <li><a href="/p/12001-1-2.html">第2集</a></li>
+              <li><a href="/p/12001-1-3.html">第3集</a></li>
+              <li><a href="/p/12001-pv.html">PV</a></li>
+              <li><a href="/p/12002-1-1.html">第1集</a></li>
+            </ul></main>"""
+        fetch.return_value = detail
+        self.assertEqual([(e["number"], len(e["links"])) for e in kazumi.episodes(cfg, rule, identity)],
+                         [(1, 1), (2, 1)])
+        fetch.assert_called_once_with("https://www.dm7go.com/v/12001.html", ["www.dm7go.com"])
+        for old, new in (("日本", "美国"), ("2026", "2024"), ("断罪的少年", "追忆的水晶"),
+                         ("/v/12001", "/v/12002")):
+            fetch.return_value = detail.replace(old, new)
+            with self.assertRaisesRegex(ValueError, "独立片源"):
+                list(kazumi.episodes(cfg, rule, identity))
+        non_jp = {**item, "countryOfOrigin": "CN"}
+        self.assertFalse(season.sources({**doc, "rules": []}, candidates(non_jp)))
+        with self.assertRaisesRegex(ValueError, "原名"):
+            season.sources({**doc, "rules": []}, candidates({**item, "title": ITEM["title"]}))
+
+    @patch("kazumi.fetch")
     def test_pinned_catalog_selectors(self, fetch):
         pages = [
             ('<div class="module-card-item module-item"><div class="module-card-item-title">'

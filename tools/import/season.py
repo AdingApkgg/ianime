@@ -7,6 +7,7 @@ import os
 import re
 import time
 import psycopg
+import requests
 
 import kazumi as k
 from public_net import public_network
@@ -146,21 +147,49 @@ def survey(indexed, files, terms):
     return passed
 
 
+def independent_sources(doc, row, target):
+    """站外来源只读取本地审核过的条目，不从远端规则仓库扩充映射。"""
+    ident = str(row["series"]["anilist_id"])
+    for name, catalog in doc.get("catalogs", {}).items():
+        item = catalog["titles"].get(ident)
+        if not item:
+            continue
+        if item["native"] != row["series"]["native_title"] or item["year"] != row["series"]["year"]:
+            raise ValueError("独立片源的原名或首播年份与追踪记录冲突")
+        rule_name = "external-" + name
+        rule = {**catalog["definition"], "name": rule_name, "type": "anime", "api": 1}
+        yield SeasonSource({**row, "id": row["series"]["slug"] + "-" + rule_name,
+                            "kind": "kazumi", "rule": rule_name, "name": catalog["name"],
+                            "webview": True, "incremental": True, "target_lines": target,
+                            "priority": catalog.get("priority", 80),
+                            "interval_minutes": catalog.get("interval_minutes", doc["interval_minutes"]),
+                            "expiry_param": catalog.get("expiry_param"), "detail_name": item.get("title"),
+                            "site_hosts": catalog["site_hosts"], "media_hosts": catalog["media_hosts"],
+                            "detail": item["path"], "episode_info": doc.get("episode_info", {}).get(ident, {}),
+                            "_entry": None, "_raw": json.dumps(rule, ensure_ascii=False, sort_keys=True)})
+
+
 def sources(doc, titles, sweep=False, previous=None):
+    target = doc.get("target_lines", 2)
+    if type(target) is not int or target < 1:
+        raise ValueError("目标线路数必须为正整数")
+    configs = [cfg for row in titles for cfg in independent_sources(doc, row, target)]
     ref = doc.get("ref", "main")
-    indexed, files = k.snapshot(ref, int(time.time() // 600))
+    try:
+        indexed, files = k.snapshot(ref, int(time.time() // 600)) if doc["rules"] or sweep else ({}, {})
+    except (requests.RequestException, ValueError, OSError) as exc:
+        if not configs:
+            raise
+        print("规则仓库不可用，本轮仅核验独立片源", type(exc).__name__, flush=True)
+        indexed, files = {}, {}
     rules = {entry["rule"]: entry for entry in doc["rules"]}
     if sweep:
         active = survey(indexed, files, doc.get("probe_titles", ["芙莉莲", "海贼王"]))
-        if not active:
+        if not active and not configs:
             raise ValueError("没有通过搜索预检的规则")
         rules = {name: entry for name, entry in rules.items() if name in active}
         for name in sorted(active):
             rules.setdefault(name, {"rule": name, "unlisted": True})
-    target = doc.get("target_lines", 2)
-    if type(target) is not int or target < 1:
-        raise ValueError("目标线路数必须为正整数")
-    configs = []
     for row in titles:
         ident = str(row["series"]["anilist_id"])
         aliases = doc.get("aliases", {}).get(ident, [])
@@ -174,7 +203,7 @@ def sources(doc, titles, sweep=False, previous=None):
                 selected.setdefault(name, {"rule": name, "unlisted": True})
         for entry in selected.values():
             name = entry["rule"]
-            if name not in files or (name not in indexed and not entry.get("unlisted")):
+            if name.startswith("external-") or name not in files or (name not in indexed and not entry.get("unlisted")):
                 continue
             offset = doc.get("episode_offsets", {}).get(ident, {}).get(name, 0)
             if type(offset) is not int or offset < 0:
@@ -242,8 +271,11 @@ def discover(raw, slot, preview, sweep=False):
             for year, season, ident in db.execute("""
                     SELECT w.season_year, w.season, w.anilist_id FROM season_watch w
                     LEFT JOIN series s ON s.anilist_id=w.anilist_id
-                    WHERE NOT w.finished OR (s.id IS NOT NULL AND w.aired >
-                        (SELECT count(*) FROM episode e WHERE e.series_id=s.id))"""):
+                    WHERE NOT w.finished OR (s.id IS NOT NULL AND (w.aired >
+                        (SELECT count(*) FROM episode e WHERE e.series_id=s.id)
+                        OR EXISTS (SELECT FROM playback_line l JOIN episode e ON l.episode_id=e.id
+                                   WHERE e.series_id=s.id AND l.enabled AND l.available
+                                     AND l.expires_at IS NOT NULL)))"""):
                 if (year, season) != current:
                     active.setdefault((year, season), set()).add(ident)
     rows = []

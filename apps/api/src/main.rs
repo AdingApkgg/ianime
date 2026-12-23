@@ -137,10 +137,10 @@ async fn playback(
     Path((slug, key)): Path<(String, String)>,
 ) -> Result<Json<Vec<PlaybackLine>>, StatusCode> {
     let lines = sqlx::query_as::<_, PlaybackLine>(
-        "SELECT l.id, l.asset_key, l.byte_length, l.name, l.quality, l.manifest, l.origin, l.license_url FROM playback_line l
+        "SELECT l.id, l.asset_key, l.byte_length, l.name, l.quality, l.manifest, l.origin, l.license_url FROM playable_line l
          JOIN playable_episode e ON l.episode_id = e.id
          JOIN series s ON e.series_id = s.id
-         WHERE s.slug = $1 AND e.episode_key = $2 AND l.enabled AND l.available
+         WHERE s.slug = $1 AND e.episode_key = $2
          ORDER BY l.priority, l.id",
     )
     .bind(slug)
@@ -240,6 +240,15 @@ mod tests {
         let Json(lines) = playback(state(), key()).await.unwrap();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].name, "线路 2");
+        sqlx::query("UPDATE playback_line SET expires_at = now() WHERE enabled")
+            .execute(&pool)
+            .await?;
+        assert!(playback(state(), key()).await.is_err());
+        assert!(catalog(state()).await.unwrap().0.is_empty());
+        sqlx::query("UPDATE playback_line SET expires_at = now() + interval '10 minutes'")
+            .execute(&pool)
+            .await?;
+        assert_eq!(playback(state(), key()).await.unwrap().0.len(), 1);
         sqlx::query("UPDATE episode SET published = false WHERE episode_key = '1'")
             .execute(&pool)
             .await?;

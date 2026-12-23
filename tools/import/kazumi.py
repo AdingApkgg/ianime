@@ -276,6 +276,11 @@ def normalize(title):
 
 
 def match_source(cfg, rule):
+    if "detail" in cfg:
+        # 已逐部绑定的公开详情页，抓取分集时再核对同一响应中的作品身份。
+        if rule["chapterMode"] != "xpath" or not rule.get("detailTitle"):
+            raise ValueError("独立片源缺少详情页身份校验")
+        return cfg["detail"]
     keyword = cfg.get("keyword") or cfg["series"]["title"]
     keywords = [keyword]
     if "_identity" in cfg and not cfg.get("keyword"):
@@ -315,6 +320,43 @@ def api_roads(spec, data):
         raise ValueError("未知的分集格式")
 
 
+def catalog_roads(cfg, rule, doc, source):
+    """独立目录的详情和分集要来自同一作品，排除页面里的推荐、预告和评论链接。"""
+    series = cfg["series"]
+    titles = doc.xpath(rule["detailTitle"])
+    expected = {normalize(t) for t in (series["title"], series["native_title"], *cfg.get("aliases", []))}
+    if cfg.get("detail_name"):
+        expected = {normalize(cfg["detail_name"])}
+    if (len(titles) != 1 or normalize(titles[0].text_content()) not in expected
+            or not doc.xpath(rule["detailYear"], year=str(series["year"]))):
+        raise ValueError("独立片源的标题或年份不符")
+    if rule["name"] == "external-miruro":
+        canonical = urljoin(rule["baseURL"], source)
+        ids = doc.xpath('//a[starts-with(@href,"https://anilist.co/anime/")]/@href')
+        if (doc.xpath('//link[@rel="canonical"]/@href') != [canonical]
+                or (ids and series["homepage"] not in ids)
+                or doc.xpath('//dt[normalize-space(.)="Country"]/following-sibling::dd[1][normalize-space(.)!="Japan"]')):
+            raise ValueError("独立片源的条目或产地不符")
+        prefix = canonical.replace("/anime/", "/watch/") + "/ep-"
+        entries = []
+        for anchor in doc.xpath('//a[@data-num or @class="info-ep"][@href]'):
+            url = anchor.get("href")
+            if not url.startswith(prefix):
+                continue
+            number = url[len(prefix):]
+            if number.isdecimal() and anchor.get("data-num", number) == number:
+                entries.append((number, url))
+        yield "", entries
+        return
+    if not doc.xpath(rule["detailJapan"]):
+        raise ValueError("独立片源的产地不符")
+    if rule["name"] == "external-dm7go" and titles[0].get("href") != source:
+        raise ValueError("独立片源的条目不符")
+    code = source.rsplit("/", 1)[-1].split(".")[0]
+    for road in doc.xpath(rule["chapterRoads"]):
+        yield "", [(el.text_content(), el.get("href")) for el in road.xpath(rule["chapterResult"], code=code)]
+
+
 def chapters(cfg, rule, source):
     if rule["chapterMode"] == "api":
         spec = rule["chapterApiConfig"]
@@ -340,6 +382,9 @@ def chapters(cfg, rule, source):
     else:
         page = fetch(urljoin(rule["baseURL"], source), cfg["site_hosts"])
         doc = html.fromstring(page)
+        if "detail" in cfg:
+            yield from catalog_roads(cfg, rule, doc, source)
+            return
         # 旧版规则用 // 表示整页，@class*= 表示包含。
         query = re.sub(r"@class\*=(['\"][^'\"]+['\"])", r"contains(@class,\1)", rule["chapterRoads"])
         for road in [doc] if query == "//" else doc.xpath(query):
@@ -376,6 +421,8 @@ def episode_links(cfg, rule, source):
             if not 0 < number <= cfg.get("max_episode", 99999):
                 continue
             link = urljoin(rule["baseURL"], value.strip()) if value else ""
+            if "detail" in cfg and not allowed(link, cfg["site_hosts"]):
+                continue
             if page and not MEDIA.search(urlsplit(link).path):
                 variables = dict(source=source, episodeUrl=value, roadIndex=i, roadNumber=i+1,
                                  episodeIndex=j, episodeNumber=j+1)

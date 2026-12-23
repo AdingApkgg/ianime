@@ -8,7 +8,7 @@ from pathlib import Path
 import re
 from threading import Lock
 import time
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -54,6 +54,19 @@ def register(db, cfg, enable_new):
     if not row:
         raise ValueError("来源 ID 已绑定到其它作品或接口")
     return row
+
+
+def line_expiry(cfg, manifest):
+    key = cfg.get("expiry_param")
+    if not key:
+        return None
+    values = parse_qs(urlsplit(manifest).query, keep_blank_values=True).get(key, [])
+    if len(values) != 1 or not re.fullmatch(r"[0-9]{10}", values[0]):
+        raise ValueError("临时线路缺少有效的到期时间")
+    expiry = int(values[0])
+    if expiry <= time.time() + 120:
+        raise ValueError("临时线路已过期或即将过期")
+    return expiry
 
 
 def publish(db, cfg, ep):
@@ -118,15 +131,16 @@ def publish(db, cfg, ep):
         db.execute("UPDATE playback_line SET available=false WHERE episode_id=%s AND provider=%s", (eid, sid))
         for i, line in enumerate(ep["lines"]):
             result = db.execute("""
-                INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality,asset_key,byte_length,origin,license_url)
-                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality,asset_key,byte_length,origin,license_url,expires_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,to_timestamp(%s))
                 ON CONFLICT(episode_id,name) DO UPDATE SET
                     priority=excluded.priority, manifest=excluded.manifest, quality=excluded.quality,
                     asset_key=excluded.asset_key, byte_length=excluded.byte_length, available=true,
-                    origin=excluded.origin, license_url=excluded.license_url
+                    origin=excluded.origin, license_url=excluded.license_url, expires_at=excluded.expires_at
                 WHERE playback_line.provider=excluded.provider
                 """, (eid, sid, line["name"], cfg.get("priority", 100)+i, line["manifest"], line["quality"],
-                      line.get("asset_key"), line.get("byte_length"), line["origin"], line.get("license")))
+                      line.get("asset_key"), line.get("byte_length"), line["origin"], line.get("license"),
+                      line_expiry(cfg, line["manifest"])))
             if not result.rowcount:
                 raise ValueError("播放线路重名")
         db.execute("""UPDATE import_job SET state='ready', updated_at=now(), last_error=NULL,
@@ -222,8 +236,11 @@ def publish_verified(db, cfg, ep, evidence):
 def incremental(db, cfg, rule, identity, exclude, force=False):
     sid = cfg["id"]
     ready = {} if force else dict(db.execute("""
-        SELECT episode_key::int, episode_id FROM import_job WHERE source_id=%s AND state='ready'
-        AND updated_at > now() - interval '1 hour' * %s""", (sid, cfg.get("refresh_hours", 24))))
+        SELECT j.episode_key::int, j.episode_id FROM import_job j WHERE source_id=%s AND state='ready'
+        AND updated_at > now() - interval '1 hour' * %s
+        AND NOT EXISTS (SELECT 1 FROM playback_line l WHERE l.episode_id=j.episode_id
+            AND l.provider=j.source_id AND l.available AND l.expires_at<=now()+interval '15 minutes')
+        """, (sid, cfg.get("refresh_hours", 24))))
     own = dict(db.execute("""SELECT l.manifest,e.sort_order FROM playback_line l
         JOIN episode e ON l.episode_id=e.id WHERE l.provider=%s""", (sid,)))
     covered = set()
@@ -233,6 +250,7 @@ def incremental(db, cfg, rule, identity, exclude, force=False):
             JOIN series s ON s.id=e.series_id JOIN import_job j
               ON j.episode_id=e.id AND j.source_id=l.provider
             WHERE s.slug=%s AND l.enabled AND l.available AND j.state='ready'
+              AND (l.expires_at IS NULL OR l.expires_at>now()+interval '15 minutes')
               AND j.updated_at > now()-interval '1 hour' * %s
             GROUP BY e.sort_order HAVING count(DISTINCT l.provider)>=%s
         """, (cfg["series"]["slug"], cfg.get("refresh_hours", 24), cfg["target_lines"]))}

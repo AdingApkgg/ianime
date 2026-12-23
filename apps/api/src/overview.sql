@@ -19,7 +19,7 @@ SELECT jsonb_build_object(
           'published', e.published, 'duration', e.duration_seconds,
           'lines', COALESCE((SELECT jsonb_agg(jsonb_build_object(
             'id', l.id, 'name', l.name, 'quality', l.quality, 'enabled', l.enabled,
-            'available', l.available, 'provider', l.provider
+            'available', l.available AND (l.expires_at IS NULL OR l.expires_at > now()), 'provider', l.provider
           ) ORDER BY l.priority, l.id) FROM playback_line l WHERE l.episode_id=e.id), '[]')
         ) ORDER BY e.sort_order) FROM episode e WHERE e.series_id=s.id
       ), '[]')
