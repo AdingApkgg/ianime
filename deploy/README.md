@@ -20,5 +20,5 @@ python3 tools/import/popular.py dump.zip data.json popular.json
 - releases/$RELEASE 下放置 ianime-api、解压得到的 web 目录、popular.json，以及采集器 tools/import 和 apps/web/node_modules/hls.js/dist/hls.min.js。
 - secrets 目录仅放当前隧道的 tunnel.json 和 tunnel.yml。配置采用 protocol 为 auto，credentials-file 为 /etc/cloudflared/tunnel.json，入口为 anime.saop.cc 到 http://caddy:80，末尾为 http_status:404。
 - 执行 `docker compose config --quiet` 和 `docker compose up -d --wait`。先用带 Host 请求头的回环地址检验目录、可播详情和后台鉴权，再检查 tunnel 连接并绑定代理 CNAME。已有版本回滚时改回原 RELEASE，再执行 Compose 更新。数据库卷独立保留，结构不兼容时先检查迁移。
-- 宿主机的 .venv 使用 tools/import/requirements.txt，需支持 Chromium 沙箱和对应 Playwright 浏览器。若使用离线依赖，可将按宿主机 Python ABI 解析的 wheel 内容放在版本下的 runtime，使用系统 Node。采集器从环境读取数据库地址，不在日志打印凭据。
+- 宿主机的 .venv 使用 tools/import/requirements.txt，需支持 Chromium 沙箱和对应 Playwright 浏览器。若使用离线依赖，可将按宿主机 Python ABI 解析的 wheel 内容放在版本下的 runtime，使用系统 Node。要复用现有的 Chromium，可在 .env 设置 IANIME_CHROMIUM 为已验证的可执行文件路径，浏览器沙箱始终启用。采集器从环境读取数据库地址，不在日志打印凭据。
 - 将 collect.sh 和两个 systemd 单元放到项目根目录。通过 `systemctl --user link "$PWD/ianime-collect.service" "$PWD/ianime-collect.timer"` 和 `systemctl --user enable --now ianime-collect.timer` 启用。用 `journalctl --user -u ianime-collect.service` 和 receipts 下的两个游标跟踪进度。首集与整季补集独立轮转，每轮结束 5 分钟后再启动。浏览器实际解码、时长及跳转通过后才入库，目标每集两条独立线路。自动匹配跳过缺少映射、身份冲突和无法确认放送状态的条目。《葬送的芙莉莲》保留独立的 frieren.json 配置。

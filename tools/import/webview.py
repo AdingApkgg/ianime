@@ -2,6 +2,7 @@
 from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
+import os
 import re
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -51,6 +52,7 @@ def observe_network(page, hosts):
 def browser_session(proxy):
     with sync_playwright() as pw:
         browser = pw.chromium.launch(proxy=proxy, chromium_sandbox=True,
+                                     executable_path=os.getenv("IANIME_CHROMIUM") or None,
                                      args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"])
         try:
             yield browser

@@ -6,6 +6,7 @@ cd "$HOME/ianime"
 source .env
 export DATABASE_URL="postgresql://ianime:$POSTGRES_PASSWORD@127.0.0.1:38761/ianime"
 cd "releases/$RELEASE"
+export IANIME_CHROMIUM="${IANIME_CHROMIUM:-}"
 export PLAYWRIGHT_NODEJS_PATH=/usr/bin/node
 if test -d runtime; then export PYTHONPATH="$PWD/runtime"; fi
 python="$HOME/ianime/.venv/bin/python"
