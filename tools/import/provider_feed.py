@@ -92,6 +92,26 @@ def _revision(*parts):
     return sha256(json.dumps(parts, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
 
 
+_PLAYER = re.compile(r"[A-Za-z0-9_-]{1,80}")
+
+
+def _playback_fields(row):
+    """将 MacCMS 的 dl 对象按原始键序展开，供摘要和数据库共用同一份播放字段。"""
+    dl = row.get("dl")
+    if not dl:
+        return row
+    if not isinstance(dl, dict) or any(
+            not isinstance(name, str) or not _PLAYER.fullmatch(name)
+            or not isinstance(group, str) or not group.strip("# \t\r\n") or "$$$" in group
+            for name, group in dl.items()):
+        raise ValueError("播放组对象格式无效")
+    names, urls = "$$$".join(dl), "$$$".join(dl.values())
+    if row.get("vod_play_from") or row.get("vod_play_url"):
+        if row.get("vod_play_from") not in (names, ",".join(dl)) or row.get("vod_play_url") != urls:
+            raise ValueError("播放组对象与播放字段冲突")
+    return {**row, "vod_play_from": names, "vod_play_url": urls}
+
+
 def _maccms_item(cfg, row):
     if not isinstance(row, dict):
         raise ValueError("目录条目格式无效")
@@ -105,6 +125,11 @@ def _maccms_item(cfg, row):
     title = _text(row.get("vod_name"))
     if (area not in ("日本", "JP", "Japan") or not year or not title
             or not re.fullmatch(r"[1-9][0-9]{0,17}", source)):
+        return None
+    try:
+        row = _playback_fields(row)
+    except ValueError:
+        # 坏条目不能阻断同页其他作品。
         return None
     updated = _text(row.get("vod_time"))
     revision = _revision(title, year, area, updated, row.get("vod_remarks"), row.get("vod_total"),
@@ -131,7 +156,9 @@ def parse_maccms(cfg, raw, page=1):
     if _number(response.get("page")) != page:
         raise ValueError("源站返回页码与请求不符")
     count = _number(response.get("pagecount"))
-    if (page > count and rows) or (page < count and not rows):
+    # 部分目录总数包含已下架条目，末两页可能都为空。仅对定期回查尾页的源放行。
+    sparse_tail = cfg.get("recheck_tail") is True and page > 1 and page == count - 1
+    if (page > count and rows) or (page < count and not rows and not sparse_tail):
         raise ValueError("源站页数与条目数不符")
     items = _deduplicate(_maccms_item(cfg, row) for row in rows)
     # 本页未命中日本动画也要继续翻页。
@@ -145,31 +172,47 @@ def roads(item, max_episode):
     """只读 MacCMS 详情自带的正片直链。整季上限由已核对的作品身份提供。"""
     if type(max_episode) is not int or max_episode < 1:
         raise ValueError("无效的作品集数")
-    names = _text(item.data.get("vod_play_from")).split("$$$")
-    groups = str(item.data.get("vod_play_url") or "").split("$$$")
-    if len(names) != len(groups):
+    fields = _playback_fields(item.data)
+    players, urls = fields.get("vod_play_from"), fields.get("vod_play_url")
+    if not isinstance(players, str) or not isinstance(urls, str):
+        raise ValueError("缺少播放组或地址")
+    # 官方接口按 from 筛选多组时，只有播放器编码改用逗号连接。
+    delimiter = "," if "," in players else "$$$"
+    names = [part.strip() for part in players.split(delimiter)]
+    if "$$$$" in urls:
+        raise ValueError("分集字段与组分隔符重叠")
+    groups = urls.split("$$$")
+    if len(names) != len(groups) or len(set(names)) != len(names):
         raise ValueError("播放组与地址组数不符")
-    result = []
+    if any(not name or len(name) > 80 or re.search(r"[$#，]", name)
+           or (delimiter == "," and not _PLAYER.fullmatch(name)) for name in names):
+        raise ValueError("播放组编码无效")
+    result = {name: [] for name in names}
     for name, group in zip(names, groups):
-        name = name.strip()
-        if not name or len(name) > 80:
-            continue
         entries = [entry for entry in group.split("#") if entry.strip()]
-        links = []
+        if not entries:
+            raise ValueError("存在空播放组")
         for entry in entries:
             label, _, link = entry.partition("$")
             label = "".join(unicodedata.normalize("NFKC", label).split())
-            if max_episode == 1 and len(entries) == 1 and _FEATURE.fullmatch(label):
-                label = "第1集"
+            if max_episode == 1 and len(entries) == 1:
+                if _FEATURE.fullmatch(label) or (_year(item.year) and label == f"剧场版{item.year}"):
+                    label = "第1集"
             number = re.fullmatch(kazumi.NUMBER, label)
             if not number or not 1 <= int(number[1]) <= max_episode:
                 continue
             link = link.strip()
+            player = name
+            # 查询串中的 $ 可以属于签名，不能拆分、解码或重新编码。
+            if "$" in link.partition("?")[0]:
+                if "?" in link:
+                    continue
+                link, _, player = link.partition("$")
+                if not _PLAYER.fullmatch(player) or player not in result:
+                    continue
             if public_url(link) and kazumi.MEDIA.search(urlsplit(link).path):
-                links.append((label, link))
-        if links:
-            result.append((name, links))
-    return result
+                result[player].append((label, link))
+    return [(name, links) for name, links in result.items() if links]
 
 
 def _first(node, selector):

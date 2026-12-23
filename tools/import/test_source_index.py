@@ -7,7 +7,22 @@ import psycopg
 
 import identity
 import provider_feed as feed
+import public_net
 import source_index as sync
+
+
+class RoutingTest(unittest.TestCase):
+    @patch.dict(os.environ, IANIME_FEED_PROXY="http://127.0.0.1:20171", IANIME_FEED_PROXY_FOR="suoni, modu")
+    def test_only_named_catalogs_use_feed_proxy(self):
+        for pid in ("suoni", "modu-film"):
+            self.assertEqual(sync.feed_proxy(dict(kind="maccms", id=pid)), os.environ["IANIME_FEED_PROXY"])
+        self.assertIsNone(sync.feed_proxy(dict(kind="html", id="modu")))
+        self.assertIsNone(sync.feed_proxy(dict(kind="maccms", id="suoni2")))
+
+    def test_no_private_destinations_via_proxy(self):
+        with patch("public_net.upstream") as upstream, self.assertRaises(OSError):
+            public_net.connect("127.0.0.1", "http://127.0.0.1:20171")
+        upstream.assert_not_called()
 
 
 class SourceIndexTest(unittest.TestCase):
@@ -119,6 +134,44 @@ class SourceIndexTest(unittest.TestCase):
             f'<li><div class="item"><a class="title" href="/v/{n}.html" title="{t}"></a></div></li>'
             for n,t in [(1,"A"),(1,"B"),(2,"C")]) + '</ul>'
         self.assertEqual([i.title for i in feed.parse_html(config,body).items],["C"])
+
+    @patch("source_index.time.sleep")
+    @patch("provider_feed.fetch_page")
+    def test_late_tail_item_does_not_move_either_cursor(self, fetch, sleep):
+        self.sql("""UPDATE provider_cursor SET next_page=230,backfill_finished_at=now(),
+            next_head_at=now() WHERE provider='ci-feed'""")
+        fetch.side_effect = [feed.FeedPage([],1,1,False,0),
+                             feed.FeedPage(self.page().items,228,229,True,1),
+                             feed.FeedPage([],229,229,False,0)]
+        self.assertEqual(sync.scan(self.db,dict(self.cfg,recheck_tail=True),4,None),1)
+        self.assertEqual([c.args[1] for c in fetch.call_args_list],[1,228,229])
+        self.assertEqual(self.sql("""SELECT next_page,head_page,backfill_finished_at IS NOT NULL
+            FROM provider_cursor WHERE provider='ci-feed'""").fetchone(),(230,1,True))
+        self.assertEqual(self.match(),1)
+
+    def test_combined_edition_only_maps_reviewed_contiguous_range(self):
+        key = ("ci-feed", "9")
+        pin = (1234567,990100,2025,"星之旅","星之旅 合集",3)
+        part = dict(source_year=2024, first=2, total=4)
+        with patch.dict(identity._PINS, {key:pin}), patch.dict(identity._PARTS, {key:part}):
+            self.assertIsNone(identity.match(self.index,pin[4],2024))
+            self.assertIsNone(identity.reviewed_part(self.index,*key,pin[4],2025))
+            row = identity.reviewed_part(self.index,*key,pin[4],2024)
+            self.assertEqual(row["id"],1234567)
+            item = self.page(end=4,title=pin[4]).items[0]
+            links = sync.links_for(self.cfg,item,row,{})
+            self.assertEqual(list(links), [1,2,3])
+            self.assertTrue(links[1][0][1].endswith("/2.m3u8"))
+            for end in (3,5):
+                with self.assertRaises(sync.Conflict):
+                    sync.links_for(self.cfg,self.page(end=end).items[0],row,{})
+
+    def test_episode_specific_seconds(self):
+        with patch.dict(identity._DURATIONS, {(1234567,990100,2025,"星之旅"):[135,195,315]}):
+            sync.save_page(self.db,"ci-feed",self.page(end=3),False)
+            self.assertEqual(self.match(),1)
+            self.assertEqual(self.sql("""SELECT duration_seconds FROM episode JOIN series s ON s.id=series_id
+                WHERE s.slug='ci-index' ORDER BY sort_order""").fetchall(),[(135,),(195,),(315,)])
 
     def test_split_season_needs_reviewed_id_and_complete_numbering(self):
         key = identity._key("星之旅")

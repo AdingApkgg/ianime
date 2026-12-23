@@ -70,6 +70,13 @@ class FeedTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             feed.parse_maccms(CMS, page(JP, dict(JP, vod_name="异名")))
 
+    def test_sparse_tail_requires_recheck_and_correct_page(self):
+        cfg = dict(CMS, recheck_tail=True)
+        self.assertTrue(feed.parse_maccms(cfg, page(current=228,count=229), 228).has_next)
+        for config, n, count in ((CMS,228,229), (cfg,227,229), (cfg,1,2)):
+            with self.assertRaises(ValueError):
+                feed.parse_maccms(config, page(current=n,count=count), n)
+
     def test_wrong_page_or_response(self):
         for raw in [page(JP, current=2), page(JP, count=0), page(), "{}", "[]", "<html/>",
                     '{"code":0,"page":1,"pagecount":1,"list":[]}']:
@@ -94,6 +101,75 @@ class FeedTest(unittest.TestCase):
             self.assertEqual(parse("road", "01$"+invalid, 1), [])
         with self.assertRaises(ValueError):
             parse("road$$$extra", "01$"+url, 1)
+
+    def test_year_label_requires_one_feature_and_exact_release_year(self):
+        url = "https://cdn.invalid/feature.m3u8?sig=abc%2F"
+        def read(label, count=1):
+            raw = dict(JP, vod_id=67274, vod_name="攻壳机动队2.0", vod_year="2008",
+                       vod_play_url=label+"$"+url)
+            item, = feed.parse_maccms(CMS, page(raw)).items
+            return feed.roads(item, count)
+        self.assertEqual(read("剧场版2008"), [("route", [("第1集", url)])])
+        self.assertEqual(read("剧场版2008", 2), [])
+        for label in ("剧场版2007", "剧场版", "剧场版2008预告", "剧场版2008$"+url+"#剧场版2008"):
+            with self.subTest(label=label):
+                self.assertEqual(read(label), [])
+
+    def test_filtered_groups_keep_order_or_reject_entire_mapping(self):
+        first = "https://cdn.invalid/1.m3u8?sig=x,y%24z"
+        second = "https://cdn.invalid/2.mp4"
+        urls = "01$"+first+"$$$02$"+second
+        def read(names, groups):
+            raw = dict(JP, vod_play_from=names, vod_play_url=groups)
+            return feed.roads(feed.parse_maccms(CMS, page(raw)).items[0], 2)
+        for names in ("z1,alpha", "z1$$$alpha", "z1, alpha"):
+            self.assertEqual(read(names, urls), [("z1", [("01", first)]), ("alpha", [("02", second)])])
+        for names, groups in [
+            ("z1", urls), ("z1,alpha", "01$"+first), ("z1$$$bad,alpha", urls),
+            ("z1,bad$$$alpha", urls), ("z1,", urls), ("z1,z1", urls), ("z1, a b", urls),
+            ("z1,alpha", "01$"+first+"$$$"), ("z1$$$alpha", "# #$$$01$"+second),
+            ("z1,alpha", "01$"+first+"$$$$02$"+second),
+            ("", "01$"+first), (None, urls), ("z1", None),
+        ]:
+            with self.subTest(names=names, groups=groups), self.assertRaises(ValueError):
+                read(names, groups)
+
+    def test_player_override_cannot_consume_a_signature(self):
+        first = "https://cdn.invalid/1.m3u8"
+        second = "https://cdn.invalid/2.mp4"
+        signed = first+"?sig=%24A%2Bb+%2F&token=x$second"
+        def read(link):
+            raw = dict(JP, vod_play_from="first,second", vod_play_url="01$"+link+"$$$02$"+second)
+            return feed.roads(feed.parse_maccms(CMS, page(raw)).items[0], 2)
+        self.assertEqual(read(first+"$second"), [("second", [("01", first), ("02", second)])])
+        self.assertEqual(read(signed), [("first", [("01", signed)]), ("second", [("02", second)])])
+        for invalid in [first+"$unknown", first+"$#", first+"$second$first", first+"$second?token=x",
+                        "https://127.0.0.1/1.m3u8$first", "https://cdn.invalid/player$first"]:
+            with self.subTest(link=invalid):
+                self.assertEqual(read(invalid), [("second", [("02", second)])])
+
+    def test_dl_requires_ordered_player_strings_and_preserves_revision(self):
+        first, second = "https://cdn.invalid/1.m3u8?token=abc%24", "https://cdn.invalid/2.mp4"
+        dl = {"z": "第1集$"+first, "a": "第2集$"+second}
+        raw = {k: v for k, v in JP.items() if not k.startswith("vod_play_")}
+        def parse(**fields):
+            return feed.parse_maccms(CMS, page({**raw, **fields})).items
+        item, = parse(dl=dl)
+        fields = {"vod_play_from": "z$$$a", "vod_play_url": dl["z"]+"$$$"+dl["a"]}
+        # source_index 仅保存两个标准播放字段，离线重放仍应得到相同的组。
+        self.assertEqual({k: item.data[k] for k in fields}, fields)
+        self.assertEqual(item.revision, parse(**fields)[0].revision)
+        self.assertNotEqual(item.revision, parse(dl={**dl, "a": "第2集$"+first})[0].revision)
+        self.assertEqual(feed.roads(replace(item, data=fields), 2),
+                         [("z", [("第1集", first)]), ("a", [("第2集", second)])])
+        for invalid in [{"dl": list(dl.values())}, {"dl": {"z": [dl["z"]]}},
+                        {"dl": {"z,a": dl["z"]}}, {"dl": {"z": fields["vod_play_url"]}},
+                        {"dl": {"z": " # "}}, {"dl": dl, "vod_play_from": "z,a"},
+                        {"dl": dl, **fields, "vod_play_from": "a,z"}]:
+            with self.subTest(invalid=invalid):
+                self.assertEqual(parse(**invalid), [])
+        self.assertEqual(parse(dl=dl, vod_area="中国"), [])
+        self.assertEqual(parse(dl=dl, type_name="电视剧"), [])
 
     @patch("provider_feed.public_network", return_value=nullcontext(("proxy", {})))
     @patch("kazumi.fetch", return_value=page(JP, current="3"))

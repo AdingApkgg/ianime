@@ -39,16 +39,29 @@ def bootstrap(db, rows, media):
 
 
 def refresh(db, reviewed_media=None):
-    rows = db.execute("""SELECT catalog,media FROM directory_title
-        WHERE CASE WHEN %s THEN subject_id=ANY(%s)
-        ELSE (catalog->>'anilist' IS NOT NULL OR subject_id=ANY(%s)) AND
-            (checked_at IS NULL OR checked_at<now() - CASE WHEN media->>'status'='RELEASING'
-            THEN interval '4 hours' ELSE interval '14 days' END) END
-        ORDER BY checked_at NULLS FIRST,position LIMIT 50""",
-        (reviewed_media is not None, list(identity._LINKS), list(identity._LINKS))).fetchall()
-    rows = [(identity.reviewed(r), old) for r, old in rows]
+    # 被核定为错版且无替代 ID 的旧指向只作占位，不能抢走其他版本的映射。
+    reviewed_ids = [sid for sid, link in identity._LINKS.items() if link["anilist"]]
     if reviewed_media is not None:
-        rows = [(r, old) for r, old in rows if r.get("_review") and not identity.candidate(r, old)]
+        # 补查错配及新获得已播集数的条目，绝不以离线快照覆盖有效的现有身份。
+        rows = []
+        for catalog, old in db.execute("SELECT catalog,media FROM directory_title ORDER BY position").fetchall():
+            r = identity.reviewed(catalog)
+            if not r.get("anilist") or identity.candidate(r, old):
+                continue
+            if r.get("_review") or identity.candidate(r, reviewed_media.get(r["anilist"])):
+                rows.append((r, old))
+        return update_media(db, rows, reviewed_media)
+    rows = db.execute("""SELECT catalog,media FROM directory_title
+        WHERE (catalog->>'anilist' IS NOT NULL OR subject_id=ANY(%s)) AND
+            (checked_at IS NULL OR checked_at<now() - CASE WHEN media->>'status'='RELEASING'
+            THEN interval '4 hours' ELSE interval '14 days' END)
+        ORDER BY checked_at NULLS FIRST,position LIMIT 50""",
+        (reviewed_ids,)).fetchall()
+    rows = [(identity.reviewed(r), old) for r, old in rows]
+    update_media(db, rows)
+
+
+def update_media(db, rows, reviewed_media=None):
     if not rows:
         return
     found = reviewed_media if reviewed_media is not None else identity.fetch_media(r["anilist"] for r, _ in rows)
@@ -75,7 +88,7 @@ def directory(db):
     return titles, identity.index(titles.values(), [r for r, _ in rows])
 
 
-def save_page(db, pid, page, head):
+def save_page(db, pid, page, head, *, recheck=False):
     # 单页事务。游标只能越过已保存的页。未变化的条目不重复排队。
     with db.transaction(), db.cursor() as cur:
         cur.executemany("""INSERT INTO provider_item(provider,external_id,title,year,revision,payload)
@@ -89,6 +102,8 @@ def save_page(db, pid, page, head):
                 "data": {k: v for k, v in i.data.items() if k in ("vod_play_url","vod_play_from")}}))
              for i in page.items])
         changed = cur.rowcount
+        if recheck:
+            return changed, page.has_next
         if head:
             more = page.has_next and (changed > 0 or not page.items)
             db.execute("""UPDATE provider_cursor SET head_page=%s,
@@ -128,11 +143,22 @@ def scan(db, cfg, pages, spool):
                 time.sleep(1.1)
             if not more:
                 break
+        # 回填完成后仍重查原末两页，补回迟到记录。单独写入，不能推进或回退两个游标。
+        if incremental and first == 1 and done and cfg.get("recheck_tail") and pages >= 2:
+            for n in range(max(2, start-2), start):
+                page = feed.fetch_page(cfg, n)
+                total += save_page(db, pid, page, True, recheck=True)[0]
+                time.sleep(1.1)
     return total
 
 
 def links_for(cfg, item, row, rule):
     links = defaultdict(list)
+    key = (cfg["id"], item.source)
+    pinned = key in identity._PINS
+    part = identity._PARTS.get(key, {})
+    start = part.get("first", 1)
+    total = part.get("total", row["max_episode"])
     if cfg["kind"] == "html":
         if not re.fullmatch(cfg["detail_pattern"], item.source):
             raise ValueError("来源详情路径已改变")
@@ -142,18 +168,26 @@ def links_for(cfg, item, row, rule):
             entries = kazumi.episode_links({**cfg, **row, "source":item.source}, rule, item.source)
     else:
         limit = row["_identity"].get("episodes") or max(2, row["max_episode"])
-        if (cfg["id"],item.source) in identity._PINS:
+        if pinned:
             # 防止对站点重新合并后的整季先截断再当成前半季。
-            limit = 999999
+            if total == 1:
+                if any(len([v for v in g.split("#") if v.strip()]) != 1
+                       for g in item.data["vod_play_url"].split("$$$")):
+                    raise Conflict("单集条目已合并")
+                limit = 1
+            else:
+                limit = 999999
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
                    for name, group in feed.roads(item, limit) for label, url in group)
     for number, name, url in entries:
-        if (cfg["id"],item.source) in identity._PINS and number > row["max_episode"]:
+        if pinned and number > total:
             raise Conflict("来源已合并分季")
-        if 1 <= number <= row["max_episode"] and public_url(url) and (name, url) not in links[number]:
+        if 1 <= number <= total and public_url(url) and (name, url) not in links[number]:
             links[number].append((name, url))
-    if (cfg["id"],item.source) in identity._PINS and len(links) != row["max_episode"]:
-        raise Conflict("分季集数不符")
+    if pinned:
+        if len(links) != total or not 1 <= start <= total - row["max_episode"] + 1:
+            raise Conflict("分季集数不符")
+        return {n: links[start+n-1] for n in range(1, row["max_episode"]+1)}
     return links
 
 
@@ -193,10 +227,15 @@ def bind(db, cfg, item, row, links, rule):
         if not series:
             raise Conflict("现有番剧身份冲突")
         numbers = sorted(links)
+        durations = identity._DURATIONS.get((row["id"], aid, s["year"], s["title"]))
+        if durations is not None and (len(durations) != row["max_episode"]
+                                     or not all(type(v) is int and v > 0 for v in durations)):
+            raise Conflict("复核时长与分集不符")
+        seconds = [durations[n-1] if durations else row["_identity"]["duration"]*60 for n in numbers]
         db.execute("""INSERT INTO episode(series_id,episode_key,sort_order,label,title,synopsis,thumbnail,
             duration_seconds,published) SELECT %s,n::text,n,'第 '||n||' 集',%s::text||' 第 '||n||' 集',
-            '',%s,%s,true FROM unnest(%s::int[]) n ON CONFLICT DO NOTHING""",
-            (series[0],s["title"],s["artwork"],row["_identity"]["duration"]*60,numbers))
+            '',%s,duration,true FROM unnest(%s::int[],%s::int[]) AS ep(n,duration) ON CONFLICT DO NOTHING""",
+            (series[0],s["title"],s["artwork"],numbers,seconds))
         batch = []
         for n in numbers:
             desc = dict(links=links[n], hosts=cfg["site_hosts"], priority=cfg["priority"],
@@ -306,9 +345,16 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     return bound
 
 
+def feed_proxy(cfg):
+    # 只路由指定来源的目录。并发线程之间不共享代理设置，播放页及 CDN 不受影响。
+    names = {v.strip() for v in os.getenv("IANIME_FEED_PROXY_FOR","").split(",")}
+    if cfg["kind"] == "maccms" and cfg["id"].removesuffix("-film") in names:
+        return os.getenv("IANIME_FEED_PROXY") or None
+
+
 def collect(cfg, titles, index, args):
     pid = cfg["id"]
-    with connect() as db, public_network() as (proxy, _):
+    with connect() as db, public_network(feed_proxy(cfg)) as (proxy, _):
         if not db.execute("SELECT pg_try_advisory_lock(1095649615,hashtext(%s))",(pid,)).fetchone()[0]:
             return
         db.execute("INSERT INTO provider_cursor(provider) VALUES (%s) ON CONFLICT DO NOTHING",(pid,))

@@ -5,8 +5,10 @@
   {"bangumi": 26804, "previous": null, "anilist": 11743, "year": 2013, "format": "MOVIE", "native": "とある魔術の禁書目録―エンデュミオンの奇蹟―", "reference": "劇場版 とある魔術の禁書目録 エンデュミオンの奇蹟"},
   {"bangumi": 29139, "previous": null, "anilist": 11553, "year": 2011, "format": "OVA", "native": "とらドラ! OVA「弁当の極意」", "reference": "とらドラ！ 弁当の極意"},
   {"bangumi": 36004, "previous": null, "anilist": 8857, "year": 2011, "format": "OVA", "native": "日常 日常の0話", "reference": "日常の0話"},
+  {"bangumi": 43581, "previous": 14807, "anilist": 14807, "year": 2013, "format": "MOVIE", "native": "劇場版 空の境界 未来福音", "reference": "空の境界 未来福音"},
   {"bangumi": 61534, "previous": null, "anilist": 3603, "year": 2007, "format": "MOVIE", "native": "ジョジョの奇妙な冒険 ファントムブラッド", "reference": "ジョジョの奇妙な冒険 ファントム ブラッド"},
   {"bangumi": 72767, "previous": null, "anilist": 12893, "year": 2012, "format": "SPECIAL", "native": "男子高校生の日常 特典映像", "reference": "男子高校生の日常"},
+  {"bangumi": 75533, "previous": 14807, "anilist": null, "year": 2013, "native": "劇場版 空の境界", "reason": "Bangumi 75533 是 13 集电视重编版。AniList 14807 是 89 分钟的《未来福音》电影，对应 Bangumi 43581。"},
   {"bangumi": 77480, "previous": null, "anilist": 19363, "year": 2014, "format": "TV", "native": "銀の匙 Silver Spoon 第2期", "reference": "銀の匙 2"},
   {"bangumi": 82777, "previous": null, "anilist": 18753, "year": 2013, "format": "OVA", "native": "やはり俺の青春ラブコメはまちがっている。 OVA", "reference": "やはり俺の青春ラブコメはまちがっている。「こちらとしても彼ら彼女らの行く末に幸多からんことを願わざるを得ない。」"},
   {"bangumi": 109375, "previous": null, "anilist": 20791, "year": 2017, "format": "MOVIE", "native": "劇場版 Fate/stay night [Heaven's Feel] I.presage flower", "reference": "Fate/stay night[Heaven's Feel] Ⅰ.presage flower"},
@@ -19,6 +21,9 @@
   {"bangumi": 325587, "previous": null, "anilist": 128643, "year": 2023, "format": "OVA", "native": "やはり俺の青春ラブコメはまちがっている。完 OVA", "reference": "やはり俺の青春ラブコメはまちがっている。完 「だから、思春期は終わらずに、青春は続いていく。」"},
   {"bangumi": 331752, "previous": 110277, "anilist": 131681, "year": 2022, "format": "TV", "native": "進撃の巨人 The Final Season Part.2", "reference": "進撃の巨人 The Final Season Part 2"},
   {"bangumi": 334105, "previous": null, "anilist": 133007, "year": 2026, "format": "MOVIE", "native": "劇場版 魔法少女まどか☆マギカ〈ワルプルギスの廻天〉", "reference": "劇場版 魔法少女まどか☆マギカ〈ワルプルギスの廻天〉"},
+  {"bangumi": 389474, "previous": 151384, "anilist": null, "year": 2022, "native": "かぐや様は告らせたい-ファーストキッスは終わらない- 映画", "reason": "Bangumi 389474 是 2022 年剧场版。AniList 151384 为 2023 年播出的 4 集电视版，对应 Bangumi 425211。"},
+  {"bangumi": 425211, "previous": null, "anilist": 151384, "year": 2023, "format": "TV", "native": "かぐや様は告らせたい-ファーストキッスは終わらない-", "reference": "かぐや様は告らせたい -ファーストキッスは終わらない-"},
+  {"bangumi": 504950, "previous": 161410, "anilist": 179706, "year": 2025, "format": "ONA", "native": "リコリス・リコイル Friends are thieves of time.", "reference": "リコリス・リコイル Friends are thieves of time."},
   {"bangumi": 513089, "previous": null, "anilist": 181244, "year": 2025, "format": "OVA", "native": "この素晴らしい世界に祝福を！３ーBONUS STAGEー", "reference": "この素晴らしい世界に祝福を！３ーBONUS STAGEー"},
   {"bangumi": 568244, "previous": null, "anilist": 195516, "year": 2026, "format": "TV", "native": "薬屋のひとりごと 第3期", "reference": "薬屋のひとりごと 第3期"}
 ]

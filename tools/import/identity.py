@@ -38,6 +38,15 @@ _PINS = {
     for i in _ALIASES for part in i.get("parts", [])
     for provider, external_id in part["ids"].items()
 }
+_PARTS = {
+    (provider, external_id): part
+    for i in _ALIASES for part in i.get("parts", [])
+    for provider, external_id in part["ids"].items()
+}
+_DURATIONS = {
+    (i["id"], i["anilist"], i["year"], i["title"]): i["duration_seconds"]
+    for i in _ALIASES if "duration_seconds" in i
+}
 _LINKS = {e["bangumi"]: e for e in json.loads(Path(__file__).with_name("identity_links.json").read_bytes())}
 
 
@@ -282,11 +291,13 @@ def match(index, title, year=None, *, check_detail=False):
 
 
 def reviewed_part(index, provider, external_id, title, year):
-    """只在同年同名的分割放送里使用已核对的站点 ID。调用方还需核对该站完整集序。"""
+    """特定外部 ID 必须同时符合复核过的片名和源站年份，不将合并标题用作通用别名。"""
     pin = _PINS.get((provider, external_id))
-    if not pin or (title, year) != (pin[4], pin[2]):
+    part = _PARTS.get((provider, external_id), {})
+    if not pin or (title, year) != (pin[4], part.get("source_year", pin[2])):
         return None
-    hits = [row for y, row in index.get(_key(title), {}).values() if y == year and row]
+    hits = [row for y, row in index.get(_key(pin[3]), {}).values()
+            if y == pin[2] and row and row["id"] == pin[0]]
     if len(hits) != 1:
         return None
     row = hits[0]

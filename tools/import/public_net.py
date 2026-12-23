@@ -46,13 +46,13 @@ def upstream(proxy, ip):
         raise
 
 
-def connect(host):
+def connect(host, proxy_url=None):
     # 用本次解析的地址发起 TCP 连接，不将域名交给下层再次解析。
     for family, kind, proto, _, addr in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM):
         ip = ipaddress.ip_address(addr[0])
         if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local:
             continue
-        if proxy := os.getenv("IANIME_SITE_PROXY"):
+        if proxy := (proxy_url or os.getenv("IANIME_SITE_PROXY")):
             return upstream(proxy, ip)
         sock = socket.socket(family, kind, proto)
         sock.settimeout(6)
@@ -90,7 +90,7 @@ class Tunnel(BaseHTTPRequestHandler):
             self.send_error(403)
             return
         try:
-            upstream = connect(host)
+            upstream = connect(host, self.server.proxy_url)
         except OSError:
             self.send_error(502)
             return
@@ -110,8 +110,9 @@ class Tunnel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def public_network():
+def public_network(proxy_url=None):
     with ThreadingHTTPServer(("127.0.0.1", 0), Tunnel) as server:
+        server.proxy_url = proxy_url
         token = secrets.token_hex(20)
         server.auth = "Basic " + base64.b64encode(f"worker:{token}".encode()).decode()
         port = server.server_port

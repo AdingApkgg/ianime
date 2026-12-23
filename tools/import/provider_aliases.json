@@ -184,7 +184,7 @@
   {"id":291494,"anilist":112151,"year":2020,"title":"剧场版 鬼灭之刃 无限列车篇","aliases":["鬼灭之刃剧场版 无限列车篇","鬼灭之刃 剧场版 无限列车篇","鬼灭之刃：无限列车篇 剧场版"]},
   {"id":297224,"anilist":114194,"year":2021,"title":"动物狂想曲 第二季","aliases":["野兽巨星第二季","动物狂想曲第二季"]},
   {"id":302523,"anilist":116742,"year":2021,"title":"关于我转生变成史莱姆这档事 第二季 第2部分","aliases":["关于我转生变成史莱姆这档事 第二季 第二部分","关于我转生变成史莱姆这档事 第二季 Part 2","关于我转生变成史莱姆这档事第二季下半部","关于我转生变成史莱姆这档事第二季Part.2"]},
-  {"id":330054,"anilist":130588,"year":2023,"title":"魔王学院的不适任者～史上最强的魔王始祖，转生就读子孙们的学校～ 第二季","aliases":["魔王学院的不适合者第二季 第一部分","魔王学院的不适合者第二季 Part 1"]},
+  {"id":330054,"anilist":130588,"year":2023,"title":"魔王学院的不适任者～史上最强的魔王始祖，转生就读子孙们的学校～ 第二季","aliases":["魔王学院的不适合者第二季 第一部分","魔王学院的不适合者第二季 Part 1"],"parts":[{"name":"魔王学院的不适合者第二季","episodes":12,"ids":{"ikunzy":"45779","modu":"5604"}},{"name":"魔王学院的不适合者第二季","episodes":12,"ids":{"bfzy":"24045","suoni":"36570","wujin":"48904","zuidazy":"36570","niuniu":"36570","yaya":"36570"},"first":1,"total":24}]},
   {"id":331559,"anilist":131573,"year":2021,"title":"剧场版 咒术回战 0","aliases":["咒术回战0 剧场版","咒术回战 0","咒术回战剧场版 0"]},
   {"id":335579,"anilist":133891,"year":2022,"title":"Love Live! 虹咲学园校园偶像同好会 第二季","aliases":["LoveLive! 虹咲学园学园偶像同好会第二季"]},
   {"id":369304,"anilist":145064,"year":2023,"title":"咒术回战 怀玉･玉折 / 涩谷事变","aliases":["咒术回战第二季","咒术回战 第二季","咒术回战 第二季 怀玉·玉折 / 涩谷事变"]},
@@ -227,5 +227,15 @@
   {"id":3128,"anilist":552,"year":1999,"title":"数码宝贝大冒险","aliases":["数码宝贝","数码宝贝第一季 (1999)"]},
   {"id":29139,"anilist":11553,"year":2011,"title":"龙与虎OVA 便当的精髓","aliases":["龙与虎OVA：便当的精髓"]},
   {"id":142678,"anilist":21769,"year":2016,"title":"我的青春恋爱物语果然有问题 续 OVA","aliases":["我的青春恋爱物语果然有问题第二季 OVA"]},
-  {"id":510710,"anilist":180745,"year":2026,"title":"欢迎来到实力至上主义的教室 第四季","aliases":["欢迎来到实力至上主义教室第四季"]}
+  {"id":510710,"anilist":180745,"year":2026,"title":"欢迎来到实力至上主义的教室 第四季","aliases":["欢迎来到实力至上主义教室第四季"]},
+  {"id":18692,"anilist":8687,"year":2005,"title":"哆啦A梦","aliases":["哆啦A梦（2005）","哆啦A梦2005","哆啦A梦2005版"]},
+  {"id":80993,"anilist":18397,"year":2013,"title":"进击的巨人 OAD","aliases":["进击的巨人OVA（2013）","进击的巨人 OAD 2013","进击的巨人第一季 OAD","进击的巨人第一季 OVA"]},
+  {"id":425211,"anilist":151384,"year":2023,"title":"辉夜大小姐想让我告白-初吻不会结束-","aliases":["辉夜大小姐想让我告白：初吻不会结束 TV版","辉夜大小姐想让我告白-初吻不会结束- TV版","辉夜大小姐想让我告白 初吻永不结束 TV版","辉夜大小姐想让我告白：初吻不会结束（2023）"],"parts":[{"name":"辉夜大小姐想让我告白：初吻不会结束","episodes":4,"ids":{"chang":"109342","uku":"46578"},"source_year":2022}]},
+  {"id":504950,"anilist":179706,"year":2025,"title":"莉可丽丝：友谊是时间的窃贼","aliases":["莉可莉丝 朋友是时间小偷。","莉可丽丝 朋友是时间小偷。","莉可丽丝 短片","莉可莉丝 短片","莉可莉丝：友谊是时间的窃贼","Lycoris Recoil 莉可麗絲：友誼是時間的竊賊","Lycoris Recoil: Friends Are Thieves of Time.","「莉可丽丝」Friends are thieves of time."],"duration_seconds":[135,195,210,245,195,315]},
+  {"id":551918,"anilist":190327,"year":2026,"title":"飙马野郎 JOJO的奇妙冒险 第一赛段","aliases":[],"parts":[{"name":"JOJO的奇妙冒险飙马野郎","episodes":1,"ids":{"bdzy":"48699","suoni":"141991","wujin":"156779","zuidazy":"122486","niuniu":"123451","yaya":"122500"}}]},
+  {"id":639938,"anilist":210482,"year":2026,"title":"飙马野郎 JOJO的奇妙冒险 第二&第三赛段","aliases":[],"parts":[{"name":"JOJO的奇妙冒险 飙马野郎","episodes":11,"ids":{"bdzy":"51272","bfzy":"138134","suoni":"155707","wujin":"171363","zy360":"93454","uku":"73291"},"first":2,"total":12}]},
+  {"id":106207,"anilist":20751,"year":2014,"title":"虫师 续章 第2部分","aliases":[],"parts":[{"name":"虫师续章","episodes":10,"ids":{"chang":"138570"},"first":11,"total":20}]},
+  {"id":11834,"anilist":9969,"year":2011,"title":"银魂'","aliases":[],"parts":[{"name":"银魂第二季","episodes":51,"ids":{"modu":"5004"},"first":1,"total":64}]},
+  {"id":840,"anilist":1033,"year":2002,"title":"千年女优","aliases":[],"parts":[{"name":"千年女优","episodes":1,"ids":{"suoni":"37429","wujin":"82275","modu-film":"1677","lzizy":"662","bfzy":"26397","zuidazy":"37429"},"source_year":2001}]},
+  {"id":839,"anilist":437,"year":1998,"title":"蓝色恐惧","aliases":[],"parts":[{"name":"未麻的部屋","episodes":1,"ids":{"suoni":"38268","wujin":"81609","modu-film":"50537","lzizy":"572","bfzy":"35525","zuidazy":"38268"},"source_year":1997}]}
 ]

@@ -33,7 +33,9 @@ python3 tools/import/source_index.py --catalog /path/to/new-snapshot/catalog.jso
 ```
 
 - 生产启用 providers.json 的站点目录。附加的电影分类与主分类共用来源标识约束。MacCMS 校验日本地区、年份和分类，HTML 规则按配置的详情路径解析。可在版本目录放置已审核的 DM84.json、WYDM.json 规则快照。未提供时从 KazumiRules 索引读取。
-- 暴风、360、索尼、无尽和魔都分别维护目录游标。极速、次元城和樱花动漫（yhdmyy）试采时没有通过播放抽检，配置保留为 `enabled: false`，不参与生产采集。HTML 来源使用 detail_xpath 时还要核对日本地区、标题、年份和播放页所属的作品 ID。
+- 暴风、360、索尼、无尽、魔都、iKun、U酷、鸭鸭、厂长和牛牛分别维护目录游标。极速、次元城和樱花动漫（yhdmyy）试采时没有通过播放抽检，配置保留为 `enabled: false`，不参与生产采集。HTML 来源使用 detail_xpath 时还要核对日本地区、标题、年份和播放页所属的作品 ID。
+- 遇到个别目录 TLS 握手失败时，可在宿主机 `.env` 设置 `IANIME_FEED_PROXY` 为本机已有的 HTTP CONNECT 代理地址，并设 `IANIME_FEED_PROXY_FOR=suoni,modu,ikunzy`。默认为空。名单包含同站电影分类，作用范围限目录请求。只把已核对的公网 IP 交给回环代理，仍校验原域名证书。播放页和媒体请求使用原有路径。
+- 索尼返回的页数包含空尾页。仅在启用 `recheck_tail` 时允许倒数第二页空缺，完成回填后，每轮从首页开始的增量采集都会重查原末两页。中间空页和返回错误页码仍会退避。详见 [MacCMS 设计对照](maccms-review.md)。
 - provider_cursor 分开记录历史翻页和最近更新。每页写入与游标提交在同一事务。内容摘要变化时才更新 provider_item，未命中的条目保留一周再复查。首次仅接受在热门榜唯一、AniList 确认为非成人日本动画且有已播集数的记录。source_binding 保存站点 ID 与作品身份。冲突进入 conflict，原绑定与旧线路保留。
 - 在项目根目录放置 collect.sh、ianime-collect.service、ianime-collect.timer、ianime-resolver.service。对新服务执行以下命令。升级前先停止旧任务并备份数据库，旧的 popular_worker.py 任务不再与新服务同时运行。
 
@@ -49,13 +51,15 @@ journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
 
 身份复核分三处。identity_links.json 按 Bangumi ID、旧映射、首播年和原名修正错季或漏填的 AniList ID，保留原始榜单。title_equivalents.json 核对已唯一映射的两侧完整原名和作品形式。provider_aliases.json 为同一对 ID、年份和标题补充站点译名，使用时还要校验年份。已有绑定一旦冲突会冻结解析，保留之前已验播的线路。
 
-同年同名的分割放送可在 provider_aliases.json 的 parts 中记录核实过的提供方条目 ID、站点原始标题和集数。只允许匹配唯一通过身份校验的一部，分集须从 1 到该部分末集连续完整。合并整季或缺集会触发隔离。站点主域名与备用域名共用同一来源和游标。
+分割放送可在 `provider_aliases.json` 的 `parts` 中记录核实过的提供方条目 ID、站点原始标题和集数。对核实过的合集，`total` 表示源站完整集数，`first` 指定本站第一集在合集里的位置。例如 [飙马野郎](https://jojo-portal.com/news/anime/598/) 的合并版第 2 至 12 集对应第二、三赛段。要求完整集序，任一集缺失或增加都会触发隔离。条目 ID 专用的标题不自动加入通用别名。
+
+仅在具体来源 ID 和版本均已核实时，用 `source_year` 记录源站采用的制作年或提前上映年，例如 [千年女优](https://jfdb.jp/en/title/135) 和 [未麻的部屋](https://jfdb.jp/title/7568)。榜单与 AniList 身份的年份校验仍然生效。[短篇集](https://bgm.tv/subject/504950/ep) 各话时长不同时，`duration_seconds` 可指定完整的逐集秒数，不会修改已入库分集。站点主域名与备用域名共用同一来源和游标。
 
 更新复核表后可单次传入 `--reviewed-media media.json --revisit-unmatched`，使用 catalog_snapshot.py 生成的受信任 AniList 快照补充身份，提前重查尚未绑定的未命中条目。这个开关不解除站点暂停或失败退避。常规任务无需传入。
 
 ## 解析与核验
 
 - 前端通过 `POST /api/v1/series/{slug}/episodes/{key}/resolve` 请求单集。204 表示已可播，202 表示等待，429 表示队列已满或暂时退避。单集同时只允许一份解析租约。地址、请求头和规则不由访客指定。
-- 解析器保留一个按需线程，另有两个后台线程，可用 IANIME_WARM_THREADS 调整后台数量。后台轮转补齐缺集、第二条独立线路和临期链接。不同查询串、同一媒体路径不会计作两条线路。解码失败不覆盖旧线路，禁止访问或限流时单源退避。
+- 解析器保留一个按需线程，默认另有两个后台线程。Arch 设置 `IANIME_WARM_THREADS=5`，对应的 systemd 资源上限见 [服务文件](ianime-resolver.service)。分集锁允许不同集并发，点播请求优先。后台轮转补齐缺集、第二条独立线路和临期链接。不同查询串、同一媒体路径不会计作两条线路。解码失败不覆盖旧线路，禁止访问或限流时单源退避。
 - 解析器按近期验播成功率调整站点顺序。同一媒体域名在 15 分钟内连续出现三个不同分集解码失败或超时，暂停尝试该域名 15 分钟。可用 IANIME_EXCLUDE_MEDIA_HOSTS 显式排除媒体域名，逗号分隔，设为空字符串清除默认排除项。IANIME_PROBE_ORIGIN 指定模拟播放页的公开站点根地址，包含结尾的斜杠，部署到其他域名时一并调整。
 - 核对覆盖时分别统计 indexed_episode、playable_episode 和 playable_line。分集候选数只能说明已找到入口。检查管理端下架状态、公开目录、实际视频播放进度和切换线路。升级可保留原版本目录和 PostgreSQL 备份。遇到问题先停止新采集器，回退 Web 时保留能识别新迁移的 API。切勿直接让旧 SQLx 二进制连接有未知迁移的库，或用旧备份覆盖新增数据。

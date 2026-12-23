@@ -57,8 +57,15 @@ FREE = """
         WHERE busy.active AND busy.episode_id=e.id AND busy.lease_until>now())
 """
 DEMAND = " AND c.requested_at IS NOT NULL AND lines.total=0 "
+BACKGROUND = """ AND c.requested_at IS NULL AND NOT EXISTS (
+    SELECT 1 FROM source_candidate queued WHERE queued.active AND queued.episode_id=e.id
+        AND queued.requested_at IS NOT NULL AND queued.retry_at<=now()) """
 MEDIA_ERRORS = ("跨站播放或视频解码失败", "视频解码或跳转超时")
 SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体", "媒体域名暂停验播")
+# 这些结论只对本来源当前这一集有效。目录修订入口后会立即重置该候选的退避。
+EPISODE_ERRORS = ("视频时长不符", "与已有来源重复，未找到可用的独立线路",
+                  "媒体地址已用于另一集或另一线路", "同集媒体地址重复",
+                  "临时线路已过期或即将过期", "临时线路缺少有效的到期时间")
 
 
 class Health:
@@ -135,13 +142,12 @@ def pending(db, demand, rates=None):
         rows = db.execute("SELECT e.id " + ELIGIBLE + DEMAND + FREE + """
             GROUP BY e.id ORDER BY min(c.requested_at),e.id LIMIT 32""")
     else:
-        # 批量取 ID，逐集短事务复核。按集号轮转，避免一部长番占满所有预热机会。
-        rows = db.execute("SELECT e.id " + ELIGIBLE + FREE + """
-            AND c.requested_at IS NULL
+        # 每四集一组，优先有健康来源的分集。低成功率站仍能轮到，长番也不会独占队列。
+        rows = db.execute("SELECT e.id " + ELIGIBLE + FREE + BACKGROUND + """
             GROUP BY e.id,d.position,lines.total
-            ORDER BY bool_or(coalesce(lines.refresh,false)) DESC, min(c.attempts), e.sort_order,
-                max(coalesce((%s::jsonb->>b.provider)::float8,0.5))<0.25,
-                lines.total,d.position NULLS LAST,e.id LIMIT 256""", (Jsonb(rates or {}),))
+            ORDER BY bool_or(coalesce(lines.refresh,false)) DESC, min(c.attempts),
+                (e.sort_order-1)/4, max(coalesce((%s::jsonb->>b.provider)::float8,0.5))<0.25,
+                e.sort_order,lines.total,d.position NULLS LAST,e.id LIMIT 256""", (Jsonb(rates or {}),))
     return [row[0] for row in rows]
 
 
@@ -153,11 +159,12 @@ def claim(db, eid, demand=False, rates=None):
         row = db.execute("""
             SELECT c.id,c.revision,c.descriptor,b.provider,a.id,a.name,a.kind,
                    s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds
-            """ + ELIGIBLE + FREE + (DEMAND if demand else " AND c.requested_at IS NULL ") + """
+            """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND) + """
               AND c.episode_id=%s
-            ORDER BY lines.refresh DESC NULLS LAST, c.attempts,
-                coalesce((%s::jsonb->>b.provider)::float8,0.5) DESC, (c.descriptor->>'priority')::int, c.id
-            LIMIT 1 FOR UPDATE OF c SKIP LOCKED""", (eid, Jsonb(rates or {}))).fetchone()
+            ORDER BY coalesce(lines.refresh,false) DESC, coalesce(c.last_error=ANY(%s),false),
+                coalesce((%s::jsonb->>b.provider)::float8,0.5) DESC, c.attempts,
+                (c.descriptor->>'priority')::int, c.id
+            LIMIT 1 FOR UPDATE OF c SKIP LOCKED""", (eid, list(EPISODE_ERRORS), Jsonb(rates or {}))).fetchone()
         if not row:
             return None
         cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration = row
@@ -234,6 +241,7 @@ def finish(db, task, ep, evidence):
 def failed(db, task, exc):
     message = worker.reason(exc)
     blocked = isinstance(exc, webview.Blocked) or re.fullmatch(r"来源 HTTP (401|403|429|503)", message)
+    minimum = 60 if blocked or message in EPISODE_ERRORS else 0
     with db.transaction():
         if blocked:
             db.execute("""UPDATE provider_cursor SET paused_until=greatest(paused_until,now()+interval '1 hour'),
@@ -242,19 +250,37 @@ def failed(db, task, exc):
             requested_at=NULL,lease_until=NULL,lease_id=NULL,
             retry_at=now()+interval '1 minute'*greatest(%s,5*(1<<least(attempts,6)))
             WHERE id=%s AND lease_id=%s AND revision=%s""",
-            (message, 60 if blocked else 0, task.id, task.lease, task.revision))
+            (message, minimum, task.id, task.lease, task.revision))
 
 
 def process(db, browser, task, health=None):
     report = []
     health = health or Health()
+    expired = None
+
+    def allow_media(url):
+        nonlocal expired
+        # 在解码前复用发布时的签名有效期检查，过期链接不占解码次数，继续试其他入口。
+        if "?" in url:
+            cfg = {}
+            expiry(cfg, url)
+            if cfg.get("expiry_param"):
+                try:
+                    worker.line_expiry(cfg, url)
+                except ValueError as exc:
+                    expired = exc
+                    return False
+        return health.allow_media(url)
+
     try:
         ep, = webview.resolve(browser, task.cfg, task.rule, [task.episode], report,
                               Occupied(db, task.cfg), episode_number=task.episode["number"],
-                              allow_media=health.allow_media)
+                              allow_media=allow_media)
         published = finish(db, task, ep, report[-1])
         result = "已发布" if published else "租约或分集状态已变更"
     except Exception as exc:
+        if expired and type(exc) is ValueError and str(exc) == "媒体域名暂停验播":
+            exc = expired
         failed(db, task, exc)
         result = worker.reason(exc)
         published = False
@@ -269,22 +295,28 @@ class Queue:
         self.health = health or Health()
         self.ids = deque()
         self.lock = Lock()
+        self.empty_until = 0
 
     def take(self, db):
-        with self.lock:
-            rates = self.health.snapshot(db)
-            # 一批快照可能都被其他进程锁住。最多补充一次，避免忙等。
-            loaded = False
-            while self.ids or not loaded:
+        rates = self.health.snapshot(db)
+        loaded = False
+        while True:
+            with self.lock:
                 if not self.ids:
+                    if loaded or time.monotonic() < self.empty_until:
+                        return None
                     self.ids.extend(pending(db, self.demand, rates))
                     loaded = True
                     if not self.ids:
-                        break
-                task = claim(db, self.ids.popleft(), self.demand, rates)
-                if task:
-                    return task
-            return None
+                        # 空批次只在后台线程间短暂共享，独立点播队列不等待。
+                        if not self.demand:
+                            self.empty_until = time.monotonic()+3
+                        return None
+                eid = self.ids.popleft()
+            # PostgreSQL 分集锁负责互斥，其他线程可同时领取不同分集。
+            task = claim(db, eid, self.demand, rates)
+            if task:
+                return task
 
 
 @contextmanager

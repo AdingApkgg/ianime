@@ -13,6 +13,8 @@ python="$HOME/ianime/.venv/bin/python"
 state="$HOME/ianime/receipts"
 case "${1:-sync}" in
   sync)
+    export IANIME_FEED_PROXY="${IANIME_FEED_PROXY:-}"
+    export IANIME_FEED_PROXY_FOR="${IANIME_FEED_PROXY_FOR:-}"
     exec 9>"$state/collector.lock"
     flock -n 9 || exit 0
     exec timeout 900 "$python" -u tools/import/source_index.py --threads 3 --pages 8 --details 24

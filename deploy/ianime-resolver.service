@@ -8,10 +8,10 @@ ExecStart=/usr/bin/bash %h/ianime/collect.sh resolve
 Restart=always
 RestartSec=10
 TimeoutStopSec=20
-CPUQuota=180%
-MemoryHigh=1500M
-MemoryMax=2100M
-TasksMax=480
+CPUQuota=320%
+MemoryHigh=2600M
+MemoryMax=3400M
+TasksMax=720
 Nice=5
 UMask=0077
 

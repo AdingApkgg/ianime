@@ -152,7 +152,7 @@
     "endpoint": "https://www.vdm5.com/show_ribendongman--------{page}---.html",
     "detail_pattern": "/vodetail_([A-Za-z0-9_-]+)\\.html",
     "detail_xpath": {
-      "title": "//h1[@class='title']",
+      "title": "//h1[@class='title']/text()[1]",
       "year": "//a[starts-with(@href,'/search_-------------') and string-length(normalize-space(.))=4]",
       "area": "//a[starts-with(@href,'/search_--%E6%97%A5%E6%9C%AC-')]",
       "roads": "//div[@class='stui-pannel-box b playlist mb']",
@@ -192,6 +192,7 @@
   },
   {
     "id": "suoni",
+    "recheck_tail": true,
     "rule": "suoni",
     "name": "索尼",
     "kind": "maccms",
@@ -356,5 +357,89 @@
       "pattern": "/play/([0-9]+)/[0-9]+\\.html"
     },
     "priority": 38
+  },
+  {
+    "id": "uku",
+    "rule": "uku",
+    "name": "U酷",
+    "kind": "maccms",
+    "endpoint": "https://api.ukuapi88.com/api.php/provide/vod/",
+    "site_hosts": [
+      "api.ukuapi88.com"
+    ],
+    "type_id": 4,
+    "type_names": [
+      "动漫"
+    ],
+    "film": {
+      "type_id": 20,
+      "type_names": [
+        "动漫电影"
+      ]
+    },
+    "priority": 33
+  },
+  {
+    "id": "yaya",
+    "rule": "yaya",
+    "name": "鸭鸭",
+    "kind": "maccms",
+    "endpoint": "https://cj.yayazy.net/api.php/provide/vod/",
+    "site_hosts": [
+      "cj.yayazy.net"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 39,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 34
+  },
+  {
+    "id": "chang",
+    "rule": "chang",
+    "name": "厂长",
+    "kind": "maccms",
+    "endpoint": "https://api.changzhang.tv/api.php/provide/vod/",
+    "site_hosts": [
+      "api.changzhang.tv"
+    ],
+    "type_id": 402,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 108,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 35
+  },
+  {
+    "id": "niuniu",
+    "rule": "niuniu",
+    "name": "牛牛",
+    "kind": "maccms",
+    "endpoint": "https://api.niuniuzy.me/api.php/provide/vod/",
+    "site_hosts": [
+      "api.niuniuzy.me"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 39,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 36
   }
 ]

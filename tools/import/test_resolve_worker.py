@@ -1,5 +1,6 @@
 """在完成迁移的测试库验证分集租约和原子发布，浏览器仅替代最末端的解码。"""
 import os
+from threading import Barrier
 import time
 from types import SimpleNamespace
 import unittest
@@ -13,6 +14,34 @@ import webview
 
 
 class HealthTest(unittest.TestCase):
+    def test_workers_claim_different_episodes_in_parallel(self):
+        queue = resolver.Queue(False)
+        queue.health.rates = {}
+        queue.ids.extend((1, 2))
+        both = Barrier(2)
+
+        def claim(db, eid, demand, rates):
+            both.wait(timeout=2)
+            return eid
+
+        with patch("resolve_worker.claim", side_effect=claim), resolver.ThreadPoolExecutor(2) as pool:
+            self.assertCountEqual(pool.map(queue.take, (None, None)), (1, 2))
+
+    @patch("time.monotonic", return_value=5000)
+    @patch("resolve_worker.pending", return_value=[])
+    def test_empty_background_poll_is_shared_but_demand_does_not_wait(self, pending, clock):
+        warm = resolver.Queue(False)
+        warm.health.rates = {}
+        demand = resolver.Queue(True, warm.health)
+        for _ in range(6):
+            self.assertIsNone(warm.take(None))
+        self.assertEqual(pending.call_count, 1)
+        self.assertIsNone(demand.take(None))
+        self.assertEqual(pending.call_count, 2)
+        clock.return_value += 4
+        self.assertIsNone(warm.take(None))
+        self.assertEqual(pending.call_count, 3)
+
     def test_single_snapshot_and_recent_successes(self):
         db = Mock()
         db.execute.return_value = [("older", 9, 10), ("newer", 0, 1)]
@@ -174,6 +203,43 @@ class ResolveTest(unittest.TestCase):
             WHERE source_id='ci-res-c' AND episode_id=%s""", (self.ids[1],))
         rates = resolver.Health().snapshot(self.db)
         self.assertEqual(resolver.claim(self.db, self.ids[0], rates=rates).provider, "ci-res-c")
+
+    def test_rate_beats_attempt_count_but_not_known_episode_mismatch(self):
+        rates = {"ci-res-a": .02, "ci-res-b": .6, "ci-res-c": .95}
+        self.execute("""UPDATE source_candidate SET attempts=1
+            WHERE source_id='ci-res-c' AND episode_id=ANY(%s)""", (self.ids,))
+        first, second = self.ids
+        retry = resolver.claim(self.db, first, rates=rates)
+        self.assertEqual(retry.provider, "ci-res-c")
+        resolver.failed(self.db, retry, ValueError("视频时长不符"))
+        self.assertTrue(self.execute("""SELECT retry_at>=now()+interval '1 hour'
+            FROM source_candidate WHERE id=%s""", (retry.id,)).fetchone()[0])
+        self.execute("UPDATE source_candidate SET retry_at=now() WHERE id=%s", (retry.id,))
+        self.assertEqual(resolver.claim(self.db, first, rates=rates).provider, "ci-res-b")
+        self.assertEqual(resolver.claim(self.db, second, rates=rates).provider, "ci-res-c")
+
+    def test_requested_episode_cannot_be_taken_from_stale_background_batch(self):
+        first = self.ids[0]
+        self.assertIn(first, resolver.pending(self.db, False))
+        self.execute("""UPDATE source_candidate SET requested_at=now()
+            WHERE episode_id=%s AND source_id='ci-res-c'""", (first,))
+        self.assertNotIn(first, resolver.pending(self.db, False))
+        self.assertIsNone(resolver.claim(self.db, first))
+        self.assertEqual(resolver.claim(self.db, first, True).provider, "ci-res-c")
+
+    def test_expired_link_skipped_before_decode_and_other_road_still_verified(self):
+        first, second = self.ids
+        expired = ["旧地址", "https://fixture.invalid/old.m3u8?expires=1000000000"]
+        task = resolver.claim(self.db, first)
+        task.episode["links"].insert(0, expired)
+        self.assertTrue(resolver.process(self.db, None, task))
+        self.decode.assert_called_once_with(None, task.episode["links"][1][1], "MP4", 1200, None)
+        task = resolver.claim(self.db, second)
+        task.episode["links"] = [expired]
+        self.assertFalse(resolver.process(self.db, None, task))
+        self.assertEqual(self.decode.call_count, 1)
+        self.assertEqual(self.execute("SELECT last_error FROM source_candidate WHERE id=%s",
+                                     (task.id,)).fetchone(), ("临时线路已过期或即将过期",))
 
     def test_signed_alias_and_cross_episode_reuse(self):
         first, second = self.ids
