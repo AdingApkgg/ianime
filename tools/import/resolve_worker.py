@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 import kazumi
 from public_net import public_network
@@ -45,7 +46,9 @@ ELIGIBLE = """
             WHERE l.episode_id=e.id
         ) existing
     ) lines
-    WHERE c.active AND c.retry_at<=now() AND (p.paused_until IS NULL OR p.paused_until<=now())
+    WHERE c.active AND c.retry_at<=now()
+      AND (p.paused_until IS NULL OR p.paused_until<=now()
+           OR p.last_error IN ('SSLError','SSLCertVerificationError'))
       AND NOT coalesce(lines.skip,false) AND (lines.total<2 OR lines.refresh)
       AND e.episode_key ~ '^[1-9][0-9]{0,5}$'
 """
@@ -54,6 +57,62 @@ FREE = """
         WHERE busy.active AND busy.episode_id=e.id AND busy.lease_until>now())
 """
 DEMAND = " AND c.requested_at IS NOT NULL AND lines.total=0 "
+MEDIA_ERRORS = ("跨站播放或视频解码失败", "视频解码或跳转超时")
+SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体", "媒体域名暂停验播")
+
+
+class Health:
+    """进程内共享选源统计。仅目录 TLS 异常不阻塞独立 CDN，HTTP 拒绝仍由整源退避处理。"""
+    def __init__(self):
+        self.lock = Lock()
+        self.rates = None
+        self.excluded = {s.lower().rstrip(".") for s in
+                         re.split(r"[,\s]+", os.getenv("IANIME_EXCLUDE_MEDIA_HOSTS", "")) if s}
+        self.failures = {}
+        self.next_cleanup = 0
+
+    def snapshot(self, db):
+        with self.lock:
+            if self.rates is None:
+                # 只在进程首次领取时聚合。时长、重复地址、运营开关等不计作网络故障。
+                rows = db.execute("""SELECT b.provider,count(*) FILTER (WHERE c.last_error IS NULL),count(*)
+                    FROM source_candidate c JOIN source_binding b ON b.source_id=c.source_id
+                    WHERE c.active AND ((c.resolved_at IS NOT NULL AND c.last_error IS NULL)
+                        OR c.last_error=ANY(%s)) GROUP BY b.provider""", (list(SOURCE_ERRORS),))
+                self.rates = {provider: (good+1)/(total+2) for provider, good, total in rows}
+            return self.rates.copy()
+
+    def allow_media(self, url):
+        host = (urlsplit(url).hostname or "").rstrip(".")
+        if host in self.excluded:
+            return False
+        with self.lock:
+            failures = self.failures.get(host, {})
+            return len(failures) < 3 or max(failures.values()) <= time.monotonic()-900
+
+    def record(self, task, report, published, result):
+        with self.lock:
+            # 越近的真实播放结果权重越大，避免历史大样本让刚恢复的站点长时间排在末尾。
+            if self.rates is not None and (published or result in SOURCE_ERRORS):
+                old = self.rates.get(task.provider, .5)
+                self.rates[task.provider] = old * .9 + int(published) * .1
+            now = time.monotonic()
+            if now >= self.next_cleanup:
+                self.failures = {host: samples for host, samples in self.failures.items()
+                                 if max(samples.values()) > now-900}
+                self.next_cleanup = now+900
+            for trace in report:
+                for host, error in trace.get("failed_media", ()):
+                    if not host or error not in MEDIA_ERRORS:
+                        continue
+                    # 镜像站可能共用一个 CDN。只统计不同分集，跨域失败和超时连续出现才暂停。
+                    host = host.rstrip(".")
+                    samples = self.failures.get(host, {})
+                    samples = {eid: t for eid, t in samples.items() if t > now-900}
+                    samples[task.cfg["indexed_episode_id"]] = now
+                    self.failures[host] = samples
+                if trace.get("host") and "frames" in trace:
+                    self.failures.pop(trace["host"].rstrip("."), None)
 
 
 @dataclass
@@ -67,7 +126,7 @@ class Task:
     rule: dict
 
 
-def pending(db, demand):
+def pending(db, demand, rates=None):
     if demand:
         # 运营暂停、来源退避或旧任务已补线时，释放 API 的有限排队名额。
         db.execute("""UPDATE source_candidate q SET requested_at=NULL
@@ -80,12 +139,13 @@ def pending(db, demand):
         rows = db.execute("SELECT e.id " + ELIGIBLE + FREE + """
             AND c.requested_at IS NULL
             GROUP BY e.id,d.position,lines.total
-            ORDER BY bool_or(coalesce(lines.refresh,false)) DESC,
-                min(c.attempts), e.sort_order,lines.total,d.position NULLS LAST,e.id LIMIT 256""")
+            ORDER BY bool_or(coalesce(lines.refresh,false)) DESC, min(c.attempts), e.sort_order,
+                max(coalesce((%s::jsonb->>b.provider)::float8,0.5))<0.25,
+                lines.total,d.position NULLS LAST,e.id LIMIT 256""", (Jsonb(rates or {}),))
     return [row[0] for row in rows]
 
 
-def claim(db, eid, demand=False):
+def claim(db, eid, demand=False, rates=None):
     with db.transaction():
         # 多个进程也只能给同集发一张租约。先锁分集，再用新快照检查其他来源的租约。
         if not db.execute("SELECT id FROM episode WHERE id=%s FOR UPDATE SKIP LOCKED", (eid,)).fetchone():
@@ -95,8 +155,9 @@ def claim(db, eid, demand=False):
                    s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds
             """ + ELIGIBLE + FREE + (DEMAND if demand else " AND c.requested_at IS NULL ") + """
               AND c.episode_id=%s
-            ORDER BY lines.refresh DESC NULLS LAST, c.attempts, (c.descriptor->>'priority')::int, c.id
-            LIMIT 1 FOR UPDATE OF c SKIP LOCKED""", (eid,)).fetchone()
+            ORDER BY lines.refresh DESC NULLS LAST, c.attempts,
+                coalesce((%s::jsonb->>b.provider)::float8,0.5) DESC, (c.descriptor->>'priority')::int, c.id
+            LIMIT 1 FOR UPDATE OF c SKIP LOCKED""", (eid, Jsonb(rates or {}))).fetchone()
         if not row:
             return None
         cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration = row
@@ -184,38 +245,43 @@ def failed(db, task, exc):
             (message, 60 if blocked else 0, task.id, task.lease, task.revision))
 
 
-def process(db, browser, task):
+def process(db, browser, task, health=None):
     report = []
+    health = health or Health()
     try:
         ep, = webview.resolve(browser, task.cfg, task.rule, [task.episode], report,
-                              Occupied(db, task.cfg), episode_number=task.episode["number"])
+                              Occupied(db, task.cfg), episode_number=task.episode["number"],
+                              allow_media=health.allow_media)
         published = finish(db, task, ep, report[-1])
         result = "已发布" if published else "租约或分集状态已变更"
     except Exception as exc:
         failed(db, task, exc)
         result = worker.reason(exc)
         published = False
+    health.record(task, report, published, result)
     print(task.cfg["id"], task.episode["number"], result, flush=True)
     return published
 
 
 class Queue:
-    def __init__(self, demand):
+    def __init__(self, demand, health=None):
         self.demand = demand
+        self.health = health or Health()
         self.ids = deque()
         self.lock = Lock()
 
     def take(self, db):
         with self.lock:
+            rates = self.health.snapshot(db)
             # 一批快照可能都被其他进程锁住。最多补充一次，避免忙等。
             loaded = False
             while self.ids or not loaded:
                 if not self.ids:
-                    self.ids.extend(pending(db, self.demand))
+                    self.ids.extend(pending(db, self.demand, rates))
                     loaded = True
                     if not self.ids:
                         break
-                task = claim(db, self.ids.popleft(), self.demand)
+                task = claim(db, self.ids.popleft(), self.demand, rates)
                 if task:
                     return task
             return None
@@ -247,7 +313,7 @@ def run(queue, limit=None):
                             return
                         time.sleep(1 if queue.demand else 30)
                         continue
-                    process(db, browser, task)
+                    process(db, browser, task, queue.health)
                     count += 1
         except Exception as exc:
             if limit is not None:
@@ -271,7 +337,7 @@ def main():
         return run(Queue(True))
     warm = Queue(False)
     with ThreadPoolExecutor(max_workers=args.threads+1) as pool:
-        pool.submit(run, Queue(True))
+        pool.submit(run, Queue(True, warm.health))
         for _ in range(args.threads):
             pool.submit(run, warm)
 

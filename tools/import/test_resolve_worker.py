@@ -1,14 +1,66 @@
 """在完成迁移的测试库验证分集租约和原子发布，浏览器仅替代最末端的解码。"""
 import os
 import time
+from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import psycopg
 from psycopg.types.json import Jsonb
 
 import resolve_worker as resolver
 import webview
+
+
+class HealthTest(unittest.TestCase):
+    def test_single_snapshot_and_recent_successes(self):
+        db = Mock()
+        db.execute.return_value = [("older", 9, 10), ("newer", 0, 1)]
+        health = resolver.Health()
+        initial = health.snapshot(db)
+        self.assertGreater(initial["older"], initial["newer"])
+        for _ in range(15):
+            health.record(SimpleNamespace(provider="newer"), [], True, "已发布")
+        self.assertGreater(health.snapshot(db)["newer"], initial["older"])
+        self.assertEqual(db.execute.call_count, 1)
+
+    @patch("time.monotonic", return_value=5000)
+    def test_shared_media_failures_expire_and_ignore_duplicates(self, clock):
+        health = resolver.Health()
+        host, url = "shared.invalid", "https://shared.invalid/1.mp4"
+        def fail(eid, error="视频解码或跳转超时"):
+            task = SimpleNamespace(provider=f"mirror-{eid}", cfg={"indexed_episode_id": eid})
+            health.record(task, [{"failed_media": [(host, error)]}], False, error)
+        fail(1)
+        fail(1)
+        fail(2)
+        fail(3, "视频时长不符")
+        self.assertTrue(health.allow_media(url))
+        fail(3)
+        self.assertFalse(health.allow_media(url))
+        self.assertTrue(health.allow_media("https://other.invalid/1.mp4"))
+        clock.return_value += 901
+        self.assertTrue(health.allow_media(url))
+
+    @patch.dict(os.environ, {"IANIME_EXCLUDE_MEDIA_HOSTS": "VIP.invalid, alt.invalid"})
+    @patch("webview.decode", return_value={"height": 720, "frames": 30, "duration": 1200})
+    @patch("webview.sniff")
+    def test_excluded_media_preserves_other_roads_and_probe_budget(self, sniff, decode):
+        health = resolver.Health()
+        good = "https://public.vip.invalid/ok.m3u8"
+        sniff.side_effect = [
+            {"https://alt.invalid/bad.m3u8": "HLS"},
+            {**{f"https://vip.invalid/{n}.m3u8": "HLS" for n in range(3)}, good: "HLS"}]
+        cfg = {"site_hosts": ["site.invalid"], "series": {"homepage": "https://site.invalid"},
+               "name": "站点"}
+        ep = {"number": 1, "duration": 1200, "links": [
+            ["甲", "https://site.invalid/a"], ["乙", "https://site.invalid/b"]]}
+        report = []
+        result = webview.resolve(None, cfg, {"useWebview": True}, [ep], report,
+                                 episode_number=1, allow_media=health.allow_media)
+        self.assertEqual(report[0]["error"], "媒体域名暂停验播")
+        self.assertEqual(result[0]["lines"][0]["manifest"], good)
+        decode.assert_called_once_with(None, good, "HLS", 1200, None)
 
 
 class ResolveTest(unittest.TestCase):
@@ -105,6 +157,23 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(self.execute("""SELECT paused_until>=now()+interval '1 hour'
             FROM provider_cursor WHERE provider='ci-res-a'""").fetchone(), (True,))
         self.assertEqual(resolver.claim(self.db, second).provider, "ci-res-b")
+
+    def test_directory_tls_pause_does_not_hide_existing_media(self):
+        self.execute("""UPDATE provider_cursor SET last_error='SSLError',
+            paused_until=now()+interval '10 minutes' WHERE provider='ci-res-a'""")
+        task = resolver.claim(self.db, self.ids[0])
+        self.assertEqual(task.provider, "ci-res-a")
+        self.assertTrue(resolver.process(self.db, None, task))
+        self.execute("UPDATE provider_cursor SET last_error='来源 HTTP 403' WHERE provider='ci-res-a'")
+        self.assertEqual(resolver.claim(self.db, self.ids[1]).provider, "ci-res-b")
+
+    def test_saved_results_override_provider_priority(self):
+        self.execute("""UPDATE source_candidate SET last_error='视频解码或跳转超时'
+            WHERE source_id='ci-res-a' AND episode_id=%s""", (self.ids[1],))
+        self.execute("""UPDATE source_candidate SET resolved_at=now()
+            WHERE source_id='ci-res-c' AND episode_id=%s""", (self.ids[1],))
+        rates = resolver.Health().snapshot(self.db)
+        self.assertEqual(resolver.claim(self.db, self.ids[0], rates=rates).provider, "ci-res-c")
 
     def test_signed_alias_and_cross_episode_reuse(self):
         first, second = self.ids

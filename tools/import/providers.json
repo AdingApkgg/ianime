@@ -150,7 +150,15 @@
     "site_hosts": ["www.vdm5.com"],
     "first_endpoint": "https://www.vdm5.com/show_ribendongman-----------.html",
     "endpoint": "https://www.vdm5.com/show_ribendongman--------{page}---.html",
-    "detail_pattern": "/vodetail_[A-Za-z0-9_-]+\\.html",
+    "detail_pattern": "/vodetail_([A-Za-z0-9_-]+)\\.html",
+    "detail_xpath": {
+      "title": "//h1[@class='title']",
+      "year": "//a[starts-with(@href,'/search_-------------') and string-length(normalize-space(.))=4]",
+      "area": "//a[starts-with(@href,'/search_--%E6%97%A5%E6%9C%AC-')]",
+      "roads": "//div[@class='stui-pannel-box b playlist mb']",
+      "play": ".//li/a",
+      "pattern": "/dmplay_([A-Za-z0-9_-]+)-[0-9]+-[0-9]+\\.html"
+    },
     "xpath": {
       "items": "//ul[contains(concat(' ',normalize-space(@class),' '),' stui-vodlist ')]/li/div[@class='stui-vodlist__box']",
       "source": "./a[contains(@class,'stui-vodlist__thumb')]/@href",
@@ -160,5 +168,193 @@
       "last": "//ul[contains(@class,'stui-page')]/li/a[normalize-space(.)='尾页']/@href"
     },
     "priority": 60
+  },
+  {
+    "id": "bfzy",
+    "rule": "bfzy",
+    "name": "暴风",
+    "kind": "maccms",
+    "endpoint": "https://bfzyapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "bfzyapi.com"
+    ],
+    "type_id": 41,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 50,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 24
+  },
+  {
+    "id": "suoni",
+    "rule": "suoni",
+    "name": "索尼",
+    "kind": "maccms",
+    "endpoint": "https://suoniapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "suoniapi.com"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 39,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 19
+  },
+  {
+    "id": "zy360",
+    "rule": "zy360",
+    "name": "360",
+    "kind": "maccms",
+    "endpoint": "https://360zyzz.com/api.php/provide/vod/",
+    "site_hosts": [
+      "360zyzz.com"
+    ],
+    "type_id": 40,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 29,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 21
+  },
+  {
+    "id": "wujin",
+    "rule": "wujin",
+    "name": "无尽",
+    "kind": "maccms",
+    "endpoint": "https://api.wujinapi.me/api.php/provide/vod/",
+    "site_hosts": [
+      "api.wujinapi.me"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 33,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 22
+  },
+  {
+    "id": "modu",
+    "rule": "modu",
+    "name": "魔都",
+    "kind": "maccms",
+    "endpoint": "https://caiji.moduapi.cc/api.php/provide/vod/",
+    "site_hosts": [
+      "caiji.moduapi.cc"
+    ],
+    "type_id": 2,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 5,
+      "type_names": [
+        "动漫电影"
+      ]
+    },
+    "priority": 25
+  },
+  {
+    "id": "jisu",
+    "enabled": false,
+    "rule": "jisu",
+    "name": "极速",
+    "kind": "maccms",
+    "endpoint": "https://jszyapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "jszyapi.com"
+    ],
+    "type_id": 25,
+    "type_names": [
+      "日本动漫"
+    ],
+    "film": {
+      "type_id": 23,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 57
+  },
+  {
+    "id": "cycdm",
+    "enabled": false,
+    "rule": "cycdm",
+    "name": "次元城",
+    "kind": "html",
+    "site_hosts": [
+      "www.cycdmz.com"
+    ],
+    "first_endpoint": "https://www.cycdmz.com/index.php/vod/show/area/%E6%97%A5%E6%9C%AC/id/1.html",
+    "endpoint": "https://www.cycdmz.com/index.php/vod/show/area/%E6%97%A5%E6%9C%AC/id/1/page/{page}.html",
+    "detail_pattern": "/index\\.php/vod/detail/id/([0-9]+)\\.html",
+    "xpath": {
+      "items": "//a[contains(@class,'module-poster-item ') and @title]",
+      "source": "./@href",
+      "title": "./@title",
+      "status": ".//div[@class='module-item-note']",
+      "next": "//a[@title='下一页']/@href",
+      "last": "//a[@title='尾页']/@href"
+    },
+    "detail_xpath": {
+      "title": "//h1",
+      "year": "//div[@class='module-info-tag-link']/a[contains(@href,'/year/')]",
+      "area": "//div[@class='module-info-tag-link']/a[contains(@href,'/area/')]",
+      "roads": "//div[contains(@class,'module-play-list-content')]",
+      "play": ".//a[@class='module-play-list-link']",
+      "pattern": "/index\\.php/vod/play/id/([0-9]+)/sid/[0-9]+/nid/[0-9]+\\.html"
+    },
+    "priority": 41
+  },
+  {
+    "id": "yhdmyy",
+    "enabled": false,
+    "rule": "yhdmyy",
+    "name": "樱花动漫",
+    "kind": "html",
+    "site_hosts": [
+      "www.yhdmyy.com"
+    ],
+    "first_endpoint": "https://www.yhdmyy.com/anime/?area=%E6%97%A5%E6%9C%AC",
+    "endpoint": "https://www.yhdmyy.com/anime/?area=%E6%97%A5%E6%9C%AC&page={page}",
+    "detail_pattern": "/media/([0-9]+)/",
+    "xpath": {
+      "items": "//div[@class='excerpt excerpt-c5']",
+      "source": "./h2/a/@href",
+      "title": "./h2/a",
+      "updated": "./footer/time",
+      "status": "./footer/span",
+      "next": "//div[@id='pages_nav']/a[@class='page_next']/@href",
+      "last": "//div[@id='pages_nav']/a[@class='page_last']/@href"
+    },
+    "detail_xpath": {
+      "title": "//div[@class='title'][span]/text()[1]",
+      "year": "//div[@class='title']/span",
+      "area": "//dd[@class='info-lft']/a[contains(@href,'?area=')]",
+      "roads": "//ul[@class='source-lst']",
+      "play": ".//a[@class='source-lst-item']",
+      "pattern": "/play/([0-9]+)/[0-9]+\\.html"
+    },
+    "priority": 38
   }
 ]

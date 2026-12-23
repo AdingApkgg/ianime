@@ -60,7 +60,7 @@ def load_providers(path=None):
               for cfg in providers if "film" in cfg]
     if any(m["id"] in ids or not m.get("type_id") for m in movies):
         raise ValueError("电影分类配置冲突")
-    return providers + movies
+    return [p for p in providers + movies if p.get("enabled", True) is True]
 
 
 def _endpoint(cfg, page):
@@ -184,6 +184,47 @@ def _first(node, selector):
     return _text(value.text_content() if hasattr(value, "text_content") else value)
 
 
+def _target(link):
+    u = urlsplit(link)
+    return u.path + ("?" + u.query if u.query else "")
+
+
+class DetailConflict(ValueError):
+    """站点标明的作品身份与待绑定条目冲突。"""
+
+
+def html_links(cfg, item, row):
+    """只有通过名称、产地、年份和详情 ID 复核后才返回本站播放页。"""
+    selectors = cfg["detail_xpath"]
+    hosts = cfg["site_hosts"]
+    detail = urljoin(cfg["endpoint"], item.source)
+    source = re.fullmatch(cfg["detail_pattern"], item.source)
+    if not source or not kazumi.allowed(detail, hosts):
+        raise DetailConflict("详情地址冲突")
+    doc = html.fromstring(kazumi.fetch(detail,hosts))
+    title, area, year = (_first(doc, selectors[k]) for k in ("title","area","year"))
+    if not title or not area or not _year(year):
+        raise ValueError("详情页身份不完整")
+    if (area not in ("日本","JP","Japan") or int(year) != row["series"]["year"]
+            or kazumi.normalize(title) != kazumi.normalize(item.title)):
+        raise DetailConflict("详情页身份不符")
+    total = row["_identity"].get("episodes")
+    for i,road in enumerate(doc.xpath(selectors["roads"]),1):
+        entries = kazumi.relative(road,selectors["play"])
+        for el in entries:
+            value = "".join(unicodedata.normalize("NFKC",el.text_content()).split())
+            if total == 1 and _FEATURE.fullmatch(value):
+                value = "第1集"
+            number = re.fullmatch(kazumi.NUMBER,value)
+            link = urljoin(detail,el.get("href",""))
+            parsed = urlsplit(link)
+            player = re.fullmatch(selectors["pattern"],parsed.path)
+            if (not number or not player or player[1]!=source[1] or parsed.query or parsed.fragment
+                    or not public_url(link) or not kazumi.allowed(link,hosts)):
+                continue
+            yield int(number[1]), str(i), link
+
+
 def parse_html(cfg, raw, page=1):
     doc = html.fromstring(raw)
     selectors = cfg["xpath"]
@@ -218,14 +259,14 @@ def parse_html(cfg, raw, page=1):
     count = None
     if selectors.get("last"):
         last = _first(doc, selectors["last"])
-        prefix, suffix = urlsplit(cfg["endpoint"]).path.split("{page}")
+        prefix, suffix = _target(cfg["endpoint"]).split("{page}")
         match = re.fullmatch(re.escape(prefix) + r"([0-9]+)" + re.escape(suffix), last)
         if match:
             count = _number(match[1])
             if count < page or (page < count and not next_page):
                 raise ValueError("分类页翻页信息不匹配")
             next_page = page < count
-        if next_page and _first(doc, selectors["next"]) != urlsplit(_endpoint(cfg, page + 1)).path:
+        if next_page and _first(doc, selectors["next"]) != _target(_endpoint(cfg, page + 1)):
             raise ValueError("分类页返回页码与请求不符")
     # HTML 同页可能出现指向同一详情的两个不同标题。只排除冲突 ID，不能卡死整站翻页。
     by_id, conflicts = {}, set()

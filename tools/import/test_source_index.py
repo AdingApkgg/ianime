@@ -32,8 +32,8 @@ class SourceIndexTest(unittest.TestCase):
                              {"vod_play_from":"hls","vod_play_url":urls})
         return feed.FeedPage([item],1,1,False,1)
 
-    def match(self):
-        return sync.reconcile(self.db,self.cfg,self.titles,self.index,None,0)
+    def match(self, revisit=False):
+        return sync.reconcile(self.db,self.cfg,self.titles,self.index,None,0,revisit=revisit)
 
     def test_binding_and_replay(self):
         self.assertEqual(sync.save_page(self.db,"ci-feed",self.page(),False),(1,False))
@@ -67,6 +67,51 @@ class SourceIndexTest(unittest.TestCase):
             self.assertEqual(self.sql("SELECT next_page FROM provider_cursor WHERE provider='ci-feed'").fetchone(),(2,))
         self.assertEqual(self.sql("SELECT next_page FROM provider_cursor WHERE provider='ci-feed'").fetchone(),(1,))
         self.assertFalse(self.sql("SELECT 1 FROM provider_item WHERE provider='ci-feed'").fetchone())
+
+    def test_revisit_only_unbound_negative_matches(self):
+        sync.save_page(self.db, "ci-feed", self.page(), False)
+        # 初次目录没有这个译名，下一轮补上后可提前复查，网络失败仍须等退避结束。
+        self.assertEqual(sync.reconcile(self.db, self.cfg, self.titles, {}, None, 0), 0)
+        self.assertEqual(self.sql("""SELECT status,retry_at>now() FROM provider_item
+            WHERE provider='ci-feed' AND external_id='9'""").fetchone(), ("unmatched", True))
+        self.sql("""INSERT INTO provider_item(provider,external_id,title,year,revision,payload,status,retry_at)
+            SELECT provider,'10',title,year,revision,payload,'retry',now()+interval '12 hours'
+            FROM provider_item WHERE provider='ci-feed' AND external_id='9'""")
+        self.assertEqual(self.match(), 0)
+        self.assertEqual(self.match(revisit=True), 1)
+        self.assertEqual(self.sql("""SELECT external_id,status FROM provider_item
+            WHERE provider='ci-feed' ORDER BY external_id::int""").fetchall(), [("9","bound"),("10","retry")])
+        self.sql("""UPDATE provider_item SET status='unmatched',retry_at=now()+interval '7 days'
+            WHERE provider='ci-feed' AND external_id='9'""")
+        self.assertEqual(self.match(revisit=True), 0)
+        self.assertEqual(self.sql("""SELECT external_id,status,retry_at>now() FROM provider_item
+            WHERE provider='ci-feed' ORDER BY external_id::int""").fetchall(),
+            [("9","unmatched",True),("10","retry",True)])
+
+    def test_isolate_freezes_leases_and_preserves_verified_lines(self):
+        sync.save_page(self.db, "ci-feed", self.page(end=2), False)
+        self.assertEqual(self.match(), 1)
+        sid = "ci-index-ci-feed"
+        self.sql("""UPDATE source_candidate SET requested_at=now(), lease_id='in-flight',
+            lease_until=now()+interval '1 minute' WHERE source_id=%s""", (sid,))
+        self.sql("""INSERT INTO playback_line(episode_id,name,priority,manifest,quality,provider)
+            SELECT episode_id,'已验播',1,'https://cdn.invalid/1.m3u8','HLS',source_id
+            FROM source_candidate WHERE source_id=%s ORDER BY id LIMIT 1""", (sid,))
+        sync.save_page(self.db, "ci-feed", self.page("changed", 2, "星之旅 第二季"), True)
+        self.assertEqual(self.match(), 0)
+        self.assertEqual(self.sql("""SELECT active,requested_at,lease_id,lease_until
+            FROM source_candidate WHERE source_id=%s""", (sid,)).fetchall(), [(False,None,None,None)]*2)
+        self.assertEqual(self.sql("""SELECT b.anilist_id,p.status,a.enabled FROM source_binding b
+            JOIN provider_item p USING(provider,external_id) JOIN anime_source a ON a.id=b.source_id
+            WHERE b.source_id=%s""", (sid,)).fetchone(), (990100,"conflict",True))
+        self.assertEqual(self.sql("SELECT count(*) FROM indexed_episode WHERE title LIKE '星之旅%'").fetchone(), (0,))
+        self.assertEqual(self.sql("SELECT count(*) FROM playable_line WHERE provider=%s", (sid,)).fetchone(), (1,))
+        # 源站恢复正确身份后，只解冻本轮重新确认的分集，即使其播放入口没有变化。
+        sync.save_page(self.db, "ci-feed", self.page("restored", 1), True)
+        self.assertEqual(self.match(), 1)
+        self.assertEqual(self.sql("""SELECT e.episode_key,c.active FROM source_candidate c
+            JOIN episode e ON e.id=c.episode_id WHERE c.source_id=%s ORDER BY e.sort_order""",
+            (sid,)).fetchall(), [("1",True),("2",False)])
 
     def test_html_collision_does_not_stop_cursor(self):
         config = next(p for p in feed.load_providers() if p["id"] == "dm84")

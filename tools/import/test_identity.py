@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,33 @@ MAPPING = dict(lang="ja", title=ROW["native"], sites=[
 
 
 class IdentityTest(unittest.TestCase):
+    def test_reviewed_link_never_reuses_previous_aliases_or_changes_catalog(self):
+        link = identity._LINKS[331752]
+        raw = dict(ROW, id=331752, year=link["year"], title="进击的巨人 最终季 Part.2",
+                   native=link["native"], anilist=link["previous"], aliases=["旧季"],
+                   _title_link={"names":["旧季"]})
+        row = identity.reviewed(raw)
+        media = dict(MEDIA, id=link["anilist"], title={"native":link["reference"]},
+                     startDate={"year":link["year"]}, format=link["format"])
+        record = identity.candidate(row, media)
+        self.assertNotIn("旧季", record["aliases"])
+        self.assertEqual(raw["anilist"], link["previous"])
+        self.assertIsNone(identity.candidate(row, dict(media, format="MOVIE")))
+        self.assertIsNone(identity.candidate(row, dict(media, title={"native":"另一季"})))
+        for fields in (dict(native="不同标题"), dict(year=2019), dict(anilist=1)):
+            changed = dict(raw, **fields)
+            self.assertIs(identity.reviewed(changed), changed)
+
+    def test_provider_alias_requires_year_or_a_verified_detail_page(self):
+        key = ROW["id"], MEDIA["id"], ROW["year"], ROW["title"]
+        with patch.dict(identity._PROVIDER_ALIASES, {key:["旅程"]}):
+            row = identity.candidate(ROW, MEDIA)
+            index = identity.index([row], [ROW])
+            self.assertIsNone(identity.match(index,"旅程"))
+            self.assertIsNone(identity.match(index,"旅程",2024,check_detail=True))
+            self.assertIs(identity.match(index,"旅程",2023),row)
+            self.assertIs(identity.match(index,"旅程",check_detail=True),row)
+
     @patch("identity.kazumi.fetch")
     def test_batches_by_id_and_preserves_ranking(self, fetch):
         def respond(*args, **kwargs):
@@ -126,6 +154,9 @@ class IdentityTest(unittest.TestCase):
     def test_shared_translation_does_not_mask_different_parts(self):
         for bgm, native in (("星の旅", "星の旅 第2期"), ("星の旅 第2期", "星の旅 第3期"),
                             ("星の旅 2", "星の旅 3"),
+                            ("星の旅 第2期", "星の旅 第2期 後半"),
+                            ("星の旅 第2クール", "星の旅 第1クール"),
+                            ("星の旅", "星の旅 総集編"),
                             ("星の旅 第2章", "星の旅 第3章"), ("星の旅 前編", "星の旅 後編"),
                             ("星の旅", "劇場版 星の旅"), ("K-ON!", "K-ON!!")):
             with self.subTest(bgm=bgm, native=native):
@@ -136,6 +167,8 @@ class IdentityTest(unittest.TestCase):
 
     def test_compares_only_safe_spelling_variants(self):
         for a, b in (("86―エイティシックス―", "86－エイティシックス－"),
+                     ("銀魂'", "銀魂’"), ("CLANNAD 〜AFTER STORY〜", "CLANNAD ～AFTER STORY～"),
+                     ("厄災編", "厄災篇"), ("未来 第2クール", "未来 2クール"),
                      ("ジョジョの奇妙な冒険 (TV)", "ジョジョの奇妙な冒険"),
                      ("星之旅 第二季！", "星之旅 第2期。")):
             record = identity.candidate(dict(ROW, native=a), dict(MEDIA, title={"native": b}))
@@ -153,3 +186,47 @@ class IdentityTest(unittest.TestCase):
         names = identity.index([identity.candidate(ROW, movie)])
         self.assertIsNone(identity.match(names, ROW["title"]+"（TV）"))
         self.assertIsNone(identity.candidate(dict(ROW, native=ROW["native"]+" (TV)"), movie))
+
+    def test_reviewed_pairs_are_exact_and_require_both_links(self):
+        entries = json.loads(Path(identity.__file__).with_name("title_equivalents.json").read_bytes())
+        self.assertEqual(len(entries), len({e["bangumi"] for e in entries}))
+        self.assertEqual(len(entries), len({e["anilist"] for e in entries}))
+        for entry in entries:
+            bgm, aid, year = entry["bangumi"], entry["anilist"], entry["year"]
+            primary = entry["native"]
+            with self.subTest(bangumi=bgm):
+                source = dict(ROW, id=bgm, title=primary, native=primary, anilist=aid, year=year)
+                media = dict(MEDIA, id=aid, title={"native": entry["reference"]},
+                             format=entry["format"], startDate={"year": year})
+                link = dict(lang="ja", title=primary, sites=[{"site":"bangumi", "id":bgm},
+                                                              {"site":"aniList", "id":aid}])
+                row, = identity.enrich([source], {"items": [link]})
+                record = identity.candidate(row, media)
+                self.assertIsNotNone(record)
+                names = identity.index([record], [row])
+                self.assertIs(identity.match(names, primary, year), record)
+                self.assertIsNone(identity.match(names, primary))
+                self.assertIsNone(identity.match(names, primary, year+1))
+                self.assertIsNone(identity.candidate(source, media))
+                self.assertIsNone(identity.candidate(dict(row, native=primary+" 2"), media))
+                self.assertIsNone(identity.candidate(dict(row, year=year+1),
+                                                     dict(media, startDate={"year":year+1})))
+                for delta in ({"isAdult": True}, {"countryOfOrigin":"CN"}, {"format":"SPECIAL"},
+                              {"title":{"native":entry["reference"]+" 総集編"}}):
+                    self.assertIsNone(identity.candidate(row, {**media, **delta}))
+
+    def test_new_index_rejects_conflicting_aliases_but_keeps_existing_evidence(self):
+        source = dict(ROW, title="星之旅 第二季 后半", native="星の旅 第2期 第2クール",
+                      aliases=["未核准 第二季 后半"])
+        accepted = "漫游 第二季 Part 2"
+        blocked = ["漫游", "漫游 第二季", "漫游 第一季 后半", "漫游 第二季 前半",
+                   "漫游 第二季 Part 2 总集篇", "漫游 第二季 Part 2 第三章"]
+        mapping = dict(MAPPING, title=source["native"], titleTranslate={"zh-Hans":[accepted, *blocked]})
+        row, = identity.enrich([source], {"items":[mapping]})
+        media = dict(MEDIA, title={"native":row["native"], "english":"Voyage Season 2 Part 1"})
+        record = identity.candidate(row, media)
+        names = identity.index([record], [row])
+        self.assertIs(identity.match(names, accepted, row["year"]), record)
+        for alias in [*blocked, *source["aliases"], media["title"]["english"]]:
+            self.assertIn(alias, record["aliases"])
+            self.assertIsNone(identity.match(names, alias, row["year"]))

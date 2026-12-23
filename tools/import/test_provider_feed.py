@@ -1,5 +1,6 @@
 """离线目录样本，不依赖生产站点或真实影片地址。"""
 from contextlib import nullcontext
+from dataclasses import replace
 import json
 import unittest
 from unittest.mock import patch
@@ -17,6 +18,26 @@ WEB = {"id": "sample", "rule": "Sample", "kind": "html", "site_hosts": ["feed.in
        "endpoint": "https://feed.invalid/list/{page}.html", "detail_pattern": r"/show/[0-9]+\.html",
        "xpath": {"items": "//article", "source": "//a/@href", "title": "//a/@title",
                  "area": "//i", "year": "//b", "status": "//u", "next": "//a[@rel='next']"}}
+
+WYDM_DETAIL = """
+<html><head><meta charset="utf-8"></head><body>
+  <h1 class="title">星之旅 第二季</h1>
+  <a href="/search_-------------2026.html">2026</a>
+  <a href="/search_--%E6%97%A5%E6%9C%AC-----------.html">日本</a>
+  <div class="stui-pannel-box b playlist mb"><ul>
+    <li><a href="/dmplay_xingzhilv-1-1.html">第 １ 集</a></li>
+    <li><a href="/dmplay_xingzhilv2-1-2.html">第2集</a></li>
+    <li><a href="https://other.invalid/dmplay_xingzhilv-1-2.html">第2集</a></li>
+    <li><a href="/dmplay_xingzhilv-1-2.html?ref=other">第2集</a></li>
+    <li><a href="/dmplay_xingzhilv-1-2.html#nav">第2集</a></li>
+    <li><a href="/dmplay_xingzhilv-1-3.html">预告</a></li>
+  </ul></div>
+  <div class="stui-pannel-box b playlist mb"><ul>
+    <li><a href="/dmplay_xingzhilv-2-2.html">EP02</a></li>
+  </ul></div>
+  <ul><li><a href="/dmplay_xingzhilv-3-3.html">第3集</a></li></ul>
+</body></html>
+"""
 
 
 def page(*rows, current="1", count=3):
@@ -118,6 +139,31 @@ class FeedTest(unittest.TestCase):
         self.assertNotEqual(result.items[0].revision, updated.items[0].revision)
         with self.assertRaises(ValueError):
             feed.parse_html(WEB, "<html>无目录条目</html>")
+
+    @patch("kazumi.fetch", return_value=WYDM_DETAIL)
+    def test_wydm_detail_identity_and_play_paths(self, fetch):
+        cfg = next(p for p in feed.load_providers() if p["id"] == "wydm")
+        item = feed.FeedItem("/vodetail_xingzhilv.html", "星之旅 第二季", None, "", "", "a")
+        row = {"series": {"year": 2026}, "_identity": {"episodes": 3}}
+        self.assertEqual(list(feed.html_links(cfg, item, row)), [
+            (1, "1", "https://www.vdm5.com/dmplay_xingzhilv-1-1.html"),
+            (2, "2", "https://www.vdm5.com/dmplay_xingzhilv-2-2.html"),
+        ])
+        fetch.assert_called_once_with("https://www.vdm5.com/vodetail_xingzhilv.html", cfg["site_hosts"])
+        for old, new in [("2026", "2025"), ("日本", "韩国"), ("第二季", "第一季")]:
+            with self.subTest(field=old), self.assertRaises(feed.DetailConflict):
+                fetch.return_value = WYDM_DETAIL.replace(old, new)
+                list(feed.html_links(cfg, item, row))
+        # 缺少资料和站点明确返回了另一部作品要分别处理。
+        fetch.return_value = WYDM_DETAIL.replace("日本", "")
+        with self.assertRaises(ValueError) as error:
+            list(feed.html_links(cfg, item, row))
+        self.assertNotIsInstance(error.exception, feed.DetailConflict)
+        fetch.reset_mock()
+        for source in ["//other.invalid/vodetail_xingzhilv.html", "/dmplay_xingzhilv-1-1.html"]:
+            with self.subTest(source=source), self.assertRaises(feed.DetailConflict):
+                list(feed.html_links(cfg, replace(item, source=source), row))
+        fetch.assert_not_called()
 
     @patch("provider_feed.public_network", return_value=nullcontext(("proxy", {})))
     @patch("kazumi.fetch")

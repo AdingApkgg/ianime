@@ -1,6 +1,7 @@
 """热门榜身份校验与本地反向索引。片源标题只能指向唯一的已验证日漫。"""
 from collections import defaultdict
 import json
+from pathlib import Path
 import re
 import unicodedata
 
@@ -21,8 +22,29 @@ def _names(values):
     return list(dict.fromkeys(v.strip() for v in values if isinstance(v, str) and v.strip()))
 
 
-_DASH = str.maketrans("‐‑‒–—―−", "-------")
+_PUNCTUATION = str.maketrans("‐‑‒–—―−〜’", "-------~'")
 _TV = re.compile(r"\(\s*TV\s*\)$", re.I)
+_EQUIVALENTS = {
+    (entry["bangumi"], entry["anilist"]): (entry["year"], entry["format"], entry["native"], entry["reference"])
+    for entry in json.loads(Path(__file__).with_name("title_equivalents.json").read_bytes())
+}
+_PROVIDER_ALIASES = {
+    (i["id"],i["anilist"],i["year"],i["title"]): i["aliases"]
+    for i in json.loads(Path(__file__).with_name("provider_aliases.json").read_bytes())
+}
+_LINKS = {e["bangumi"]: e for e in json.loads(Path(__file__).with_name("identity_links.json").read_bytes())}
+
+
+def reviewed(row):
+    """只修正核实过的漏映射和错季。榜单快照和历史绑定不变，旧映射的别名不得沿用。"""
+    link = _LINKS.get(row["id"])
+    if not link or (row.get("anilist"), row["year"], row["native"]) != (
+            link["previous"], link["year"], link["native"]):
+        return row
+    return dict(row, anilist=link["anilist"], aliases=[], _title_link=None, _review=link)
+
+
+_RECAP = re.compile(r"総集|总集|總集|ダイジェスト|recap|compilation")
 _VERSION = re.compile(
     r"season\d+|\d+(?:st|nd|rd|th)season|第[一二三四五六七八九十〇零0-9]+(?:季|期|章|部分?|クール)"
     r"|part\d+|s?\d+$|劇場版|剧场版|映画|(?:ova|oad|ona)$|[!?]{2,}$"
@@ -32,11 +54,13 @@ _VERSION = re.compile(
 def _key(value):
     if not isinstance(value, str):
         return ""
-    text = unicodedata.normalize("NFKC", value).strip().translate(_DASH)
+    text = unicodedata.normalize("NFKC", value).strip().translate(_PUNCTUATION)
     text = _TV.sub("", text).rstrip()
     # K-ON! 和 K-ON!! 是两季，保留重复标点和名称内部的符号。
     text = re.sub(r"(?<![.。!?…])[.。!?]$", "", text)
-    return kazumi.normalize(text)
+    text = kazumi.normalize(text)
+    text = re.sub(r"(?<![第0-9])([0-9]+クール)$", r"第\1", text)
+    return re.sub(r"編$", "篇", text)
 
 
 def _format_agrees(value, media):
@@ -45,17 +69,26 @@ def _format_agrees(value, media):
     return not _TV.search(unicodedata.normalize("NFKC", value).strip())
 
 
-def _same_work(row, title):
+def _same_work(row, media):
+    title = media["title"]
     source, native = _key(row.get("native")), _key(title.get("native"))
     if not source or not native:
         return False
+    if review := row.get("_review"):
+        return (review == _LINKS.get(row["id"]) and review["anilist"] == media["id"]
+                and review["reference"] == title["native"] and review["format"] == media.get("format"))
     if source == native:
         return True
     # 同一对 ID 的跨语言标题也不能用共用译名覆盖季号、篇章或作品版本的差异。
     link = row.get("_title_link")
-    if (not link or link["bangumi"] != row["id"] or link["anilist"] != row["anilist"]
-            or _VERSION.findall(source) != _VERSION.findall(native)
-            or re.search("[篇編]", source + native)):
+    if not link or link["bangumi"] != row["id"] or link["anilist"] != row["anilist"]:
+        return False
+    # 仅确认这两个完整原名属于同一条目。不能把某部作品的副标题规则推广到其他作品。
+    pair = _EQUIVALENTS.get((row["id"], media["id"]))
+    if pair:
+        return pair == (row["year"], media.get("format"), row["native"], title["native"])
+    if (_VERSION.findall(source) != _VERSION.findall(native) or re.search("[篇編]", source + native)
+            or _RECAP.search(source + native) or _numbers(_PART, source) != _numbers(_PART, native)):
         return False
     mapped = {_key(t) for t in link["names"]} - {""}
     official = {native, _key(title.get("romaji")), _key(title.get("english"))} - {""}
@@ -124,7 +157,7 @@ def candidate(row, item):
         return None
     title = item.get("title") or {}
     native = title.get("native")
-    if not _same_work(row, title) or not _format_agrees(row["native"], item):
+    if not native or not _same_work(row, item) or not _format_agrees(row["native"], item):
         return None
     total = item.get("episodes")
     if item["status"] == "RELEASING":
@@ -140,7 +173,13 @@ def candidate(row, item):
                   homepage="https://bgm.tv/subject/"+str(row["id"]),
                   artwork=item.get("bannerImage") or (item.get("coverImage") or {}).get("large") or row["poster"])
     aliases = _names([row["native"], *row.get("aliases", []), title.get("romaji"), title.get("english")])
-    return {"series": series, "aliases": aliases, "max_episode": total, "_identity": item,
+    link = row.get("_title_link")
+    confirmed = (link["names"] if link and link["bangumi"] == row["id"]
+                 and link["anilist"] == item["id"] else [])
+    reviewed = _PROVIDER_ALIASES.get((row["id"],item["id"],row["year"],row["title"]), [])
+    return {"series": series, "aliases": _names([*aliases,*reviewed]), "max_episode": total, "_identity": item,
+            "_reviewed": {_key(alias) for alias in reviewed},
+            "_native": row["native"], "_confirmed": _names([*confirmed, title.get("romaji"), title.get("english")]),
             "id": row["id"], "position": row.get("position")}
 
 
@@ -148,6 +187,50 @@ def candidates(rows):
     rows = list(rows)
     found = fetch_media(r.get("anilist") for r in rows)
     return [entry for r in rows if (entry := candidate(r, found.get(r.get("anilist"))))]
+
+
+_SEASON = re.compile(
+    r"(?:season|シーズン)([0-9]+)|([0-9]+)(?:st|nd|rd|th)season|第?([一二三四五六七八九十0-9]+)(?:季|期|シリーズ)"
+    r"|s([0-9]+)$"
+)
+_PART = re.compile(r"part([0-9]+)|第?([一二三四五六七八九十0-9]+)(?:部分?|クール)|([前後后])(?:半|篇|編)")
+_CHAPTER = re.compile(r"第([一二三四五六七八九十0-9]+)章")
+
+
+def _numbers(pattern, key):
+    numbers = set()
+    for match in pattern.finditer(key):
+        value = next(g for g in match.groups() if g)
+        if value in "前後后":
+            numbers.add("1" if value == "前" else "2")
+        elif value in "一二三四五六七八九十" and len(value) == 1:
+            numbers.add(str("零一二三四五六七八九十".index(value)))
+        else:
+            numbers.add(value)
+    return numbers
+
+
+def _index_names(row):
+    s = row["series"]
+    originals = {_key(t) for t in (s["title"], s["native_title"], row.get("_native"))} - {""}
+    seasons = set().union(*(_numbers(_SEASON, k) for k in originals))
+    parts = set().union(*(_numbers(_PART, k) for k in originals))
+    chapters = set().union(*(_numbers(_CHAPTER, k) for k in originals))
+    # 已核对的两站原名和榜单中文名保留。其他译名若省略或改变明确的季号、分段，不参与新绑定。
+    yield from originals
+    yield from row.get("_reviewed", ())
+    if any(re.search(r"赛段|賽段|stage$", k) for k in originals):
+        return
+    for alias in row.get("_confirmed", []):
+        key = _key(alias)
+        if not key or key in originals or _RECAP.search(key):
+            continue
+        if (_numbers(_SEASON, key) != seasons or _numbers(_PART, key) != parts
+                or _numbers(_CHAPTER, key) != chapters):
+            continue
+        if any(re.search("[篇編]", k) for k in originals) and not re.search(r"[篇編]|arc$", key):
+            continue
+        yield key
 
 
 def index(candidates, catalog=()):
@@ -167,13 +250,12 @@ def index(candidates, catalog=()):
         s = row["series"]
         # 一季被错误地分配给多个 Bangumi ID 时交由人工核实，不能占用已有线路。
         unique = len(owners[s["anilist_id"]]) == 1
-        for name in _names([s["title"], s["native_title"], *row["aliases"]]):
-            if key := _key(name):
-                names[key][s["slug"]] = (s["year"], row if unique else None)
+        for key in _index_names(row):
+            names[key][s["slug"]] = (s["year"], row if unique else None)
     return dict(names)
 
 
-def match(index, title, year=None):
+def match(index, title, year=None, *, check_detail=False):
     """保留季数、篇章、配音、剧场版等标记，不按子串或相似度猜测。"""
     if not isinstance(title, str) or not title.strip():
         return None
@@ -184,5 +266,10 @@ def match(index, title, year=None):
     hits = [row for y, row in index.get(_key(title), {}).values()
             if year in (None, "") or y == year]
     if len(hits) == 1 and hits[0] and _format_agrees(title, hits[0].get("_identity") or {}):
-        return hits[0]
+        row = hits[0]
+        if not check_detail and year in (None, "") and (
+                row["id"] in _LINKS or (row["id"], row["series"]["anilist_id"]) in _EQUIVALENTS
+                or _key(title) in row.get("_reviewed", ())):
+            return None
+        return row
     return None

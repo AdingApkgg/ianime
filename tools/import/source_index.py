@@ -33,24 +33,31 @@ def bootstrap(db, rows, media):
               AND directory_title.position=excluded.position
               AND directory_title.catalog->>'anilist' IS NOT DISTINCT FROM excluded.catalog->>'anilist'""",
             [(r["slug"], r["position"], r["id"], Jsonb(r),
-              Jsonb(m) if (m := media.get(str(r["anilist"]))) else None) for r in rows])
+              Jsonb(m) if (m := media.get(str(identity.reviewed(r)["anilist"]))) else None) for r in rows])
         if cur.rowcount != len(rows):
             raise ValueError("榜单身份或排名与现有目录不符")
 
 
-def refresh(db):
+def refresh(db, reviewed_media=None):
     rows = db.execute("""SELECT catalog,media FROM directory_title
-        WHERE catalog->>'anilist' IS NOT NULL AND
-        (checked_at IS NULL OR checked_at<now() - CASE WHEN media->>'status'='RELEASING'
-            THEN interval '4 hours' ELSE interval '14 days' END)
-        ORDER BY checked_at NULLS FIRST,position LIMIT 50""").fetchall()
+        WHERE CASE WHEN %s THEN subject_id=ANY(%s)
+        ELSE (catalog->>'anilist' IS NOT NULL OR subject_id=ANY(%s)) AND
+            (checked_at IS NULL OR checked_at<now() - CASE WHEN media->>'status'='RELEASING'
+            THEN interval '4 hours' ELSE interval '14 days' END) END
+        ORDER BY checked_at NULLS FIRST,position LIMIT 50""",
+        (reviewed_media is not None, list(identity._LINKS), list(identity._LINKS))).fetchall()
+    rows = [(identity.reviewed(r), old) for r, old in rows]
+    if reviewed_media is not None:
+        rows = [(r, old) for r, old in rows if r.get("_review") and not identity.candidate(r, old)]
     if not rows:
         return
-    found = identity.fetch_media(r["anilist"] for r, _ in rows)
+    found = reviewed_media if reviewed_media is not None else identity.fetch_media(r["anilist"] for r, _ in rows)
     with db.transaction():
         for r, old in rows:
             new = found.get(r["anilist"])
             valid = identity.candidate(r, new)
+            if reviewed_media is not None and not valid:
+                raise ValueError("复核映射与 AniList 快照不一致")
             db.execute("""UPDATE directory_title SET checked_at=now(), media=coalesce(%s,media)
                           WHERE slug=%s""", (Jsonb(new) if valid else None, r["slug"]))
             if valid and new != old:
@@ -63,6 +70,7 @@ def directory(db):
     rows = db.execute("SELECT catalog,media FROM directory_title ORDER BY position").fetchall()
     if not rows:
         raise ValueError("请先导入已核对的热门目录")
+    rows = [(identity.reviewed(r), m) for r, m in rows]
     titles = {m["id"]: c for r, m in rows if (c := identity.candidate(r, m))}
     return titles, identity.index(titles.values(), [r for r, _ in rows])
 
@@ -128,7 +136,10 @@ def links_for(cfg, item, row, rule):
     if cfg["kind"] == "html":
         if not re.fullmatch(cfg["detail_pattern"], item.source):
             raise ValueError("来源详情路径已改变")
-        entries = kazumi.episode_links({**cfg, **row, "source":item.source}, rule, item.source)
+        if cfg.get("detail_xpath"):
+            entries = feed.html_links(cfg,item,row)
+        else:
+            entries = kazumi.episode_links({**cfg, **row, "source":item.source}, rule, item.source)
     else:
         limit = row["_identity"].get("episodes") or max(2, row["max_episode"])
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
@@ -192,7 +203,8 @@ def bind(db, cfg, item, row, links, rule):
             ON CONFLICT(source_id,episode_id) DO UPDATE SET descriptor=excluded.descriptor,
             revision=excluded.revision,retry_at=now(),attempts=0,active=true,
             last_error=NULL,lease_id=NULL,lease_until=NULL,resolved_at=NULL
-            WHERE source_candidate.revision<>excluded.revision""",(sid,Jsonb(batch),series[0]))
+            WHERE source_candidate.revision<>excluded.revision OR NOT source_candidate.active""",
+            (sid,Jsonb(batch),series[0]))
         db.execute("""UPDATE provider_item SET status='bound',error=NULL WHERE provider=%s AND external_id=%s""",
                    (pid,item.source))
 
@@ -200,12 +212,24 @@ def blocked(error):
     return any(code in str(error) for code in ("HTTP 401", "HTTP 403", "HTTP 429", "HTTP 503"))
 
 
-def reconcile(db, cfg, titles, index, rule_dir, detail_limit):
+def isolate(db, pid, external_id):
+    # 冲突只冻结待解析入口。已有验播记录、手工开关和绑定留在原处。
+    with db.transaction():
+        db.execute("""UPDATE provider_item SET status='conflict',error='身份或来源冲突'
+            WHERE provider=%s AND external_id=%s""", (pid,external_id))
+        db.execute("""UPDATE source_candidate c SET active=false,requested_at=NULL,
+                lease_id=NULL,lease_until=NULL FROM source_binding b
+            WHERE b.source_id=c.source_id AND b.provider=%s AND b.external_id=%s""",
+            (pid,external_id))
+
+
+def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     pid = cfg["id"]
     pending = db.execute("""SELECT p.external_id,p.title,p.year,p.revision,p.payload,b.anilist_id
         FROM provider_item p LEFT JOIN source_binding b USING(provider,external_id)
-        WHERE p.provider=%s AND p.status IN ('new','retry','unmatched') AND p.retry_at<=now()
-        ORDER BY b.anilist_id IS NULL, p.retry_at, p.external_id""", (pid,)).fetchall()
+        WHERE p.provider=%s AND p.status IN ('new','retry','unmatched')
+        AND (p.retry_at<=now() OR (%s AND p.status='unmatched' AND b.source_id IS NULL))
+        ORDER BY b.anilist_id IS NULL, p.retry_at, p.external_id""", (pid,revisit)).fetchall()
     skipped, matched = [], []
     for source, title, year, revision, payload, aid in pending:
         if aid is not None:
@@ -214,14 +238,14 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit):
                 s = row["series"]
                 # 复用外部 ID；出现站点复用 ID、改季或改年时隔离增量，保留先前的绑定。
                 known = [s["title"], s["native_title"], *row["aliases"]]
-                if (year and year != s["year"]) or not any(
+                if (year and year != s["year"]) or not identity._format_agrees(title,row["_identity"]) or not any(
                         identity._key(title) == identity._key(name) for name in known):
                     row = None
             if not row:
-                skipped.append(("conflict",pid,source))
+                isolate(db,pid,source)
                 continue
         else:
-            row = identity.match(index, title, year)
+            row = identity.match(index, title, year, check_detail=bool(cfg.get("detail_xpath")))
         if not row or (cfg.get("single") and row["_identity"].get("episodes") != 1):
             skipped.append(("unmatched",pid,source))
             continue
@@ -229,6 +253,10 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit):
     with db.transaction(), db.cursor() as cur:
         cur.executemany("""UPDATE provider_item SET status=%s,retry_at=now()+interval '7 days'
             WHERE provider=%s AND external_id=%s""", skipped)
+        if matched and cfg["kind"] == "html":
+            db.execute("""UPDATE provider_item SET status='new',retry_at=now()
+                WHERE provider=%s AND status='unmatched' AND external_id=ANY(%s)""",
+                (pid,[item.source for _,item in matched]))
     rule = {}
     if cfg["kind"] == "html":
         if not matched or not detail_limit:
@@ -236,8 +264,15 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit):
         opts = {**cfg}
         if rule_dir and (path := rule_dir / (cfg["rule"]+".json")).exists():
             opts["rule_file"] = path
-        rule, _ = kazumi.load_rule(opts)
-        matched = sorted(matched,key=lambda pair: pair[0]["position"])[:detail_limit]
+        if cfg.get("detail_xpath"):
+            rule = {"baseURL":"https://"+cfg["site_hosts"][0]+"/","useWebview":True}
+        else:
+            rule, _ = kazumi.load_rule(opts)
+        covered = {r[0] for r in db.execute("""SELECT DISTINCT s.anilist_id FROM series s
+            JOIN episode e ON e.series_id=s.id JOIN source_candidate c ON c.episode_id=e.id
+            JOIN anime_source a ON a.id=c.source_id AND a.enabled WHERE c.active""")}
+        matched = sorted(matched,key=lambda pair: (
+            pair[0]["series"]["anilist_id"] in covered,pair[0]["position"]))[:detail_limit]
     bound = 0
     for row, item in matched:
         try:
@@ -246,9 +281,8 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit):
                 raise ValueError("未识别到正片入口")
             bind(db,cfg,item,row,links,rule)
             bound += 1
-        except (Conflict, psycopg.errors.UniqueViolation):
-            db.execute("""UPDATE provider_item SET status='conflict',error='身份或来源冲突'
-                WHERE provider=%s AND external_id=%s""", (pid,item.source))
+        except (Conflict, feed.DetailConflict, psycopg.errors.UniqueViolation):
+            isolate(db,pid,item.source)
         except Exception as exc:
             if isinstance(exc, psycopg.Error) or blocked(exc):
                 raise
@@ -271,7 +305,7 @@ def collect(cfg, titles, index, args):
         token = kazumi.site_proxy.set(proxy)
         try:
             changes = scan(db,cfg,args.pages,args.spool)
-            bound = reconcile(db,cfg,titles,index,args.rules,args.details)
+            bound = reconcile(db,cfg,titles,index,args.rules,args.details,args.revisit_unmatched)
             print(pid,"changed",changes,"indexed",bound,flush=True)
         except Exception as exc:
             if isinstance(exc, psycopg.Error):
@@ -288,6 +322,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--catalog", type=Path)
     parser.add_argument("--media", type=Path)
+    parser.add_argument("--reviewed-media", type=Path, help="只为已核定的 ID 修正导入 AniList 快照")
     parser.add_argument("--popular", type=Path, default=Path("popular.json"))
     parser.add_argument("--spool", type=Path)
     parser.add_argument("--rules", type=Path, default=Path("."))
@@ -295,6 +330,8 @@ def main():
     parser.add_argument("--pages",type=int, default=6)
     parser.add_argument("--threads",type=int, default=3)
     parser.add_argument("--details",type=int, default=15)
+    parser.add_argument("--revisit-unmatched", action="store_true",
+                        help="仅在更新身份映射时提前复查未绑定条目，保留失败退避和已有绑定")
     args = parser.parse_args()
     if bool(args.catalog) != bool(args.media):
         parser.error("初始化时需提供榜单和身份快照")
@@ -308,6 +345,8 @@ def main():
                     args.popular.read_bytes()):
                 raise ValueError("快照与发布的热门目录不同")
             bootstrap(db,rows,json.loads(args.media.read_bytes()))
+        elif args.reviewed_media:
+            refresh(db, {int(k): v for k, v in json.loads(args.reviewed_media.read_bytes()).items()})
         elif not args.spool:
             try:
                 refresh(db)

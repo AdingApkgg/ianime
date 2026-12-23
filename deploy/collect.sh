@@ -18,6 +18,8 @@ case "${1:-sync}" in
     exec timeout 900 "$python" -u tools/import/source_index.py --threads 3 --pages 8 --details 24
     ;;
   resolve)
+    export IANIME_PROBE_ORIGIN="${IANIME_PROBE_ORIGIN:-https://anime.saop.cc/}"
+    export IANIME_EXCLUDE_MEDIA_HOSTS="${IANIME_EXCLUDE_MEDIA_HOSTS-vip.dytt-hot.com,vip.ffzy-play6.com}"
     exec "$python" -u tools/import/resolve_worker.py --threads "${IANIME_WARM_THREADS:-2}"
     ;;
   *) exit 2 ;;

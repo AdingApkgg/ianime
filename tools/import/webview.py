@@ -13,7 +13,7 @@ import kazumi
 from public_net import public_url
 
 HLS_JS = Path(__file__).resolve().parents[2] / "apps/web/node_modules/hls.js/dist/hls.min.js"
-PROBE = "https://ianime.invalid/"
+PROBE = os.getenv("IANIME_PROBE_ORIGIN") or "https://ianime.invalid/"
 DENIED = (401, 403, 429, 503)
 
 
@@ -273,7 +273,7 @@ def catalog_media(cfg, url, kind, *, episode=None):
             and len(targets) == 1 and public_url(targets[0]) and kazumi.allowed(targets[0], [upstream]))
 
 
-def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=None):
+def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=None, allow_media=None):
     """验证指定单集，或同一条路线上连续的全部目标集。"""
     required = [episode_number] if episode_number else list(range(1, cfg.get("max_episode", 2) + 1))
     if [ep["number"] for ep in episodes] != required:
@@ -318,7 +318,15 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                 if media:
                     candidates[media] = media_type(media)
             trace["error"] = "未发现公开媒体"
-            for url, kind in list(candidates.items())[:3]:
+            checked = 0
+            for url, kind in candidates.items():
+                if checked >= 3:
+                    break
+                if allow_media and not allow_media(url):
+                    if not checked:
+                        trace["error"] = "媒体域名暂停验播"
+                    continue
+                checked += 1
                 if not catalog_media(cfg, url, kind, episode=ep["number"]):
                     if cfg.get("rule") == "external-fenix":
                         trace["error"] = "原声主清单与目标集号或来源不符"
@@ -335,6 +343,9 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     raise
                 except ValueError as exc:
                     trace["error"] = str(exc)
+                    if allow_media:
+                        # 只记录主机名，避免报告带入播放地址中的临时签名。
+                        trace.setdefault("failed_media", []).append((urlsplit(url).hostname, str(exc)))
                     continue
                 trace.pop("error")
                 trace.update(state, quality=kind, host=urlsplit(url).hostname)
