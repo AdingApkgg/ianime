@@ -97,12 +97,14 @@ def media_type(link, mime=""):
 
 
 @retry_network_change
-def sniff(browser, link, hosts=None, *, kadr_title=None):
+def sniff(browser, link, hosts=None, *, kadr_title=None, original=False):
     found = {}
     refused = []
 
     def remember(url, mime=""):
         if public_url(url) and (hosts is None or kazumi.allowed(url, hosts)):
+            if original and not urlsplit(url).path.endswith("/master.m3u8"):
+                return
             kind = media_type(url, mime)
             if kind and len(found) < 8:
                 found[url] = kind
@@ -138,6 +140,17 @@ def sniff(browser, link, hosts=None, *, kadr_title=None):
                     raise ValueError("分集播放按钮与标题或集号不符")
                 found.clear()
                 button.click(timeout=3500)
+                if original and not refused:
+                    # 音轨面板异步加载。只选原声，切换前的默认配音不能当备用线路。
+                    player = page.locator("#player")
+                    player.hover(position={"x": 80, "y": 80}, timeout=2500)
+                    player.locator('button[aria-label="Audio and subtitles"]').click(timeout=4500)
+                    option = player.locator("button.kp-option").filter(has_text=re.compile(r"^(Original|Оригінал)$"))
+                    option.wait_for(state="visible", timeout=4500)
+                    if option.get_attribute("aria-checked") != "true":
+                        found.clear()
+                        option.click(timeout=3000)
+                    end = time.monotonic() + 12
         except Error as exc:
             if refused:
                 raise Blocked(f"WebView HTTP {refused[0]}") from None
@@ -226,10 +239,21 @@ def decode(browser, link, kind, duration, hosts=None):
         return state
 
 
-def catalog_media(cfg, url, kind):
-    if cfg.get("rule") == "external-animotvslash":
+def catalog_media(cfg, url, kind, *, episode=None):
+    if cfg.get("rule") == "external-fenix":
         parts = urlsplit(url)
-        if not kazumi.allowed(url, cfg["media_hosts"]) or parts.query or parts.fragment:
+        query = parse_qs(parts.query, keep_blank_values=True)
+        # 分片会跳转到 fanixplay，入口必须是该集的 Fenix 主清单。
+        return (kind == "HLS" and kazumi.allowed(url, cfg["media_hosts"])
+                and parts.hostname == "media.fenixplay.xyz" and not parts.fragment
+                and episode is not None and bool(re.fullmatch(
+                    rf"/anime/[\w-]+/ep{episode:03d}/[\w-]+/[\w-]+/video/[\w-]+/[\w-]+/master\.m3u8",
+                    parts.path, flags=re.ASCII))
+                and query.keys() == {"v", "token"} and all(len(v) == 1 and v[0] for v in query.values()))
+    if cfg.get("rule") in ("external-animotvslash", "external-rumble"):
+        parts = urlsplit(url)
+        hosts = cfg.get("episode_hosts", {}).get(episode, cfg["media_hosts"])
+        if not kazumi.allowed(url, hosts) or parts.query or parts.fragment:
             return False
         if parts.hostname == "cdn.videas.fr":
             return kind == "HLS" and "/hlsv1/" in parts.path and parts.path.endswith(".m3u8")
@@ -252,7 +276,6 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
     required = [episode_number] if episode_number else list(range(1, cfg.get("max_episode", 2) + 1))
     if [ep["number"] for ep in episodes] != required:
         raise ValueError("目标正片不齐")
-    hosts = cfg.get("media_hosts")
     roads = {}
     for ep in episodes:
         for road, link in ep["links"]:
@@ -263,6 +286,7 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
         results = []
         seen = set()
         for ep in episodes:
+            hosts = cfg.get("episode_hosts", {}).get(ep["number"], cfg.get("media_hosts"))
             link = next(iter(links[ep["number"]]))
             trace = {"road": road[:40], "episode": ep["number"]}
             report.append(trace)
@@ -274,8 +298,9 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
             elif rule.get("useWebview") and kazumi.allowed(link, cfg["site_hosts"]):
                 trace["mode"] = "webview"
                 try:
-                    if cfg.get("rule") == "external-kadr":
-                        candidates = sniff(browser, link, hosts, kadr_title=cfg["detail_name"])
+                    if cfg.get("rule") in ("external-kadr", "external-fenix"):
+                        candidates = sniff(browser, link, hosts, kadr_title=cfg["detail_name"],
+                                           original=cfg["rule"] == "external-fenix")
                     else:
                         candidates = sniff(browser, link, hosts)
                 except Blocked:
@@ -292,7 +317,9 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     candidates[media] = media_type(media)
             trace["error"] = "未发现公开媒体"
             for url, kind in list(candidates.items())[:3]:
-                if not catalog_media(cfg, url, kind):
+                if not catalog_media(cfg, url, kind, episode=ep["number"]):
+                    if cfg.get("rule") == "external-fenix":
+                        trace["error"] = "原声主清单与目标集号或来源不符"
                     continue
                 if url in exclude:
                     trace["error"] = "与已有来源使用相同媒体"

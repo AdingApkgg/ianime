@@ -17,11 +17,20 @@ def fixture(route):
     path = urlsplit(route.request.url).path
     if path.startswith("/en/anime/"):
         return route.fulfill(content_type="text/html", body="""
+        <meta charset="utf-8">
         <div id="player">
           <button class="kp-bigplay" aria-label="Play: Mini, Episode 2 of 12"
             onclick="document.querySelector('video').src='https://cdn.invalid/stream'">Play</button>
+          <button aria-label="Audio and subtitles" onclick="document.querySelector('.kp-option').hidden=false">
+            Audio
+          </button>
+          <button hidden class="kp-option" aria-checked="false"
+            onclick="fetch('https://cdn.invalid/ep002/master.m3u8')">Оригінал</button>
           <video muted></video>
         </div>""")
+    if path == "/ep002/master.m3u8":
+        return route.fulfill(content_type="application/vnd.apple.mpegurl", body="#EXTM3U\n#EXT-X-ENDLIST",
+                             headers={"Access-Control-Allow-Origin": "*"})
     if path == "/stream":
         return route.fulfill(content_type="application/vnd.apple.mpegurl", body="#EXTM3U\n#EXT-X-ENDLIST")
     if path == "/watch":
@@ -62,6 +71,8 @@ with sync_playwright() as pw, patch.object(webview, "isolated", offline):
         link = "https://show.invalid/en/anime/mini/episode-2#player"
         assert webview.sniff(browser, link, ["cdn.invalid"], kadr_title="Mini") == {
             "https://cdn.invalid/stream": "HLS"}
+        assert webview.sniff(browser, link, ["cdn.invalid"], kadr_title="Mini", original=True) == {
+            "https://cdn.invalid/ep002/master.m3u8": "HLS"}
         try:
             webview.sniff(browser, link.replace("-2#", "-1#"), ["cdn.invalid"], kadr_title="Mini")
         except ValueError as error:

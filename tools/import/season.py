@@ -158,7 +158,7 @@ def independent_sources(doc, row, target):
             raise ValueError("独立片源的原名或首播年份与追踪记录冲突")
         rule_name = "external-" + name
         rule = {**catalog["definition"], "name": rule_name, "type": "anime", "api": 1}
-        yield SeasonSource({**row, "id": row["series"]["slug"] + "-" + rule_name,
+        cfg = SeasonSource({**row, "id": row["series"]["slug"] + "-" + rule_name,
                             "kind": "kazumi", "rule": rule_name, "name": catalog["name"],
                             "webview": True, "incremental": True, "target_lines": target,
                             "priority": catalog.get("priority", 80),
@@ -169,6 +169,23 @@ def independent_sources(doc, row, target):
                             "site_hosts": catalog["site_hosts"], "media_hosts": catalog["media_hosts"],
                             "detail": item["path"], "episode_info": doc.get("episode_info", {}).get(ident, {}),
                             "_entry": None, "_raw": json.dumps(rule, ensure_ascii=False, sort_keys=True)})
+        # 同一详情页可能提供不同媒体服务。只分开采集已核实的集数，保留各自的刷新和暂停状态。
+        alt = catalog.get("alternate", {})
+        numbers = alt.get("episodes", {}).get(ident)
+        if numbers:
+            if not isinstance(numbers, list) or not all(type(n) is int and n > 0 for n in numbers):
+                raise ValueError("独立备用线路集号无效")
+            primary_hosts = [h for h in cfg["media_hosts"] if h not in alt["media_hosts"]]
+            if not primary_hosts or not alt["media_hosts"]:
+                raise ValueError("备用线路需要不同的媒体域名")
+            cfg["episode_hosts"] = {n: primary_hosts for n in numbers}
+            alt_rule = "external-" + alt["id"]
+            yield SeasonSource({**cfg, "id": row["series"]["slug"] + "-" + alt_rule,
+                                "rule": alt_rule, "name": alt["name"], "priority": alt["priority"],
+                                "media_hosts": alt["media_hosts"], "episode_hosts": {},
+                                "catalog_episodes": numbers,
+                                "_raw": json.dumps({**rule, "name": alt_rule}, ensure_ascii=False, sort_keys=True)})
+        yield cfg
 
 
 def sources(doc, titles, sweep=False, previous=None):

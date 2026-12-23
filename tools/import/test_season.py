@@ -56,9 +56,19 @@ class SeasonTest(unittest.TestCase):
                 list(kazumi.episode_links(cfg, rule, cfg["detail"]))
         video = "https://cdn.videas.fr/media/s5/hlsv1/test/master.m3u8"
         self.assertTrue(webview.catalog_media(cfg, video, "HLS"))
-        self.assertTrue(webview.catalog_media(cfg, "https://hugh.cdn.rumble.cloud/video/1.mp4", "MP4"))
+        mp4 = "https://hugh.cdn.rumble.cloud/video/1.mp4"
+        self.assertFalse(webview.catalog_media(cfg, mp4, "MP4", episode=1))
+        self.assertTrue(webview.catalog_media(cfg, mp4, "MP4", episode=2))
         for url in (video + "?token=1", video.replace("hlsv1", "ad"), video.replace("cdn.", "other.")):
             self.assertFalse(webview.catalog_media(cfg, url, "HLS"))
+        alt = next(c for c in season.sources({**doc, "rules": []}, candidates(item))
+                   if c["rule"] == "external-rumble")
+        fetch.return_value = page.replace("main-episode-2", slug + "-episode-2")
+        self.assertEqual([e[0] for e in kazumi.episode_links(cfg, rule, cfg["detail"])], [1, 2])
+        alt_rule, _ = kazumi.load_rule(alt)
+        self.assertEqual([e[0] for e in kazumi.episode_links(alt, alt_rule, alt["detail"])], [1])
+        self.assertTrue(webview.catalog_media(alt, mp4, "MP4", episode=1))
+        self.assertFalse(webview.catalog_media(alt, video, "HLS", episode=1))
 
     @patch("kazumi.fetch")
     def test_kadr_player_links(self, fetch):
@@ -88,6 +98,30 @@ class SeasonTest(unittest.TestCase):
         self.assertFalse(webview.catalog_media(cfg, url, "MP4"))
         for invalid in (url + "&url=", url.replace("ashdi.vip", "localhost"), url.replace("proxy", "ads")):
             self.assertFalse(webview.catalog_media(cfg, invalid, "HLS"))
+
+    def test_fenix_requires_episode_master(self):
+        doc = json.loads(Path(__file__).with_name("season.json").read_text())
+        item = {**ITEM, "id": 218532, "title": {"native": "猫猫のひとりごと 第3期"}}
+        sources = season.sources({**doc, "rules": []}, candidates(item))
+        cfg = next(c for c in sources if c["rule"] == "external-fenix")
+        main = next(c for c in sources if c["rule"] == "external-kadr")
+        self.assertEqual(cfg["detail"], main["detail"])
+        self.assertNotEqual(cfg["id"], main["id"])
+        url = "https://media.fenixplay.xyz/anime/show/ep002/dub/id/video/cut/id/master.m3u8?v=x&token=y"
+        self.assertTrue(webview.catalog_media(cfg, url, "HLS", episode=2))
+        self.assertFalse(webview.catalog_media(main, url, "HLS", episode=2))
+        self.assertFalse(webview.catalog_media(cfg, url, "MP4", episode=2))
+        for invalid in (url.replace("ep002", "ep003"), url.replace("fenixplay", "fanixplay"),
+                        url.replace("master", "audio/playlist"), url.replace("/video/", "/ad/"),
+                        url + "&token=z", url.split("?")[0], url[:-1], url + "#trailer"):
+            self.assertFalse(webview.catalog_media(cfg, invalid, "HLS", episode=2))
+        # 站点可在第 2 集返回同一部的第 1 集，换签名后也不能发布。
+        stale = url.replace("ep002", "ep001").replace("token=y", "token=new")
+        episode = {**ITEMS[1], "links": [("1", "https://anikadr.watch/en/anime/mini/episode-2#player")]}
+        with patch("webview.sniff", return_value={stale: "HLS"}), patch("webview.decode") as decode:
+            with self.assertRaisesRegex(ValueError, "目标集号"):
+                webview.resolve(None, cfg, {"useWebview": True}, [episode], [], episode_number=2)
+            decode.assert_not_called()
 
     @patch("kazumi.fetch")
     def test_anispy_bound_episodes(self, fetch):

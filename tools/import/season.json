@@ -10,6 +10,11 @@
       "max_age_minutes": 30,
       "site_hosts": ["anikadr.watch"],
       "media_hosts": ["media.anikadr.watch"],
+      "alternate": {
+        "id": "fenix", "name": "Fenix 原声", "priority": 107,
+        "media_hosts": ["media.fenixplay.xyz", "media.fanixplay.xyz"],
+        "episodes": {"218532": [1]}
+      },
       "titles": {
         "218532": {"path": "/en/anime/maomao-no-hitorigoto-3rd-season", "title": "Maomao no Hitorigoto 3rd Season", "native": "猫猫のひとりごと 第3期", "year": 2026},
         "218938": {"path": "/en/anime/hotaru-no-yomeiri-choitashi", "title": "Hotaru no Yomeiri: Choitashi", "native": "ホタルの嫁入り ちょいたし", "year": 2026}
@@ -25,6 +30,11 @@
       "priority": 110,
       "site_hosts": ["animotvslash.org"],
       "media_hosts": ["cdn.videas.fr", "hugh.cdn.rumble.cloud"],
+      "alternate": {
+        "id": "rumble", "name": "Rumble", "priority": 111,
+        "media_hosts": ["hugh.cdn.rumble.cloud"],
+        "episodes": {"218217": [1]}
+      },
       "titles": {
         "215835": {"path": "/anime/umayuru-full-gate-ona/", "title": "Umayuru: Full Gate! (ONA)", "native": "うまゆるふるげ〜と!", "year": 2026},
         "218217": {"path": "/anime/dark-summoner-to-dekiteiru-mini-anime-gekijou-tv-short/", "title": "Dark Summoner to Dekiteiru Mini Anime Gekijou (TV Short)", "native": "JKダークサモナーとデキ……ていない!?", "native_alias": "ダークサモナーとできているミニアニメ劇場", "year": 2026}

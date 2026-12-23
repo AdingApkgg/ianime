@@ -330,14 +330,15 @@ def catalog_roads(cfg, rule, doc, source):
     if (len(titles) != 1 or normalize(titles[0].text_content()) not in expected
             or not doc.xpath(rule["detailYear"], year=str(series["year"]))):
         raise ValueError("独立片源的标题或年份不符")
-    if rule["name"] in ("external-miruro", "external-anispy", "external-animotvslash", "external-kadr"):
+    if rule["name"] in ("external-miruro", "external-anispy", "external-animotvslash",
+                         "external-kadr", "external-fenix", "external-rumble"):
         canonical = urljoin(rule["baseURL"], source)
         ids = doc.xpath('//a[starts-with(@href,"https://anilist.co/anime/")]/@href')
         if (doc.xpath('//link[@rel="canonical"]/@href') != [canonical]
                 or (ids and series["homepage"] not in ids)
                 or doc.xpath('//dt[normalize-space(.)="Country"]/following-sibling::dd[1][normalize-space(.)!="Japan"]')):
             raise ValueError("独立片源的条目或产地不符")
-        if rule["name"] == "external-kadr":
+        if rule["name"] in ("external-kadr", "external-fenix"):
             native = doc.xpath('//p[contains(@class,"text-sakura-200/80")]/text()')
             if len(native) != 1 or normalize(native[0]) != normalize(series["native_title"]):
                 raise ValueError("独立片源的日文原名不符")
@@ -349,7 +350,7 @@ def catalog_roads(cfg, rule, doc, source):
                     entries.append((number, anchor.get("href")))
             yield "", entries
             return
-        if rule["name"] == "external-animotvslash":
+        if rule["name"] in ("external-animotvslash", "external-rumble"):
             # 同一季的本篇、迷你剧和先导片有各自的详情页。分集链接沿用详情页的完整 slug。
             match = re.fullmatch(r"/anime/([a-z0-9-]+)/", source)
             aliases = {normalize(alias) for text in doc.xpath('//span[@class="alter"]/text()')
@@ -458,6 +459,8 @@ def episode_links(cfg, rule, source):
         for j, raw_number, value in numbered:
             number = raw_number - offset
             if not 0 < number <= cfg.get("max_episode", 99999):
+                continue
+            if "catalog_episodes" in cfg and number not in cfg["catalog_episodes"]:
                 continue
             link = urljoin(rule["baseURL"], value.strip()) if value else ""
             if "detail" in cfg and not allowed(link, cfg["site_hosts"]):
