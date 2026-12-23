@@ -153,7 +153,7 @@
   {"id":8474,"anilist":8426,"year":2011,"title":"放浪男孩","aliases":["放浪息子"]},
   {"id":10291,"anilist":4672,"year":2008,"title":"攻壳机动队2.0","aliases":["攻壳机动队 2.0","攻壳机动队剧场版2.0"]},
   {"id":10844,"anilist":10163,"year":2011,"title":"金钱掌控","aliases":["C 金钱掌控","C：金钱掌控"]},
-  {"id":11629,"anilist":6954,"year":2011,"title":"剧场版 空之境界 终章 空之境界","aliases":["空之境界 终章","空之境界终章：空之境界","空之境界剧场版：终章 空之境界"]},
+  {"id":11629,"anilist":6954,"year":2011,"title":"剧场版 空之境界 终章 空之境界","aliases":["空之境界 终章","空之境界终章：空之境界","空之境界剧场版：终章 空之境界"],"parts":[{"name":"空之境界 终章 空之境界","episodes":1,"ids":{"modu":"5960"},"source_year":2010},{"name":"空之境界终章空之境界","episodes":1,"ids":{"bfzy":"121093"},"source_year":2010}]},
   {"id":15910,"anilist":11617,"year":2012,"title":"恶魔高校 D×D","aliases":["恶魔高校D×D第一季","恶魔高校DxD第一季"]},
   {"id":18631,"anilist":6773,"year":2011,"title":"灼眼的夏娜III -Final-","aliases":["灼眼的夏娜第三季","灼眼的夏娜 第三季","灼眼的夏娜第三季 Final"]},
   {"id":21032,"anilist":11061,"year":2011,"title":"猎人","aliases":["全职猎人2011","全职猎人（2011）","全职猎人 2011版","猎人（2011）"]},
@@ -192,12 +192,12 @@
   {"id":402223,"anilist":155211,"year":2023,"title":"在地下城寻求邂逅是否搞错了什么 第四季 深章 灾厄篇","aliases":["在地下城寻求邂逅是否搞错了什么第四季 深章 灾厄篇"]},
   {"id":411428,"anilist":158928,"year":2023,"title":"剧场版 间谍过家家 代号：白","aliases":["间谍过家家 代号：白","间谍过家家剧场版 代号：白","间谍过家家 代号：白 剧场版"]},
   {"id":424372,"anilist":162670,"year":2023,"title":"石纪元 新世界 第2部分","aliases":["石纪元第三季 Part 2","石纪元 第三季 第二部分","石纪元 新世界 第二部分","新石纪 第三季 第二部分"]},
-  {"id":443831,"anilist":166617,"year":2026,"title":"Fate/strange Fake","aliases":["命运-奇异赝品 TV版","命运/奇异赝品 TV版","命运-奇异赝品（2026）"]},
+  {"id":443831,"anilist":166617,"year":2026,"title":"Fate/strange Fake","aliases":["命运-奇异赝品 TV版","命运/奇异赝品 TV版","命运-奇异赝品（2026）"],"parts":[{"name":"命运/奇异赝品","episodes":13,"ids":{"suoni":"105977","wujin":"124511","niuniu":"97142","lzizy":"99836","uku":"53876","bfzy":"119070"},"source_year":2024}]},
   {"id":470660,"anilist":171627,"year":2025,"title":"剧场版 链锯人 蕾塞篇","aliases":["链锯人剧场版：蕾塞篇","电锯人剧场版：蕾塞篇","剧场版 电锯人 蕾塞篇"]},
   {"id":489820,"anilist":178533,"year":2024,"title":"乱马1/2","aliases":["乱马1/2（2024）","乱马1/2 2024","乱马1/2 2024版第一季"]},
   {"id":496276,"anilist":177699,"year":2026,"title":"攻壳机动队 THE GHOST IN THE SHELL","aliases":["攻壳机动队（2026）","攻壳机动队2026","攻壳机动队"]},
   {"id":501958,"anilist":178788,"year":2025,"title":"剧场版 鬼灭之刃 无限城篇 第一章 猗窝座再袭","aliases":["鬼灭之刃剧场版 无限城篇 第一章 猗窝座再袭","鬼灭之刃：无限城篇 第一章 猗窝座再来","鬼灭之刃 剧场版 无限城篇 第一章 猗窝座再来","鬼灭之刃：无限城篇 第一章 猗窝座再袭","鬼灭之刃：无限城篇第一章猗窝座再袭剧场版"]},
-  {"id":508003,"anilist":189117,"year":2025,"title":"石纪元 科学与未来 第2部分","aliases":["新石纪第四季 第二部分","新石纪 第Ⅳ季 第二部分","石纪元 第四季 第二部分"]},
+  {"id":508003,"anilist":189117,"year":2025,"title":"石纪元 科学与未来 第2部分","aliases":["新石纪第四季 第二部分","新石纪 第Ⅳ季 第二部分","石纪元 第四季 第二部分"],"parts":[{"name":"石纪元第四季","episodes":12,"ids":{"suoni":"106636","modu":"48511","bfzy":"82013","wujin":"125013","niuniu":"97607","zy360":"71516","chang":"4297"},"total":37,"first":13},{"name":"石纪元 第四季 Part 2","episodes":12,"ids":{"uku":"58206"},"number_from":13}]},
   {"id":529966,"anilist":185731,"year":2025,"title":"乱马1/2 第二季","aliases":["乱马1/2（2024）第二季","乱马1/2 2024版第二季","乱马 第二季","乱马1 2第二季"]},
   {"id":4014,"anilist":2418,"year":2007,"title":"异邦人 无皇刃谭","aliases":["异邦人：无皇刃谭"]},
   {"id":49892,"anilist":14175,"year":2013,"title":"剧场版 花开伊吕波 HOME SWEET HOME","aliases":["花开伊吕波剧场版：甜蜜的家"]},
@@ -237,5 +237,7 @@
   {"id":106207,"anilist":20751,"year":2014,"title":"虫师 续章 第2部分","aliases":[],"parts":[{"name":"虫师续章","episodes":10,"ids":{"chang":"138570"},"first":11,"total":20}]},
   {"id":11834,"anilist":9969,"year":2011,"title":"银魂'","aliases":[],"parts":[{"name":"银魂第二季","episodes":51,"ids":{"modu":"5004"},"first":1,"total":64}]},
   {"id":840,"anilist":1033,"year":2002,"title":"千年女优","aliases":[],"parts":[{"name":"千年女优","episodes":1,"ids":{"suoni":"37429","wujin":"82275","modu-film":"1677","lzizy":"662","bfzy":"26397","zuidazy":"37429"},"source_year":2001}]},
-  {"id":839,"anilist":437,"year":1998,"title":"蓝色恐惧","aliases":[],"parts":[{"name":"未麻的部屋","episodes":1,"ids":{"suoni":"38268","wujin":"81609","modu-film":"50537","lzizy":"572","bfzy":"35525","zuidazy":"38268"},"source_year":1997}]}
+  {"id":839,"anilist":437,"year":1998,"title":"蓝色恐惧","aliases":[],"parts":[{"name":"未麻的部屋","episodes":1,"ids":{"suoni":"38268","wujin":"81609","modu-film":"50537","lzizy":"572","bfzy":"35525","zuidazy":"38268"},"source_year":1997}]},
+  {"id":99796,"anilist":20625,"year":2015,"title":"摇曳百合 夏日时光！","aliases":[],"parts":[{"name":"摇曳百合 暑假时光","episodes":1,"ids":{"modu":"6050"},"source_year":2014},{"name":"摇曳百合暑假时光","episodes":1,"ids":{"lzizy":"61757"},"source_year":2014}]},
+  {"id":47576,"anilist":15417,"year":2012,"title":"银魂' 延长战","aliases":[],"parts":[{"name":"银魂' 延长战 (253-265)","episodes":13,"ids":{"wydm":"/vodetail_yinhun039yanchangzhan253265.html"},"number_from":253}]}
 ]

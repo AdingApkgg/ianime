@@ -166,6 +166,22 @@ class SourceIndexTest(unittest.TestCase):
                 with self.assertRaises(sync.Conflict):
                     sync.links_for(self.cfg,self.page(end=end).items[0],row,{})
 
+    def test_absolute_numbers_require_a_complete_reviewed_range(self):
+        key = ("ci-feed","9")
+        pin = (1234567,990100,2025,"星之旅","星之旅 续",3)
+        with patch.dict(identity._PINS,{key:pin}), patch.dict(identity._PARTS,{key:dict(number_from=253)}):
+            self.assertIsNone(identity.reviewed_part(self.index,*key,pin[4],None))
+            self.assertIsNone(identity.reviewed_part(self.index,*key,pin[4],2024,check_detail=True))
+            row = identity.reviewed_part(self.index,*key,pin[4],None,check_detail=True)
+            item = self.page(end=3).items[0]
+            def read(*numbers):
+                item.data["vod_play_url"] = "#".join(f"第{n}集$https://cdn.invalid/{n}.m3u8" for n in numbers)
+                return sync.links_for(self.cfg,item,row,{})
+            self.assertTrue(read(255,254,253)[1][0][1].endswith("/253.m3u8"))
+            for numbers in ((252,253,254,255),(253,255),(1,2,3),(253,254,255,256)):
+                with self.assertRaises(sync.Conflict):
+                    read(*numbers)
+
     def test_episode_specific_seconds(self):
         with patch.dict(identity._DURATIONS, {(1234567,990100,2025,"星之旅"):[135,195,315]}):
             sync.save_page(self.db,"ci-feed",self.page(end=3),False)

@@ -53,7 +53,11 @@ journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
 
 分割放送可在 `provider_aliases.json` 的 `parts` 中记录核实过的提供方条目 ID、站点原始标题和集数。对核实过的合集，`total` 表示源站完整集数，`first` 指定本站第一集在合集里的位置。例如 [飙马野郎](https://jojo-portal.com/news/anime/598/) 的合并版第 2 至 12 集对应第二、三赛段。要求完整集序，任一集缺失或增加都会触发隔离。条目 ID 专用的标题不自动加入通用别名。
 
-仅在具体来源 ID 和版本均已核实时，用 `source_year` 记录源站采用的制作年或提前上映年，例如 [千年女优](https://jfdb.jp/en/title/135) 和 [未麻的部屋](https://jfdb.jp/title/7568)。榜单与 AniList 身份的年份校验仍然生效。[短篇集](https://bgm.tv/subject/504950/ep) 各话时长不同时，`duration_seconds` 可指定完整的逐集秒数，不会修改已入库分集。站点主域名与备用域名共用同一来源和游标。
+有些站点把分季单独列出，仍保留原编号。此时用 `number_from` 声明源站首集号。例如 [石纪元第四季第二部分](https://dr-stone.jp/bddvd/4th/4th-box2/) 使用原编号 13 至 24，[银魂延长战](https://bgm.tv/subject/47576) 使用 253 至 265。缺号、越界和同名条目的其他 ID 都不能套用此规则。HTML 列表缺年份时，还须在详情页核对年份。
+
+仅在具体来源 ID 和版本均已核实时，用 `source_year` 记录源站采用的制作年或提前上映年，例如 [千年女优](https://jfdb.jp/en/title/135)、[未麻的部屋](https://jfdb.jp/title/7568)、[空之境界终章](https://www.karanokyoukai.com/archive/news/index.html) 和 [摇曳百合夏日时光](https://yuruyuri.com/ova/product/nachuyachumi.php)。榜单与 AniList 身份的年份校验仍然生效。[短篇集](https://bgm.tv/subject/504950/ep) 各话时长不同时，`duration_seconds` 可指定完整的逐集秒数，不会修改已入库分集。站点主域名与备用域名共用同一来源和游标。
+
+《Fate/strange Fake》有[第 1 话于 2024 年先行播出](https://news.aniplex.co.jp/detail.html?id=66676)和[2026 年电视放送](https://fate-strange-fake.com/onair/)两种标年。只为已核对的 13 集目录保留 2024 年映射。2023 年《黎明低语》特别篇另行绑定。
 
 更新复核表后可单次传入 `--reviewed-media media.json --revisit-unmatched`，使用 catalog_snapshot.py 生成的受信任 AniList 快照补充身份，提前重查尚未绑定的未命中条目。这个开关不解除站点暂停或失败退避。常规任务无需传入。
 

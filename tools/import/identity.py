@@ -290,11 +290,14 @@ def match(index, title, year=None, *, check_detail=False):
     return None
 
 
-def reviewed_part(index, provider, external_id, title, year):
+def reviewed_part(index, provider, external_id, title, year, *, check_detail=False):
     """特定外部 ID 必须同时符合复核过的片名和源站年份，不将合并标题用作通用别名。"""
     pin = _PINS.get((provider, external_id))
     part = _PARTS.get((provider, external_id), {})
-    if not pin or (title, year) != (pin[4], part.get("source_year", pin[2])):
+    if not pin or title != pin[4]:
+        return None
+    # HTML 目录可能不带年份，详情页必须再验榜单年份、标题、地区和路径 ID。
+    if year != part.get("source_year", pin[2]) and not (check_detail and year is None and "source_year" not in part):
         return None
     hits = [row for y, row in index.get(_key(pin[3]), {}).values()
             if y == pin[2] and row and row["id"] == pin[0]]

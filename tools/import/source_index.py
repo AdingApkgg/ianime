@@ -159,6 +159,7 @@ def links_for(cfg, item, row, rule):
     part = identity._PARTS.get(key, {})
     start = part.get("first", 1)
     total = part.get("total", row["max_episode"])
+    number_from = part.get("number_from", 1)
     if cfg["kind"] == "html":
         if not re.fullmatch(cfg["detail_pattern"], item.source):
             raise ValueError("来源详情路径已改变")
@@ -180,7 +181,8 @@ def links_for(cfg, item, row, rule):
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
                    for name, group in feed.roads(item, limit) for label, url in group)
     for number, name, url in entries:
-        if pinned and number > total:
+        number -= number_from - 1
+        if pinned and not 1 <= number <= total:
             raise Conflict("来源已合并分季")
         if 1 <= number <= total and public_url(url) and (name, url) not in links[number]:
             links[number].append((name, url))
@@ -279,7 +281,8 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     skipped, matched = [], []
     for source, title, year, revision, payload, aid in pending:
         if (pid,source) in identity._PINS:
-            row = identity.reviewed_part(index,pid,source,title,year)
+            row = identity.reviewed_part(index,pid,source,title,year,
+                                         check_detail=cfg["kind"] == "html" and bool(cfg.get("detail_xpath")))
             if not row or (aid is not None and row["series"]["anilist_id"] != aid):
                 isolate(db,pid,source)
                 continue
