@@ -1,0 +1,85 @@
+name: ianime
+x-limits: &service
+  restart: unless-stopped
+  logging:
+    driver: local
+    options: { max-size: "10m", max-file: "3" }
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 128
+services:
+  db:
+    <<: *service
+    image: postgres:18-alpine
+    mem_limit: 640m
+    cpus: 1
+    environment:
+      POSTGRES_USER: ianime
+      POSTGRES_DB: ianime
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    ports: ["127.0.0.1:38761:5432"]
+    volumes: ["pgdata:/var/lib/postgresql"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "ianime", "-d", "ianime"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  api:
+    <<: *service
+    image: debian:trixie-slim
+    user: "1000:1000"
+    read_only: true
+    mem_limit: 256m
+    cpus: 1
+    depends_on:
+      db: { condition: service_healthy }
+    entrypoint: ["/app/ianime-api"]
+    volumes: ["./releases/${RELEASE:?}/ianime-api:/app/ianime-api:ro"]
+    environment:
+      API_BIND: 0.0.0.0:8080
+      DATABASE_URL: postgres://ianime:${POSTGRES_PASSWORD:?}@db/ianime
+      IANIME_ADMIN_TOKEN: ${IANIME_ADMIN_TOKEN:?}
+  web:
+    <<: *service
+    image: oven/bun:1.4.5
+    user: "1000:1000"
+    read_only: true
+    mem_limit: 640m
+    cpus: 1.5
+    depends_on: [api]
+    working_dir: /app
+    volumes:
+      - ./releases/${RELEASE:?}/web:/app:ro
+      - ./releases/${RELEASE:?}/popular.json:/data/popular.json:ro
+    command: ["bun", "server.ts"]
+    environment:
+      NODE_ENV: production
+      HOST: "0.0.0.0"
+      API_ORIGIN: http://api:8080
+      IANIME_POPULAR: /data/popular.json
+    healthcheck:
+      test: ["CMD","bun","-e","if (!(await fetch('http://127.0.0.1:3000/api/v1/series')).ok) process.exit(1)"]
+      interval: 30s
+      start_interval: 3s
+      start_period: 20s
+      timeout: 8s
+  caddy:
+    <<: *service
+    image: caddy:2-alpine
+    cpus: 0.5
+    mem_limit: 192m
+    ports: ["127.0.0.1:38760:80"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro"]
+    depends_on:
+      web: { condition: service_healthy }
+  tunnel:
+    <<: *service
+    image: cloudflare/cloudflared:2026.11.2
+    user: "1000:1000"
+    read_only: true
+    cpus: 0.5
+    mem_limit: 192m
+    command: ["tunnel", "--no-autoupdate", "--config", "/etc/cloudflared/tunnel.yml", "run"]
+    volumes: ["./secrets:/etc/cloudflared:ro"]
+    depends_on: [caddy]
+volumes:
+  pgdata:

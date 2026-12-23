@@ -1,0 +1,13 @@
+[Unit]
+Description=iAnime verified Japanese anime import
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ianime
+ExecStart=/usr/bin/bash %h/ianime/collect.sh
+TimeoutStartSec=100min
+CPUQuota=160%
+MemoryHigh=1300M
+MemoryMax=1800M
+Nice=10
+UMask=0077

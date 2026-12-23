@@ -1,4 +1,6 @@
-# ianime
+# iAnime
+
+[在线站点](https://anime.saop.cc) · [Arch 生产部署和热门榜说明](deploy/README.md)
 
 在线动漫站。支持番剧检索、追番、分集播放、切换线路、断点续播和自动连播。观看进度保存在浏览器中。采集器把来源、元数据、线路和任务状态写入 PostgreSQL，视频只在线读取。
 

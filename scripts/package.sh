@@ -10,7 +10,7 @@ cp README.md LICENSE "$root/"
 cp "${API_BIN:-target/release/ianime-api}" "$root/ianime-api"
 cp -R apps/web/{build,bun.lock,package.json,server.ts,online.ts} "$root/apps/web/"
 mkdir -p "$root/tools/import"
-cp tools/import/{archive_source.py,kazumi.py,public_net.py,webview.py,worker.py,season.py,season.json,frieren.json,xpath.example.json,maccms.example.json,requirements.txt} "$root/tools/import/"
+cp tools/import/{archive_source.py,kazumi.py,public_net.py,webview.py,worker.py,season.py,popular.py,popular_worker.py,season.json,frieren.json,xpath.example.json,maccms.example.json,requirements.txt} "$root/tools/import/"
 cp scripts/{smoke.sh,check_playback.py} "$root/scripts/"
 (cd "$root/apps/web" && bun install --production --frozen-lockfile)
 tar -C "$out" -czf "$out/ianime-linux-x64.tar.gz" ianime

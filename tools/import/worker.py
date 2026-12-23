@@ -268,7 +268,8 @@ def incremental(db, cfg, rule, identity, exclude, force=False):
         token = kazumi.site_proxy.set(proxy)
         try:
             items = list(kazumi.episodes(cfg, rule, identity))
-            pending = [e for e in reversed(items) if e["number"] not in ready and e["number"] not in covered]
+            order = items if cfg.get("oldest_first") else reversed(items)
+            pending = [e for e in order if e["number"] not in ready and e["number"] not in covered]
             if not pending:
                 return []
             with webview.browser_session(browser_proxy) as browser:

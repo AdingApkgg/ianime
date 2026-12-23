@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh iAnime episode availability
+
+[Timer]
+OnStartupSec=3min
+OnUnitInactiveSec=5min
+Unit=ianime-collect.service
+
+[Install]
+WantedBy=timers.target

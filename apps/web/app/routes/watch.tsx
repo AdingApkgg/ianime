@@ -15,7 +15,7 @@ export async function loader({ params }: Route.LoaderArgs) {
   return { ...data, index, sources };
 }
 export const meta = ({loaderData}: Route.MetaArgs) => [
-  {title: loaderData ? loaderData.series.title + " " + loaderData.episodes[loaderData.index].label + " · ianime" : "ianime"},
+  {title: loaderData ? loaderData.series.title + " " + loaderData.episodes[loaderData.index].label + " · iAnime" : "iAnime"},
 ];
 
 export default function Watch({loaderData}: Route.ComponentProps) {

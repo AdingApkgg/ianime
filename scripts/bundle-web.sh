@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# React Router 构建后打成自包含的 Bun 服务。生产目录无需复制 node_modules。
+set -euo pipefail
+out="${1:?请指定空的输出路径}"
+mkdir -p "$out/web/build"
+out="$(realpath "$out")"
+cd apps/web
+cp -r build/client "$out/web/build/"
+sed 's@const path = "\./build/server/index\.js";@import * as compiled from "./server/index.js";@;s@from "./online"@from "../online"@;s/const build = await import(path) as ServerBuild;/const build = compiled as ServerBuild;/' server.ts >build/bundle.ts
+bun build build/bundle.ts --target=bun --minify --outfile="$out/web/server.ts"
+(cd "$out" && tar -czf compact.tar.gz web && sha256sum compact.tar.gz >compact.sha)

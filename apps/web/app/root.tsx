@@ -9,7 +9,7 @@ export function Layout({ children }: { children: React.ReactNode }) {
   return <html lang="zh-CN"><head>
     <meta charSet="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="theme-color" content="#0c1019" />
+    <meta name="theme-color" content="#0c0d12" />
     <link rel="icon" href="/mark.svg" /><Meta /><Links />
   </head><body>{children}<ScrollRestoration /><Scripts /></body></html>;
 }
@@ -45,7 +45,7 @@ function Header() {
   const tab = new URLSearchParams(search).get("tab");
   const active = pathname === "/" ? "/" : pathname === "/library" && tab ? "/library?tab=" + tab : "/library";
   return <header className="top"><div className="wrap flex items-center">
-    <Link className="brand" to="/"><img alt="" width="36" height="36" src="/mark.svg"/>ianime</Link>
+    <Link className="brand" to="/"><img alt="" width="36" height="36" src="/mark.svg"/>iAnime</Link>
     <nav>{([
       ["/", "首页", House], ["/library", "番剧库", Library],
       ["/library?tab=following", "我的追番", Bookmark],
@@ -63,7 +63,7 @@ function Header() {
 
 export default function App() {
   return <><Header /><main><Outlet /></main>
-    <footer className="wrap">ianime <span>·</span> <a href="https://github.com/AdingApkgg/ianime">开源项目</a> <span>·</span> AGPL-3.0</footer></>;
+    <footer className="wrap">iAnime <span>·</span> <a href="https://github.com/AdingApkgg/ianime">开源项目</a> <span>·</span> AGPL-3.0</footer></>;
 }
 
 export function ErrorBoundary({ error }: Route.ErrorBoundaryProps) {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Activity, ArrowRight, RefreshCw, ShieldCheck } from "lucide-react";
 
-export const meta = () => [{title:"采集管理 · ianime"}, {name:"robots",content:"noindex,nofollow"}];
+export const meta = () => [{title:"采集管理 · iAnime"}, {name:"robots",content:"noindex,nofollow"}];
 
 type Source = {
   id:string; name:string; kind:string; enabled:boolean; interval_minutes:number;
