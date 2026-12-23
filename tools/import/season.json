@@ -107,7 +107,8 @@
   "episode_info": {
     "176314": {"1": {"duration_seconds": 2820}},
     "199007": {"9": {"duration_seconds": 1440}},
-    "216895": {"11": {"duration_seconds": 1500}, "12": {"duration_seconds": 1560}}
+    "216895": {"11": {"duration_seconds": 1500}, "12": {"duration_seconds": 1560}},
+    "217782": {"1": {"duration_seconds": 660}}
   },
   "rules": [
     {"rule":"giriGiriLove", "name":"GiriGiri", "priority":10, "roads":["chs","cht"]},

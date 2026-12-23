@@ -29,6 +29,17 @@ def candidates(*items):
 
 
 class SeasonTest(unittest.TestCase):
+    @patch("kazumi.episode_links")
+    def test_external_episode_duration(self, links):
+        doc = json.loads(Path(__file__).with_name("season.json").read_text())
+        item = {**ITEM, "id": 217782, "duration": 12, "title": {"native": "彼女の友達 ミニアニメ劇場"}}
+        cfg, = season.sources({**doc, "rules": []}, candidates(item))
+        rule, _ = kazumi.load_rule(cfg)
+        links.return_value = [(n, "1", f"https://miruro.at{cfg['detail']}/ep-{n}") for n in (1, 2)]
+        # 万代频道第 1 集标注 11 分钟，其他集继续沿用整季默认值。
+        self.assertEqual([ep["duration"] for ep in kazumi.episodes(cfg, rule, worker.identity_for(cfg))],
+                         [660, 720])
+
     @patch("kazumi.fetch")
     def test_miruro_episode_identity_and_expiry(self, fetch):
         doc = json.loads(Path(__file__).with_name("season.json").read_text())
