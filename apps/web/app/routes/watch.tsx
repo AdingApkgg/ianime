@@ -1,7 +1,8 @@
+import {EpisodeActions} from "../components/personal";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, redirect, useNavigate } from "react-router";
 import { ChevronLeft, SkipBack, SkipForward } from "lucide-react";
-import { EpisodePicker, Follow, SeriesExtras, SeriesInfo } from "../components/catalog";
+import { EpisodePicker, Follow, Related, SeriesExtras, SeriesInfo } from "../components/catalog";
 import { detail, lines, pending } from "../lib/api.server";
 import { subject } from "../lib/popular.server";
 import { officialVideos } from "../lib/official";
@@ -21,6 +22,9 @@ export async function loader({ params }: Route.LoaderArgs) {
   if (index < 0 || sources.length === 0) throw new Response(null, { status: 404 });
   const live = new Set(data.episodes.map(e => e.episode_key));
   const row = subject(params.slug);
+  if (row) for (const ep of data.episodes) {
+    if (ep.thumbnail===data.series.artwork || ep.thumbnail.startsWith("https://api.bgm.tv/")) ep.thumbnail=row.poster;
+  }
   return { ...data, index, sources, row, official:row ? officialVideos(row) : null,
     keys:(await indexed).filter(key => !live.has(key)) };
 }
@@ -61,6 +65,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
           <h1>{ep.label} · {ep.title}</h1>
           <Follow slug={series.slug}/>
         </div>
+        <EpisodeActions key={ep.episode_key} slug={series.slug} episode={ep.episode_key}/>
         {ep.synopsis && ep.synopsis!==series.synopsis && ep.synopsis!==row?.synopsis && <p>{ep.synopsis}</p>}
         {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
           {series.license_url && <a href={series.license_url}>原作许可</a>}
@@ -73,6 +78,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
     </div>
     <div className="watch-info">
       <SeriesInfo slug={series.slug} row={row} series={series} pending={keys.length} compact/>
+      <Related row={row}/>
       <SeriesExtras official={official} synopsis={row?.synopsis || series.synopsis}/>
     </div>
   </div>;

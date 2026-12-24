@@ -17,7 +17,9 @@ def check(page, site, slug):
     page.on("pageerror", lambda error: errors.append(str(error)))
     for width in (1366, 390):
         page.set_viewport_size({"width": width, "height": 860})
-        assert page.goto(site, wait_until="domcontentloaded").ok
+        response = page.goto(site, wait_until="domcontentloaded")
+        assert response.ok and response.headers.get("speculation-rules") == '"/navigation-rules.json"'
+        assert page.request.get(site+"/navigation-rules.json").json() == {"prefetch":[]}
         expect(page.locator(".picker button")).to_have_count(5)
         expect(page.locator(".week-tabs button")).to_have_count(7)
         expect(page.locator(".seasonal .poster")).to_have_count(1)
@@ -40,6 +42,18 @@ def check(page, site, slug):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.locator('.top a[href="/weekly"]').click()
         expect(page.locator(".week-days .slot")).to_have_count(1)
+        for path,selector in (("/genres",".facet-tiles a"),("/rankings",".podium a"),("/cast",".chips a")):
+            assert page.goto(site+path,wait_until="domcontentloaded").ok
+            expect(page.locator(selector).first).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        page.locator(".chips a").first.click()
+        expect(page.locator(".page-intro h1")).to_have_text("声优一")
+        expect(page.locator(".poster")).to_have_count(1)
+        page.locator(".open-search").click()
+        page.get_by_label("番名或标签").fill("测试作品 1")
+        expect(page.locator(".suggestions a").first).to_be_visible()
+        page.keyboard.press("Escape")
+        expect(page.locator(".search-dialog")).to_have_count(0)
         assert not errors, errors
 
 
@@ -57,7 +71,9 @@ def run(browser):
     with TemporaryDirectory() as folder:
         snapshot = Path(folder)/"popular.json"
         snapshot.write_text(json.dumps(rows))
-        env = dict(os.environ, IANIME_POPULAR=str(snapshot), PORT=port)
+        discovery = Path(folder)/"discovery.json"
+        discovery.write_text(json.dumps({1:dict(studio="测试制作",votes=55,director="",cast=["声优一"],related=[],total=2)}))
+        env = dict(os.environ, IANIME_POPULAR=str(snapshot), IANIME_DISCOVERY=str(discovery), PORT=port)
         server = Popen(["bun", "server.ts"], cwd="apps/web", env=env)
         try:
             for _ in range(50):

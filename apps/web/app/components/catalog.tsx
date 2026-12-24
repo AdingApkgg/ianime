@@ -71,6 +71,7 @@ export function SeriesInfo({slug, row, series, pending, compact, children}: {
   const season = row?.season?.match(/^(\d{4})-Q([1-4])$/);
   const weekday = row?.weekday && (row.status==="airing" || row.status==="upcoming") && weekdays[row.weekday-1];
   const schedule = series && row?.status!=="finished" && airing(series);
+  const cast=row?.info?.cast??[];
   return <section className={"featured detail anime-sheet"+(compact ? " compact-sheet" : "")}>
     <img className="back hero-art" src={poster} alt="" referrerPolicy="no-referrer"/>
     <div className="feature-poster">
@@ -84,6 +85,7 @@ export function SeriesInfo({slug, row, series, pending, compact, children}: {
     <div className="sheet-meta">
       <div className="meta">
         {row && row.score>0 && <strong>★ {row.score.toFixed(1)}</strong>}
+        {!!row?.info?.votes && <span>{row.info.votes.toLocaleString("zh-CN")} 人评分</span>}
         {season ? <Link to={"/library?season="+row?.season}>{season[1]} 年 {"冬春夏秋"[Number(season[2])-1]}季</Link> :
           <span>{row?.year || series?.year} 年</span>}
         {row?.format && <Link to={"/library?format="+encodeURIComponent(row.format)}>{row.format}</Link>}
@@ -91,10 +93,22 @@ export function SeriesInfo({slug, row, series, pending, compact, children}: {
         {row && row.favorites>0 && <span>{row.favorites.toLocaleString("zh-CN")} 人收藏</span>}
         <span>{series ? updateLabel(series) : pending ? pending+" 集待验播" : "暂无站内片源"}</span>
       </div>
+      <dl className="series-credits">
+        {row?.info?.studio && <div><dt>制作</dt><dd>{row.info.studio}</dd></div>}
+        {row?.info?.director && <div><dt>导演</dt><dd>{row.info.director}</dd></div>}
+        {row?.info?.total && <div><dt>总集数</dt><dd>{row.info.total} 集</dd></div>}
+        {weekday && <div><dt>放送</dt><dd>{weekday}{row?.weeklyAt && " "+timeLabel(row.weeklyAt)}（北京时间）</dd></div>}
+        {cast.length>0 && <div className="credit-people"><dt>声优</dt><dd>
+          {cast.slice(0,6).map(name=><Link key={name} to={"/cast/"+encodeURIComponent(name)}>{name}</Link>)}
+          {cast.length>6 && <details><summary>全部 {cast.length} 位</summary>
+            {cast.slice(6).map(name=><Link key={name} to={"/cast/"+encodeURIComponent(name)}>{name}</Link>)}
+          </details>}
+        </dd></div>}
+      </dl>
       {tags.length>0 && <div className="meta sheet-tags">{tags.map(tag=>
         <Link key={tag} to={"/library?tag="+encodeURIComponent(tag)}>{tag}</Link>)}</div>}
-      {(weekday || schedule || !!row?.platforms?.length) && <div className="sheet-air">
-        {weekday && <span>{weekday}{row?.weeklyAt && " "+timeLabel(row.weeklyAt)} 放送（北京时间）</span>}
+      {(schedule || !!row?.platforms?.length) && <div className="sheet-air">
+        {!!row?.platforms?.length && <b>放送平台</b>}
         {schedule && <span>{schedule}</span>}
         {row?.platforms?.map(name=><Link key={name} to={"/library?platform="+encodeURIComponent(name)}>{name}</Link>)}
       </div>}
@@ -105,6 +119,15 @@ export function SeriesInfo({slug, row, series, pending, compact, children}: {
       {row && <a href={"https://bgm.tv/subject/"+row.id} target="_blank" rel="noopener noreferrer"
         className="sheet-external">Bangumi <ExternalLink size={15}/></a>}
     </div>
+  </section>;
+}
+
+export function Related({row}:{row?:Subject}) {
+  if (!row?.info?.related.length) return null;
+  return <section className="surface"><div className="section-title"><h2>相关作品</h2></div>
+    <div className="mine-list">{row.info.related.map(s=>
+      <Link key={s.slug} to={"/anime/"+s.slug}><img alt="" loading="lazy" src={s.poster} referrerPolicy="no-referrer"/>
+        <div><h3>{s.title}</h3><p>{s.year} 年</p></div></Link>)}</div>
   </section>;
 }
 

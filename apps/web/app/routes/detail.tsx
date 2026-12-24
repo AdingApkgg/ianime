@@ -1,3 +1,4 @@
+import {Crumbs} from "../components/discovery";
 import type { Route } from "./+types/detail";
 import { Link } from "react-router";
 import { ExternalLink, ListVideo, Play } from "lucide-react";
@@ -5,7 +6,7 @@ import { detail, pending } from "../lib/api.server";
 import { subject } from "../lib/popular.server";
 import { officialVideos } from "../lib/official";
 import { resumeEpisode, useLibrary, watchPath } from "../lib/library";
-import { EpisodePicker, SeriesExtras, SeriesInfo } from "../components/catalog";
+import { EpisodePicker, Related, SeriesExtras, SeriesInfo } from "../components/catalog";
 
 export async function loader({params}: Route.LoaderArgs) {
   const slug = params.slug;
@@ -17,6 +18,11 @@ export async function loader({params}: Route.LoaderArgs) {
     }),
     pending(slug).catch(() => []),
   ]);
+  if (row && data) {
+    for (const ep of data.episodes) {
+      if (ep.thumbnail===data.series.artwork || ep.thumbnail.startsWith("https://api.bgm.tv/")) ep.thumbnail=row.poster;
+    }
+  }
   const live = new Set(data?.episodes.map(e => e.episode_key));
   const keys = indexed.filter(key => !live.has(key));
   return {slug, data, row, keys, official:row ? officialVideos(row) : null};
@@ -33,6 +39,7 @@ export default function Anime({loaderData:{slug,row,data,keys,official}}: Route.
   const {key,resume} = resumeEpisode(episodes.map(e=>e.episode_key),last);
   const target = episodes.find(e=>e.episode_key===key);
   return <div className="wrap front anime-detail">
+    <Crumbs parent={["/library","番剧库"]} title={row?.title || series?.title || slug}/>
     <SeriesInfo slug={slug} row={row} series={series} pending={keys.length}>
       {target ? <Link className="primary" to={watchPath(slug,target.episode_key)}>
         <Play size={17} fill="currentColor"/>{resume ? "继续观看 · "+target.label : "立即播放"}
@@ -41,6 +48,7 @@ export default function Anime({loaderData:{slug,row,data,keys,official}}: Route.
     </SeriesInfo>
     <EpisodePicker key={slug} slug={slug} episodes={episodes} pending={keys} resume={key}/>
     <SeriesExtras official={official} synopsis={row?.synopsis || series?.synopsis} empty={!target && !keys.length}/>
+    <Related row={row}/>
     {series?.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
       {series.license_url && <a href={series.license_url}>原作许可</a>}</div>}
   </div>;

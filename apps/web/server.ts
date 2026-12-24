@@ -6,6 +6,11 @@ const build = await import(path) as ServerBuild;
 const render = createRequestHandler(build, "production");
 const api = process.env.API_ORIGIN || "http://127.0.0.1:8080";
 const files = new Set(new Bun.Glob("**/*").scanSync({ cwd: "./build/client", onlyFiles: true }));
+const aliases:Record<string,string> = {
+  "/anime":"/", "/anime/genres":"/genres", "/anime/cast":"/cast",
+  "/anime/schedule":"/weekly", "/anime/rankings":"/rankings",
+  "/anime/favorites":"/library?tab=favorites", "/anime/history":"/library?tab=history",
+};
 
 const server = Bun.serve({
   idleTimeout: 60,
@@ -14,6 +19,19 @@ const server = Bun.serve({
   port: Number(process.env.PORT || 3000),
   async fetch(request) {
     const { pathname, search } = new URL(request.url);
+    const legacy=aliases[pathname] ?? (/^\/anime\/cast\/[^/]+$/.test(pathname)
+      ? pathname.slice(6) : /^\/anime\/series\/[a-z0-9-]+$/.test(pathname)
+      ? pathname.replace("/series/","/") : null);
+    if (legacy && ["GET","HEAD"].includes(request.method)) {
+      const target = pathname==="/anime" && search ? "/library" : legacy;
+      return new Response(null,{status:308,headers:{Location:target+(target.includes("?")?"":search)}});
+    }
+    if (pathname === "/navigation-rules.json") {
+      return new Response('{"prefetch":[]}', {headers:{
+        "Content-Type":"application/speculationrules+json",
+        "Cache-Control":"public, max-age=3600",
+      }});
+    }
     if (pathname.startsWith("/online/")) {
       return online(request, api).catch(() => new Response(null, {status:502}));
     }
@@ -44,11 +62,16 @@ const server = Bun.serve({
     }
     if (files.has(pathname.slice(1))) {
       return new Response(Bun.file("./build/client" + pathname), {
-        headers: { "Cache-Control": pathname.startsWith("/assets/")
+        headers: { "Cache-Control": pathname.startsWith("/assets/") || pathname.startsWith("/covers/")
           ? "public, max-age=31536000, immutable" : "public, max-age=300" },
       });
     }
-    return render(request);
+    const response = await render(request);
+    if (response.headers.get("content-type")?.includes("text/html")) {
+      // 动态 SSR 不参与 CDN 推测预取，路由切换仍由 React Router 负责。
+      response.headers.set("Speculation-Rules", '"/navigation-rules.json"');
+    }
+    return response;
   },
 });
 console.log("ianime Web", server.url.href);

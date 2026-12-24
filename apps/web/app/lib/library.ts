@@ -8,11 +8,12 @@ export type Line = components["schemas"]["PlaybackLine"];
 export type Progress = { key: string; time: number; updated: number; ended: boolean };
 type Library = {
   follows: string[];
+  cast:string[]; favorites:string[]; likes:string[];
   history: Record<string, Progress>;
   episodes: Record<string, Progress>;
 };
 const key = "ianime:library:v1";
-const empty: Library = { follows: [], history: {}, episodes: {} };
+const empty: Library = { follows: [], cast:[], favorites:[], likes:[], history: {}, episodes: {} };
 let current = empty;
 let previous: string | null | undefined;
 const listeners = new Set<() => void>();
@@ -22,7 +23,12 @@ function readLibrary() {
     const saved = localStorage.getItem(key);
     if (previous !== saved) {
       const parsed = saved ? JSON.parse(saved) : null;
-      current = Array.isArray(parsed?.follows) && parsed?.history && parsed?.episodes ? parsed : empty;
+      current = Array.isArray(parsed?.follows) && parsed?.history && parsed?.episodes ? {
+        ...parsed,
+        cast:Array.isArray(parsed.cast) ? parsed.cast : [],
+        favorites:Array.isArray(parsed.favorites) ? parsed.favorites : [],
+        likes:Array.isArray(parsed.likes) ? parsed.likes : [],
+      } : empty;
       previous = saved;
     }
   } catch { /* 禁用存储时仍可在当前页面内追番和续播。 */ }
@@ -86,3 +92,15 @@ export function resumeEpisode(keys: string[], last?: Progress): {key:string | un
 
 export const clock = (s: number) => Math.floor(s / 60).toString().padStart(2, "0")
   + ":" + Math.floor(s % 60).toString().padStart(2, "0");
+
+export type SavedKind = "cast" | "favorites" | "likes";
+export function mark(kind:SavedKind,value:string) {
+  const lib=readLibrary();
+  const old=lib[kind];
+  write({...lib,[kind]:old.includes(value) ? old.filter(item=>item!==value) : [value,...old]});
+}
+
+export function clearPersonal(kind:SavedKind | "history") {
+  const lib=readLibrary();
+  write(kind==="history" ? {...lib,history:{},episodes:{}} : {...lib,[kind]:[]});
+}

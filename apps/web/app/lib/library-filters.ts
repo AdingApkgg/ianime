@@ -1,10 +1,10 @@
 export const statusLabels = {airing:"连载中", finished:"已完结", upcoming:"未开播"};
-export const sortLabels = {score:"评分最高", favorites:"收藏最多", newest:"最新开播", oldest:"最早开播", title:"名称排序"};
+export const sortLabels = {added:"最近收录", eps:"可播集数", score:"评分最高", favorites:"收藏最多", newest:"最新开播", oldest:"最早开播", title:"名称排序"};
 export const facets = ["tag", "year", "status", "format", "platform"] as const;
 export type Facet = typeof facets[number];
 
 type Entry = {
-  title:string; native:string; year:number; synopsis:string; tags:string[]; favorites:number; score:number;
+  title:string; native:string; year:number; synopsis:string; tags:string[]; votes?:number; favorites:number; score:number;
   status?:keyof typeof statusLabels; format?:string; platforms?:string[]; season?:string; beginAt?:number;
   live?:{episode_count:number; tags:string[]; synopsis:string; title:string};
 };
@@ -53,7 +53,9 @@ export function filterLibrary<T extends Entry>(rows:T[], params:URLSearchParams,
   const dateOrder = (a:Entry,b:Entry) => a.year-b.year || (a.season ?? "").localeCompare(b.season ?? "") ||
     (a.beginAt ?? 0)-(b.beginAt ?? 0);
   switch (params.get("sort")) {
-    case "score": return result.sort((a,b)=>b.score-a.score);
+    case "eps": return result.sort((a,b)=>(b.live?.episode_count ?? 0)-(a.live?.episode_count ?? 0));
+    case "added": return result.reverse();
+    case "score": return result.sort((a,b)=>b.score-a.score || (b.votes ?? 0)-(a.votes ?? 0));
     case "favorites": return result.sort((a,b)=>b.favorites-a.favorites);
     case "newest": return result.sort((a,b)=>dateOrder(b,a));
     case "oldest": return result.sort(dateOrder);

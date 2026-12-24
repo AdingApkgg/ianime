@@ -3,8 +3,10 @@ import { FullWeek } from "../components/weekly";
 import { collection, weeklyEntries } from "../lib/popular.server";
 
 export async function loader() {
-  const items = weeklyEntries(await collection());
-  return {items, now:Math.floor(Date.now()/1000)};
+  const rows=await collection();
+  const items = weeklyEntries(rows);
+  const unknown=rows.filter(r=>r.status==="airing" && r.slot==null).length;
+  return {items, unknown, now:Math.floor(Date.now()/1000)};
 }
 
 export const meta = () => [{title:"本周放送表 · iAnime"}];

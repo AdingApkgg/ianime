@@ -113,3 +113,20 @@ AniList 明确返回空时长时，只有双侧 ID、日文原名、首播年、
 - 对照[日本分集目录](https://animestore.docomo.ne.jp/animestore/ci_pc?workId=23871)，《游戏王 ZEXAL II》按总第 74–146 话编号。限已复核的 9 条缺尾目录使用 `missing_tail`，严格核对整组标签，未提供的末尾集数保持缺失。《热带雨林的爆笑生活 FINAL》按[发行卷](https://a-onstore.jp/item/item-1000183054/)映射，只有已确认的连续两话一卷标签才生效。
 - 解析器按近期验播成功率调整站点顺序。同一媒体域名在 15 分钟内连续出现三个不同分集解码失败或超时，暂停尝试该域名 15 分钟。可用 IANIME_EXCLUDE_MEDIA_HOSTS 显式排除媒体域名，逗号分隔，设为空字符串清除默认排除项。IANIME_PROBE_ORIGIN 指定模拟播放页的公开站点根地址，包含结尾的斜杠，部署到其他域名时一并调整。
 - 核对覆盖时分别统计 indexed_episode、playable_episode 和 playable_line。分集候选数只能说明已找到入口。检查管理端下架状态、公开目录、实际视频播放进度和切换线路。升级可保留原版本目录和 PostgreSQL 备份。遇到问题先停止新采集器，回退 Web 时保留能识别新迁移的 API。切勿直接让旧 SQLx 二进制连接有未知迁移的库，或用旧备份覆盖新增数据。
+
+## 动漫区资料和封面
+
+声优、制作公司、评分人数和关联番剧从本地 Bangumi 归档生成，只扩充已审定的日漫。使用与三榜快照对应的 subjects.json、含原始 JSON Lines 的归档和已缓存的榜单响应。以下命令从仓库根目录执行，out 使用本次构建的空目录。
+
+```sh
+mkdir -p out
+python3 tools/import/discovery.py popular.json charts/subjects.json bgm.zip out/discovery.json
+python3 tools/import/cover_cache.py popular.json charts out/covers
+python3 tools/import/cover_cache.py popular.json charts out/covers --missing-only
+(cd apps/web && bun run build)
+IANIME_DISCOVERY="$PWD/out/discovery.json" IANIME_COVERS="$PWD/out/covers" bash scripts/bundle-web.sh out/bundle
+```
+
+打包时从 apps/web 读取文件，传入的两个环境变量请用绝对路径。只在首轮正常结束后运行补缺命令。上游拒绝或限流时停下核对，不切换出口重试。封面位于 web/build/client/covers，图片缺失时回退到 Bangumi 的 common 尺寸。替换版本时同时带上 web/discovery.json 和封面目录。
+
+生产验收要看公开域名的 HTML 响应头 `Speculation-Rules` 指向 `"/navigation-rules.json"`，并用浏览器切换番剧库筛选项，分别检查文档、路由数据和图片请求。站内预取规则只影响本站，目录缓存不参与播放鉴权和线路选择。追番、关注、收藏、点赞及进度均按当前浏览器保存。

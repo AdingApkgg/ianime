@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { catalog, indexed } from "./api.server";
 import type { Series } from "./library";
 import { scheduleInfo, type Schedule } from "./schedule";
@@ -18,6 +18,17 @@ type Subject = Schedule & {
 };
 const file = process.env.IANIME_POPULAR;
 const subjects: Subject[] = file ? JSON.parse(readFileSync(file, "utf8")) : [];
+type Credits = {votes:number; studio:string; director:string; cast:string[]; related:number[]; total:number|null};
+const metadata = process.env.IANIME_DISCOVERY || "discovery.json";
+const credits:Record<number,Credits> = file && existsSync(metadata)
+  ? JSON.parse(readFileSync(metadata,"utf8")) : {};
+const covers = new Map<number,string>();
+if (file && existsSync("build/client/covers")) {
+  for (const path of readdirSync("build/client/covers")) {
+    const match = /^(\d+)-[a-f0-9]{12}\.(jpg|webp|png)$/.exec(path);
+    if (match) covers.set(Number(match[1]),"/covers/"+path);
+  }
+}
 const index = new Map(subjects.map(item => [item.slug, item]));
 if (file && (index.size !== subjects.length || subjects.length < 1200 ||
   new Set(subjects.map(s=>s.id)).size !== subjects.length ||
@@ -51,9 +62,36 @@ export function rankLabel(row:Subject) {
   return board ? board.label+" #"+row.ranks?.[board.key] : "日漫";
 }
 
+const byId = new Map(subjects.map(s=>[s.id,s]));
+const people = new Map<string,Set<number>>();
+for (const row of subjects) {
+  row.poster = covers.get(row.id) ?? row.poster.replace(/\?type=large$/,"?type=common");
+  for (const actor of credits[row.id]?.cast ?? []) {
+    if (!people.has(actor)) people.set(actor,new Set());
+    people.get(actor)!.add(row.id);
+  }
+}
+export const castIndex = Array.from(people,([name,entries])=>({name,count:entries.size}))
+  .sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,"ja"));
+export function castTitles(name:string) {
+  return people.get(name);
+}
 export function subject(slug:string) {
   const row = index.get(slug);
-  return row && {...row, ...scheduleInfo(row,Date.now()/1000)};
+  if (!row) return;
+  const info = credits[row.id];
+  const related = (info?.related ?? []).flatMap(id=>{
+    const r=byId.get(id);
+    return r ? [{slug:r.slug,title:r.title,poster:r.poster,year:r.year}] : [];
+  }).slice(0,12);
+  return {...row, ...scheduleInfo(row,Date.now()/1000), info:info && {...info,related}};
+}
+
+export function suggestions(q:string) {
+  const key=q.trim().normalize("NFKC").toLowerCase();
+  if (!key || key.length>60) return [];
+  return subjects.filter(row=>[row.title,row.native].some(t=>t.normalize("NFKC").toLowerCase().includes(key)))
+    .slice(0,7).map(({title,slug,poster,year})=>({title,slug,poster,year}));
 }
 
 function fromSeries(s:Series, i:number):Subject {
@@ -61,7 +99,7 @@ function fromSeries(s:Series, i:number):Subject {
     year:s.year, tags:s.tags, favorites:0, score:0, synopsis:s.synopsis};
 }
 
-export async function collection() {
+async function collect() {
   const [available, waiting] = await Promise.all([catalog(), indexed().catch(() => [])]);
   const bySlug = new Map(available.map(s => [s.slug,s]));
   const pending = new Map(waiting.map(s => [s.slug, s.pending]));
@@ -73,13 +111,34 @@ export async function collection() {
     const info = scheduleInfo(row,now);
     const legacy = /^(\d{4})年([冬春夏秋])季$/.exec(live?.season_name ?? "");
     if (!info.season && legacy) info.season = legacy[1]+"-Q"+("冬春夏秋".indexOf(legacy[2])+1);
-    return { ...row, ...info, live, pending:pending.get(row.slug) || 0 };
+    return { ...row, ...info, live, votes:credits[row.id]?.votes ?? 0, pending:pending.get(row.slug) || 0 };
   });
+}
+
+// 合并同时到达的目录请求。缓存仅供列表展示，选集、线路与解析仍实时读取。
+type Rows = Awaited<ReturnType<typeof collect>>;
+let cache:{at:number;rows:Rows}|undefined;
+let loading:Promise<Rows>|undefined;
+export async function collection() {
+  if (!file) return collect();
+  if (cache && Date.now()-cache.at<12_000) return cache.rows;
+  if (!loading) loading=collect().then(rows=>{
+    cache={at:Date.now(),rows};
+    return rows;
+  }).catch(e=>{
+    if (cache && Date.now()-cache.at<90_000 && e instanceof Response && e.status>=500) return cache.rows;
+    throw e;
+  }).finally(()=>{loading=undefined;});
+  return loading;
+}
+
+export function byRating(a:Rows[number],b:Rows[number]) {
+  return b.score-a.score || b.votes-a.votes || a.position-b.position;
 }
 
 export function card(row:Awaited<ReturnType<typeof collection>>[number]) {
   const {slug, title, ranks, year, poster, score, live, pending, tags, format, status, season} = row;
-  return {slug,title,ranks,year,poster,score,episodes:live?.episode_count || 0,pending,
+  return {slug,title,ranks,year,poster,score,votes:row.votes,episodes:live?.episode_count || 0,pending,
     tags:tags.slice(0,3),format,status,season,latest:live?.latest_episode ?? 0,total:live?.total_episodes ?? null};
 }
 

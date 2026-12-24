@@ -1,3 +1,5 @@
+import {ClearRecords,CollectionNav,SavedEpisodes} from "../components/personal";
+import {Crumbs} from "../components/discovery";
 import { useState } from "react";
 import { CalendarDays, ChevronDown, RotateCcw, Search, SlidersHorizontal, X } from "lucide-react";
 import { Form, Link, useNavigate, useSearchParams } from "react-router";
@@ -13,11 +15,11 @@ export async function loader({request}: Route.LoaderArgs) {
   const params = new URL(request.url).searchParams;
   const rows = await collection();
   const tab = params.get("tab");
-  const personal = tab==="following" || tab==="history";
+  const personal = ["following","history","favorites","likes"].includes(tab??"");
   const board = personal ? undefined : availableBoards.find(b=>b.key===params.get("board"));
   const season = currentSeason();
   const matches = filterLibrary(ranked(rows,board),params,season);
-  const page = paginate(matches,Number(params.get("page")));
+  const page = paginate(matches,Number(params.get("page")),36);
   // 追番和历史来自浏览器，先匹配本地记录再分页。
   return {...page, items:(personal ? matches : page.items).map(card), options:libraryOptions(rows),
     play:params.get("play")==="1", personal, boards:availableBoards, board, season};
@@ -80,7 +82,13 @@ export default function Library({loaderData:data}: Route.ComponentProps) {
   const {items,page,pages,count} = data.personal ? paginate(personal, Number(params.get("page"))) : data;
   const pageUrl = (n:number) => libraryUrl(params,"page",n===1 ? undefined : String(n));
 
+  if (tab==="favorites" || tab==="likes") return <section className="wrap library">
+    <Crumbs title="我的片单"/><h1>{tab==="favorites"?"分集收藏":"赞过的集数"}</h1>
+    <CollectionNav tab={tab}/><SavedEpisodes items={data.items} kind={tab}/>
+  </section>;
   return <section className="wrap library">
+    <Crumbs title={heading}/>
+    {data.personal && <CollectionNav tab={tab}/>}
     <div className="section-title library-heading">
       <h1>{heading}</h1>
       <Form method="get" action="/library" role="search" className="library-search">
@@ -121,7 +129,12 @@ export default function Library({loaderData:data}: Route.ComponentProps) {
         "平台为放送记录，实际可看地区以平台为准。"}</p>
     </div>
 
+    {!data.personal && <div className="library-sorts">
+      {(["added","score","eps","title"] as const).map(key=>
+        <Link key={key} to={libraryUrl(params,"sort",key)} aria-current={sortKey===key?"page":undefined}>{sortLabels[key]}</Link>)}
+    </div>}
     <div className="library-results">
+      {tab==="history" && !!Object.keys(history).length && <ClearRecords kind="history"/>}
       <p className="result-count" role="status">{current && seasonLabel(data.season)+" · "}共 {count} 部
         {data.play && " · 仅可播"}</p>
       <label className="library-select">
