@@ -152,8 +152,14 @@ def _deduplicate(items):
     return list(unique.values())
 
 
-def parse_maccms(cfg, raw, page=1):
+def parse_maccms(cfg, raw, page=1, *, hours=None):
     response = json.loads(raw)
+    # 如意无新增时可能省略 list 或返回 null。只接受增量首页明确报告零条、零页的成功响应。
+    if (cfg.get("nullable_empty_window") is True and hourly(cfg) and hours is not None and page == 1
+            and isinstance(response, dict) and _text(response.get("code")) == "1"
+            and response.get("list") is None and _text(response.get("page")) == "1"
+            and _text(response.get("total")) == "0" and _text(response.get("pagecount")) == "0"):
+        response["list"] = []
     if (not isinstance(response, dict) or _text(response.get("code", 1)) not in ("1", "200")
             or not isinstance(response.get("list"), list)):
         raise ValueError("无效的 MacCMS 目录响应")
@@ -373,14 +379,13 @@ def fetch_page(cfg, page=1, hours=None):
             params["t"] = cfg["type_id"]
         if hours is not None:
             params["h"] = hours
-        parse = parse_maccms
-    elif cfg["kind"] == "html":
-        parse = parse_html
-    else:
+    elif cfg["kind"] != "html":
         raise ValueError("未知的来源目录类型")
     if kazumi.site_proxy.get():
         raw = kazumi.fetch(endpoint, cfg["site_hosts"], params=params)
     else:
         with public_network() as (proxy, _):
             raw = kazumi.fetch(endpoint, cfg["site_hosts"], params=params, proxy=proxy)
-    return parse(cfg, raw, page)
+    if cfg["kind"] == "maccms":
+        return parse_maccms(cfg, raw, page, hours=hours)
+    return parse_html(cfg, raw, page)

@@ -517,6 +517,7 @@
     "name": "如意",
     "kind": "maccms",
     "incremental_hours": true,
+    "nullable_empty_window": true,
     "endpoint": "https://cj.rycjapi.com/api.php/provide/vod/",
     "site_hosts": [
       "cj.rycjapi.com"

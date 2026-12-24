@@ -118,6 +118,26 @@ class FeedTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 feed.parse_maccms(config, page(current=n,count=count), n)
 
+    @patch("kazumi.fetch")
+    def test_empty_ruyi_increment_has_no_list_but_is_not_an_empty_backfill(self, fetch):
+        providers = {p["id"]:p for p in feed.load_providers()}
+        empty = dict(code=1, msg="数据列表", page="1", pagecount=0, total="0", limit=20)
+        for pid in ("ryzy","ryzy-film"):
+            for payload in (empty, dict(empty, list=None)):
+                fetch.return_value = json.dumps(payload)
+                with patch("provider_feed.public_network", return_value=nullcontext(("proxy", {}))):
+                    result = feed.fetch_page(providers[pid], hours=2)
+                self.assertEqual((result.items,result.has_next,result.page_count), ([],False,0))
+                self.assertEqual(fetch.call_args.kwargs["params"]["h"], 2)
+                with self.assertRaises(ValueError):
+                    feed.parse_maccms(providers[pid], fetch.return_value)
+            for changes in (dict(total=1),dict(total=None),dict(pagecount=1),dict(page=2),
+                            dict(code=0),dict(code=None),dict(list={}),dict(list="")):
+                with self.assertRaises(ValueError):
+                    feed.parse_maccms(providers[pid], json.dumps(empty | changes), hours=2)
+        with self.assertRaises(ValueError):
+            feed.parse_maccms(providers["maotai"],json.dumps(empty),hours=2)
+
     def test_hourly_is_opt_in_and_separate_for_movies(self):
         self.assertFalse(feed.hourly(CMS))
         self.assertFalse(feed.hourly(dict(WEB, incremental_hours=True)))
