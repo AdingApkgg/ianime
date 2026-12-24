@@ -17,6 +17,9 @@ export function Layout({ children }: { children: React.ReactNode }) {
 function SearchBox() {
   const [open, setOpen] = useState(false);
   const navigate = useNavigate();
+  const {pathname, search} = useLocation();
+  const filters = new URLSearchParams(search);
+  const scoped = pathname === "/library" && !filters.has("tab");
   return <Dialog.Root open={open} onOpenChange={setOpen}>
     <Dialog.Trigger aria-label="搜索" className="tool"><Search size={21} /></Dialog.Trigger>
     <Dialog.Portal>
@@ -30,9 +33,13 @@ function SearchBox() {
           event.preventDefault();
           const q = String(new FormData(event.currentTarget).get("q") || "").trim();
           setOpen(false);
-          navigate("/library?q=" + encodeURIComponent(q));
+          const params = new URLSearchParams({q});
+          if (scoped && filters.has("board")) params.set("board",filters.get("board")!);
+          if (scoped && filters.get("play")==="1") params.set("play","1");
+          navigate("/library?" + params);
         }}>
-          <input name="q" autoFocus placeholder="番名或标签" aria-label="番名或标签" maxLength={60} />
+          <input name="q" autoFocus defaultValue={scoped ? filters.get("q") ?? "" : ""}
+            placeholder="番名或标签" aria-label="番名或标签" maxLength={60} />
           <button className="primary">搜索</button>
         </form>
       </Dialog.Popup>

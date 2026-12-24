@@ -1,6 +1,6 @@
 import type { Route } from "./+types/detail";
 import { detail, pending } from "../lib/api.server";
-import { subject } from "../lib/popular.server";
+import { rankLabel, subject } from "../lib/popular.server";
 import { Follow, Showcase } from "../components/catalog";
 import { OnDemand } from "../components/on-demand";
 import { Link } from "react-router";
@@ -20,7 +20,7 @@ export async function loader({params}: Route.LoaderArgs) {
   const keys = indexed.filter(key => !live.has(key));
   if (data) return {data, row, keys};
   if (!row) throw new Response(null, {status:404});
-  return {data:null, row, keys};
+  return {data:null, row:{...row, label:rankLabel(row)}, keys};
 }
 export const meta = ({loaderData}: Route.MetaArgs) => [
   {title: (loaderData?.row?.title ?? loaderData?.data?.series.title ?? "番剧详情") + " · iAnime"},
@@ -36,7 +36,7 @@ export default function Anime({loaderData:{row,data,keys}}: Route.ComponentProps
     <section className="featured detail">
       <img className="back" src={row.poster} alt=""/>
       <div className="copy">
-        <div className="eyebrow">热门 #{row.position} · {row.favorites.toLocaleString("zh-CN")} 人收藏</div>
+        <div className="eyebrow">{row.label} · {row.favorites.toLocaleString("zh-CN")} 人收藏</div>
         <h1>{row.title}</h1>
         <div className="meta"><strong>★ {row.score.toFixed(1)}</strong>{row.year} 年
           {row.tags.map(tag=><Link key={tag} to={"/library?q="+encodeURIComponent(tag)}>{tag}</Link>)}

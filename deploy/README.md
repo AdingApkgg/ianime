@@ -32,6 +32,28 @@ python3 tools/import/source_index.py --catalog /path/to/new-snapshot/catalog.jso
   --media /path/to/new-snapshot/media.json --pages 8
 ```
 
+### 多榜目录
+
+旧目录已上线时保留原来的 `position` 和作品 ID，新条目只追加。首页和番剧库的 `board=trends|rank|collects` 分别使用热度、排名和收藏名次。每榜按输入顺序去重、排除非日漫及成人内容，再顺延取满 240、1200、1200。三榜共享同一个作品页和分集库。
+
+重建榜单需要保留每个来源的抓取日期和分页响应。以下文件放在同一快照目录。第 1 页用表中名称，后续页在扩展名前加偏移量，如 `subjectsrank-50.json`。只有页码和长度完整的结果才能参与发布。
+
+| 文件名 | 内容 |
+| --- | --- |
+| subjects.json | 校验过的 Bangumi Archive 中动画条目的 JSON 数组，包含原始地区标签和分级 |
+| kazumi.json | Kazumi 的 Bangumi 热度缓存 `/kazumi/v1/popular/subjects`，每页 24。记录缓存更新时间，可能晚于网页 |
+| subjectsrank.json | Bangumi `GET /v0/subjects?type=2&sort=rank`，每页 50 |
+| searchheat.json | Bangumi `POST /v0/search/subjects`，空关键词、动画类型、排除 NSFW、按 `heat` 即收藏人数排序，每页 20 |
+
+```sh
+python3 tools/import/chart_snapshot.py previous/catalog.json data.json snapshot
+python3 tools/import/chart_index.py snapshot/catalog.json snapshot/media.json
+```
+
+在两步之间按 `identity.reviewed` 的 AniList ID 分批调用 `identity.fetch_media`，用 ID 到媒体对象的 JSON 字典生成 `snapshot/media.json`。已有有效身份始终沿用数据库记录。番剧目录和三榜名次在同一事务发布。相同名次重复导入沿用当前版本，换榜保留历史快照，查询最新版本取 `chart_snapshot` 最大 ID。前端用同一批次的 `snapshot/popular.json`。随后运行采集器的 `--revisit-unmatched`，新片仅在身份和播放入口核验通过后进入验播队列。
+
+### 采集来源
+
 - 生产启用 providers.json 的站点目录。附加的电影分类与主分类共用来源标识约束。MacCMS 校验日本地区、年份和分类，HTML 规则按配置的详情路径解析。可在版本目录放置已审核的 DM84.json、WYDM.json 规则快照。未提供时从 KazumiRules 索引读取。
 - 暴风、360、索尼、无尽、魔都、iKun、U酷、鸭鸭、厂长和牛牛分别维护目录游标。极速、次元城和樱花动漫（yhdmyy）试采时没有通过播放抽检，配置保留为 `enabled: false`，不参与生产采集。HTML 来源使用 detail_xpath 时还要核对日本地区、标题、年份和播放页所属的作品 ID。
 - 遇到个别目录 TLS 握手失败时，可在宿主机 `.env` 设置 `IANIME_FEED_PROXY` 为本机已有的 HTTP CONNECT 代理地址，并设 `IANIME_FEED_PROXY_FOR=suoni,modu,ikunzy`。默认为空。名单包含同站电影分类，作用范围限目录请求。只把已核对的公网 IP 交给回环代理，仍校验原域名证书。播放页和媒体请求使用原有路径。
