@@ -118,3 +118,14 @@ test("U 酷仅精确命中的主机降权，实际播放成功优先，失败后
   expect(nextLine(lines,new Set([1,2]))).toBe(0);
   expect(nextLine(lines,new Set([0,1,2]))).toBe(-1);
 });
+
+test("已验证的其他入口先于同一网络均加载失败的两条备线", () => {
+  const first = line("1080p.huyall.com", 41);
+  const second = line("play.hhuus.com", 42);
+  const independent = line("hn.bfvvs.com", 43);
+  expect(nextLine([first, second, independent])).toBe(2);
+  expect(nextLine([first, second])).toBe(0);
+  recordLine(second, false);
+  expect(nextLine([first, second, independent])).toBe(1);
+  recordLine(second, true);
+});

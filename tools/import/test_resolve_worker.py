@@ -369,20 +369,20 @@ class ResolveTest(unittest.TestCase):
 
     def test_two_region_limited_lines_need_an_independent_backup(self):
         first, second = self.ids
-        for eid in self.ids:
-            for sid, host in zip(("ci-res-a", "ci-res-b"), resolver.REGIONAL):
+        for eid, hosts in zip(self.ids, (resolver.REGIONAL[:2], resolver.REGIONAL[2:])):
+            for sid, host in zip(("ci-res-a", "ci-res-b"), hosts):
                 self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
                     VALUES (%s,%s,%s,1,%s,'HLS')""", (eid, sid, sid, f"https://{host}/{eid}.m3u8"))
         self.assertIn(first, resolver.pending(self.db, False))
         task = resolver.claim(self.db, first)
-        self.assertEqual(set(task.avoid.split(",")), set(resolver.REGIONAL))
+        self.assertEqual(set(task.avoid.split(",")), set(resolver.REGIONAL[:2]))
         self.assertTrue(resolver.process(self.db, None, task))
         self.assertNotIn(first, resolver.pending(self.db, False))
         self.assertIsNone(resolver.claim(self.db, first))
         self.assertEqual(self.execute("SELECT count(*) FROM playback_line WHERE episode_id=%s", (first,)).fetchone()[0], 3)
         task = resolver.claim(self.db, second)
         task.episode["links"] = [[str(i), f"https://{host}/duplicate.mp4"]
-                                 for i, host in enumerate(resolver.REGIONAL)]
+                                 for i, host in enumerate(resolver.REGIONAL[2:])]
         self.assertFalse(resolver.process(self.db, None, task))
         self.assertEqual(self.decode.call_count, 1)
 

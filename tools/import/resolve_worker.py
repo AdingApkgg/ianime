@@ -48,8 +48,8 @@ LINE_STATE = """
     LEFT JOIN source_binding lb ON lb.source_id=l.provider
     LEFT JOIN anime_source la ON la.id=l.provider
 """
-# 这两个主机在部分访问地区拒绝播放。保留已验证线路，若全部集中在这里，再补一条。
-REGIONAL = ("svip.jijiplay14.com", "ukzyvod3.ukubf5.com")
+# 这些主机在部分网络上拒绝播放或无法加载。保留已验线路，若全部集中在这里，再补一条。
+REGIONAL = ("svip.jijiplay14.com", "ukzyvod3.ukubf5.com", "play.hhuus.com", "1080p.huyall.com")
 NEEDS_BACKUP = f"""bool_and(coalesce(host IN {REGIONAL},false))
                     FILTER (WHERE live)"""
 # 对单入口直链在排队和领取时都跳过冷却中的主机；多入口和 WebView 仍逐条检查。
