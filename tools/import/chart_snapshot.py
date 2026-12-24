@@ -72,13 +72,21 @@ def main():
     parse.add_argument("previous", type=Path)
     parse.add_argument("mapping", type=Path)
     parse.add_argument("folder", type=Path)
+    parse.add_argument("--archive-collects", action="store_true",
+                       help="按完整 Bangumi 归档的五类收藏总数重排全榜，不拼接分页来源")
     args = parse.parse_args()
     root = args.folder
     archive = {s["id"]:s for s in json.loads((root/"subjects.json").read_bytes())}
     charts = {name:collect(name, pages(root, prefix, step), archive)
-              for name, prefix, step in (("trends","kazumi",24),("rank","subjectsrank",50),("collects","searchheat",20))}
+              for name, prefix, step in (("trends","kazumi",24),("rank","subjectsrank",50))}
     previous = json.loads(args.previous.read_bytes())
-    rows = merge(previous, charts, archive, json.loads(args.mapping.read_bytes()))
+    mapping = json.loads(args.mapping.read_bytes())
+    if args.archive_collects:
+        full = ranking(archive.values(), mapping, LIMITS["collects"])
+        charts["collects"] = {r["id"]:r["position"] for r in full}
+    else:
+        charts["collects"] = collect("collects", pages(root, "searchheat", 20), archive)
+    rows = merge(previous, charts, archive, mapping)
     public = [{k:v for k,v in r.items() if not k.startswith("_") and k != "aliases"} for r in rows]
     for file, items in (("catalog",rows),("popular",public)):
         (root/(file+".json")).write_text(json.dumps(items,ensure_ascii=False,separators=(",",":")),encoding="utf-8")

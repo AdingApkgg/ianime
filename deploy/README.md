@@ -50,6 +50,8 @@ python3 tools/import/chart_snapshot.py previous/catalog.json data.json snapshot
 python3 tools/import/chart_index.py snapshot/catalog.json snapshot/media.json
 ```
 
+如果收藏搜索结果提前截断，给第一步添加 `--archive-collects`，整榜改用同一份 Bangumi 归档的想看、看过、在看、搁置和抛弃人数之和。此时不需要 `searchheat.json`。
+
 在两步之间按 `identity.reviewed` 的 AniList ID 分批调用 `identity.fetch_media`，用 ID 到媒体对象的 JSON 字典生成 `snapshot/media.json`。已有有效身份始终沿用数据库记录。番剧目录和三榜名次在同一事务发布。相同名次重复导入沿用当前版本，换榜保留历史快照，查询最新版本取 `chart_snapshot` 最大 ID。前端用同一批次的 `snapshot/popular.json`。随后运行采集器的 `--revisit-unmatched`，新片仅在身份和播放入口核验通过后进入验播队列。
 
 ### 采集来源
