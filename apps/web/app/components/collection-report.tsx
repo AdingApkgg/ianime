@@ -35,7 +35,7 @@ const pct = (n:number,total:number) => total ? (100*n/total).toFixed(1)+"%" : "�
 function CoverageSummary({data:c}: {data:Coverage}) {
   const states = [
     ["双线",c.dual,"dual"],["已可播，待补双线",c.playable-c.dual,"live"],
-    ["待首验",c.untested,"idle"],["验播失败",c.failed,"failed"],["待复验",c.stale,"stale"]
+    ["待首验",c.untested,"idle"],["验播失败",c.failed,"probe-failed"],["待复验",c.stale,"stale"]
   ] as const;
   return <>
     <div className="report-numbers">

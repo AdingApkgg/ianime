@@ -41,7 +41,7 @@
 .collection-report .dual { background:#ed4f85; }
 .collection-report .live { background:#76d8c2; }
 .collection-report .idle { background:#57596f; }
-.collection-report .failed { background:#ff986e; }
+.collection-report .probe-failed { background:#ff986e; }
 .collection-report .stale { background:#d1afff; }
 .collection-report summary { cursor:pointer; }
 .collection-report summary:focus-visible { outline:2px solid var(--pink); outline-offset:2px; }
