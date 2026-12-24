@@ -285,6 +285,8 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
     for ep in episodes:
         for road, link in ep["links"]:
             roads.setdefault(road, {}).setdefault(ep["number"], set()).add(link)
+    # 不同播放页会返回相同地址。只在本次单集验播中按完整地址保留失败原因。
+    decode_errors = {}
     for road, links in roads.items():
         if any(len(links.get(i, ())) != 1 for i in required):
             continue
@@ -325,6 +327,10 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
             for url, kind in candidates.items():
                 if checked >= 3:
                     break
+                if url in decode_errors:
+                    if not checked:
+                        trace["error"] = decode_errors[url]
+                    continue
                 if allow_media and not allow_media(url):
                     if not checked:
                         trace["error"] = "媒体域名暂停验播"
@@ -346,6 +352,8 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     raise
                 except ValueError as exc:
                     trace["error"] = str(exc)
+                    if episode_number is not None:
+                        decode_errors[url] = str(exc)
                     if allow_media:
                         # 只记录主机名，避免报告带入播放地址中的临时签名。
                         trace.setdefault("failed_media", []).append((urlsplit(url).hostname, str(exc)))

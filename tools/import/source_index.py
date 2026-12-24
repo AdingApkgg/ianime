@@ -231,7 +231,7 @@ def scan(db, cfg, pages, spool):
     return total
 
 
-def links_for(cfg, item, row, rule):
+def links_for(cfg, item, row, rule, *, new_binding=False):
     links = defaultdict(list)
     key = (cfg["id"], item.source)
     pinned = key in identity._PINS
@@ -257,7 +257,10 @@ def links_for(cfg, item, row, rule):
         if cfg.get("detail_xpath"):
             entries = feed.html_links(cfg,item,row)
         else:
-            entries = kazumi.episode_links({**cfg, **row, "source":item.source}, rule, item.source)
+            opts = {**cfg, **row, "source":item.source}
+            if new_binding and not pinned and row["_identity"].get("episodes"):
+                opts["max_episode"] = 99999
+            entries = kazumi.episode_links(opts, rule, item.source)
     else:
         limit = row["_identity"].get("episodes") or max(2, row["max_episode"])
         if pinned:
@@ -269,11 +272,16 @@ def links_for(cfg, item, row, rule):
                 limit = 1
             else:
                 limit = 999999
-        groups = feed.roads(item, limit, feature_label=part.get("feature_label"))
+        # 首次绑定不能先截短合集再当作单季。保留已核定的范围映射与旧绑定。
+        groups = feed.roads(item, limit, feature_label=part.get("feature_label"),
+                            reject_overflow=bool(new_binding and not pinned and row["_identity"].get("episodes")))
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
                    for name, group in groups for label, url in group)
     for number, name, url in entries:
         number -= number_from - 1
+        if (new_binding and not pinned and row["_identity"].get("episodes")
+                and number > row["_identity"]["episodes"]):
+            raise Conflict("来源集数超过已核定集数")
         if pinned and not 1 <= number <= total:
             raise Conflict("来源已合并分季")
         if 1 <= number <= total and public_url(url) and (name, url) not in links[number]:
@@ -448,14 +456,14 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
         if not row or (cfg.get("single") and row["_identity"].get("episodes") != 1):
             skipped.append(("unmatched",pid,source))
             continue
-        matched.append((row,feed.FeedItem(source,title,year,revision=revision,**payload)))
+        matched.append((row,feed.FeedItem(source,title,year,revision=revision,**payload),aid is None))
     with db.transaction(), db.cursor() as cur:
         cur.executemany("""UPDATE provider_item SET status=%s,retry_at=now()+interval '7 days'
             WHERE provider=%s AND external_id=%s""", skipped)
         if matched and cfg["kind"] == "html":
             db.execute("""UPDATE provider_item SET status='new',retry_at=now()
                 WHERE provider=%s AND status='unmatched' AND external_id=ANY(%s)""",
-                (pid,[item.source for _,item in matched]))
+                (pid,[item.source for _,item,_ in matched]))
     rule = {}
     if cfg["kind"] == "html":
         if not matched or not detail_limit:
@@ -473,9 +481,9 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
         matched = sorted(matched,key=lambda pair: (
             pair[0]["series"]["anilist_id"] in covered,pair[0]["position"]))[:detail_limit]
     bound = 0
-    for row, item in matched:
+    for row, item, new_binding in matched:
         try:
-            links = links_for(cfg,item,row,rule)
+            links = links_for(cfg,item,row,rule,new_binding=new_binding)
             if not links:
                 raise ValueError("未识别到正片入口")
             bind(db,cfg,item,row,links,rule)

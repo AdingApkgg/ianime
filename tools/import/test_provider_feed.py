@@ -45,6 +45,21 @@ def page(*rows, current="1", count=3):
 
 
 class FeedTest(unittest.TestCase):
+    def test_japanese_series_and_film_categories_use_the_same_source(self):
+        providers = {p["id"]: p for p in feed.load_providers()}
+        for key, tv, film in (("jjzy", 30, 37), ("ryzy", 30, 47), ("maotai", 31, 20)):
+            with self.subTest(provider=key):
+                series, movie = providers[key], providers[key + "-film"]
+                self.assertEqual((series["type_id"], movie["type_id"]), (tv, film))
+                self.assertTrue(movie["single"])
+                self.assertEqual(series["rule"], movie["rule"])
+                for cfg in (series, movie):
+                    self.assertTrue(feed.hourly(cfg))
+                    item = dict(JP, type_id=cfg["type_id"], type_name=cfg["type_names"][0])
+                    raw = page(item, dict(item, vod_id=8, vod_area="韩国"),
+                               dict(item, vod_id=9, type_name="国产动漫"))
+                    self.assertEqual([i.source for i in feed.parse_maccms(cfg, raw).items], ["7"])
+
     def test_type_and_origin(self):
         rows = [JP, JP, dict(JP, vod_id=8, vod_area="韩国"), dict(JP, vod_id=9, type_id=2),
                 dict(JP, vod_id=10, type_name="电视剧"), dict(JP, vod_id=11, vod_area=""),

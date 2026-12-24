@@ -488,5 +488,71 @@
     },
     "priority": 37,
     "incremental_hours": true
+  },
+  {
+    "id": "jjzy",
+    "rule": "jjzy",
+    "name": "吉吉",
+    "kind": "maccms",
+    "incremental_hours": true,
+    "endpoint": "https://caiji.jjzyapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "caiji.jjzyapi.com"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 37,
+      "type_names": [
+        "动画片"
+      ]
+    },
+    "priority": 38
+  },
+  {
+    "id": "ryzy",
+    "rule": "ryzy",
+    "name": "如意",
+    "kind": "maccms",
+    "incremental_hours": true,
+    "endpoint": "https://cj.rycjapi.com/api.php/provide/vod/",
+    "site_hosts": [
+      "cj.rycjapi.com"
+    ],
+    "type_id": 30,
+    "type_names": [
+      "日韩动漫"
+    ],
+    "film": {
+      "type_id": 47,
+      "type_names": [
+        "动画电影"
+      ]
+    },
+    "priority": 39
+  },
+  {
+    "id": "maotai",
+    "rule": "maotai",
+    "name": "茅台",
+    "kind": "maccms",
+    "incremental_hours": true,
+    "endpoint": "https://caiji.maotaizy.cc/api.php/provide/vod/",
+    "site_hosts": [
+      "caiji.maotaizy.cc"
+    ],
+    "type_id": 31,
+    "type_names": [
+      "日本动漫"
+    ],
+    "film": {
+      "type_id": 20,
+      "type_names": [
+        "动漫电影"
+      ]
+    },
+    "priority": 40
   }
 ]

@@ -14,6 +14,32 @@ import webview
 
 
 class HealthTest(unittest.TestCase):
+    def test_background_favors_idle_stations_without_delaying_demand(self):
+        warm = resolver.Queue(False)
+        demand = resolver.Queue(True, warm.health)
+        warm.health.rates = {"busy": .9, "idle": .8, "unhealthy": .2}
+        warm.ids.append(1)
+        demand.ids.append(2)
+        with patch("resolve_worker.claim", side_effect=lambda db, eid, demand, rates: rates):
+            with self.assertRaises(RuntimeError), warm.health.probing("busy"):
+                rates = warm.take(None)
+                self.assertLess(rates["busy"], rates["idle"])
+                self.assertGreater(rates["busy"], rates["unhealthy"])
+                self.assertEqual(demand.take(None)["busy"], .9)
+                raise RuntimeError("浏览器连接中断")
+        self.assertEqual(warm.health.background_rates(warm.health.rates), warm.health.rates)
+
+    def test_preferred_road_is_bound_to_source_and_never_resolves_ambiguous_links(self):
+        health = resolver.Health()
+        task = SimpleNamespace(cfg={"id": "a"}, episode={"links": [
+            ["首选", "1"], ["别名", "1"], ["备选", "2"], ["歧义", "1"], ["歧义", "3"]]})
+        health.record(task, [{"road": "备选"}], True, "已发布")
+        self.assertEqual(health.prepare(task)["links"], [["备选", "2"], ["首选", "1"]])
+        task.cfg["id"] = "b"
+        self.assertEqual(health.prepare(task)["links"], [["首选", "1"], ["备选", "2"]])
+        health.record(task, [{"road": "别名"}], True, "已发布")
+        self.assertEqual(health.prepare(task)["links"], [["首选", "1"], ["备选", "2"]])
+
     def test_workers_claim_different_episodes_in_parallel(self):
         queue = resolver.Queue(False)
         queue.health.rates = {}
@@ -121,6 +147,90 @@ class ResolveTest(unittest.TestCase):
         decoder = patch("webview.decode", return_value={"height": 720, "frames": 30, "duration": 1200})
         self.decode = decoder.start()
         self.addCleanup(decoder.stop)
+
+    def test_batch_matches_single_episode_check_for_legacy_alias_and_refresh(self):
+        first, second = self.ids
+        self.execute("""INSERT INTO anime_source(id,name,kind,slug,enabled,interval_minutes,rule_name)
+            VALUES ('ci-legacy','legacy','maccms','ci-resolver',true,30,'CI-RES-A')""")
+        for eid, providers in ((first, ("ci-res-a", "ci-legacy")), (second, ("ci-res-a", "ci-res-b"))):
+            for sid in providers:
+                self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+                    VALUES (%s,%s,%s,1,%s,'MP4')""", (eid, sid, sid, f"https://fixture.invalid/{eid}/{sid}"))
+
+        def check():
+            batch = [eid for eid in resolver.pending(self.db, False) if eid in self.ids]
+            singles = self.execute("SELECT DISTINCT e.id " + resolver.ELIGIBLE + resolver.FREE +
+                                   resolver.BACKGROUND + " AND e.id=ANY(%s)", (self.ids,))
+            self.assertCountEqual(batch, [r[0] for r in singles])
+            return batch
+
+        self.assertEqual(check(), [first])
+        self.execute("""UPDATE playback_line SET expires_at=now()+interval '10 minutes'
+            WHERE episode_id=%s AND provider='ci-res-a'""", (second,))
+        self.assertEqual(check(), [second, first])
+        self.execute("UPDATE playback_line SET enabled=false WHERE episode_id=%s", (first,))
+        self.execute("""UPDATE source_candidate SET retry_at=now()+interval '1 hour'
+            WHERE episode_id=%s AND source_id<>'ci-res-a'""", (first,))
+        self.assertEqual(check(), [second])
+        self.assertEqual(resolver.claim(self.db, second).provider, "ci-res-a")
+        self.assertEqual(check(), [])
+
+    def test_mismatch_backoff_increases_only_after_repeated_failure(self):
+        first = self.ids[0]
+        self.execute("UPDATE anime_source SET enabled=false WHERE id IN ('ci-res-b','ci-res-c')")
+        self.execute("UPDATE source_candidate SET attempts=2,last_error='视频解码或跳转超时' WHERE episode_id=%s", (first,))
+        self.decode.side_effect = ValueError("视频时长不符")
+        for delay in (60, 360, 1440):
+            task = resolver.claim(self.db, first)
+            self.assertFalse(resolver.process(self.db, None, task))
+            self.assertIsNone(resolver.claim(self.db, first))
+            self.assertEqual(self.execute("""SELECT retry_at=now()+interval '1 minute'*%s
+                FROM source_candidate WHERE id=%s""", (delay, task.id)).fetchone(), (True,))
+            self.execute("UPDATE source_candidate SET retry_at=now() WHERE id=%s", (task.id,))
+        self.execute("""UPDATE source_candidate SET revision='v2',attempts=0,last_error=NULL
+            WHERE id=%s""", (task.id,))
+        self.decode.side_effect = None
+        self.assertTrue(resolver.process(self.db, None, resolver.claim(self.db, first)))
+
+    @patch("webview.sniff")
+    def test_distinct_players_share_failed_probe_but_new_signature_is_checked(self, sniff):
+        url = "https://fixture.invalid/1.m3u8?token=first"
+        other = "https://fixture.invalid/1.m3u8?token=second"
+        for i, eid in enumerate(self.ids):
+            task = resolver.claim(self.db, eid)
+            task.cfg["site_hosts"] = ["fixture.invalid"]
+            task.rule["useWebview"] = True
+            task.episode["links"] = [["甲", "https://fixture.invalid/p1"],
+                                     ["别名", "https://fixture.invalid/p1"],
+                                     ["乙", "https://fixture.invalid/p2"]]
+            sniff.return_value = {url: "HLS"}
+            self.decode.side_effect = [ValueError("视频时长不符"), self.decode.return_value]
+            if i:
+                sniff.side_effect = [{url: "HLS"}, {url: "HLS", other: "HLS"}]
+            self.assertEqual(resolver.process(self.db, None, task), bool(i))
+            self.assertEqual(sniff.call_count, 2)
+            self.assertEqual(self.decode.call_count, 1+i)
+            if not i:
+                self.assertEqual(self.execute("SELECT last_error FROM source_candidate WHERE id=%s",
+                                              (task.id,)).fetchone(), ("视频时长不符",))
+            else:
+                self.decode.assert_called_with(None, other, "HLS", 1200, None)
+            self.decode.reset_mock()
+            sniff.reset_mock()
+
+    @patch("webview.sniff")
+    def test_duplicate_media_keeps_its_own_failure(self, sniff):
+        task = resolver.claim(self.db, self.ids[0])
+        task.cfg["site_hosts"] = ["fixture.invalid"]
+        task.rule["useWebview"] = True
+        task.episode["links"] = [["甲", "https://fixture.invalid/a"], ["乙", "https://fixture.invalid/b"]]
+        u1, u2 = "https://fixture.invalid/1.m3u8", "https://fixture.invalid/2.m3u8"
+        sniff.side_effect = [{u1:"HLS", u2:"HLS"}, {u1:"HLS"}]
+        self.decode.side_effect = [ValueError("视频解码或跳转超时"), ValueError("视频时长不符")]
+        self.assertFalse(resolver.process(self.db, None, task))
+        self.assertEqual(self.decode.call_count, 2)
+        self.assertEqual(self.execute("SELECT last_error FROM source_candidate WHERE id=%s",
+                                      (task.id,)).fetchone(), ("视频解码或跳转超时",))
 
     def test_demand_then_warmup_and_refresh(self):
         first, second = self.ids
@@ -267,6 +377,48 @@ class ResolveTest(unittest.TestCase):
         sniff.assert_called_once_with(None, page, None)
         self.assertEqual(self.execute("""SELECT extract(epoch FROM expires_at)::bigint
             FROM playback_line WHERE episode_id=%s""", (eid,)).fetchone(), (expires,))
+
+    @patch("webview.sniff")
+    def test_refresh_via_another_player_reuses_enabled_line_and_new_evidence(self, sniff):
+        first, second = self.ids
+        health = resolver.Health()
+        url = "https://media.invalid/shared.m3u8?token=original"
+        sniff.side_effect = [{url: "HLS"}, {"https://media.invalid/two.m3u8": "HLS"},
+                             {url: "HLS"}, {url: "HLS"}]
+
+        def claim(eid):
+            task = resolver.claim(self.db, eid)
+            self.assertEqual(task.cfg["id"], "ci-res-a")
+            task.cfg["site_hosts"] = ["fixture.invalid"]
+            task.rule["useWebview"] = True
+            roads = ("甲", "乙") if eid == first else ("乙",)
+            task.episode["links"] = [[road, f"https://fixture.invalid/{eid}/{i}"]
+                                     for i, road in enumerate(roads)]
+            return task
+
+        def refresh():
+            self.execute("""UPDATE playback_line SET expires_at=now()+interval '10 minutes'
+                WHERE episode_id=%s""", (first,))
+            self.execute("UPDATE source_candidate SET retry_at=now() WHERE episode_id=%s", (first,))
+            return claim(first)
+
+        self.assertTrue(resolver.process(self.db, None, claim(first), health))
+        line_id, name = self.execute("SELECT id,name FROM playback_line WHERE episode_id=%s", (first,)).fetchone()
+        self.assertTrue(name.endswith("甲"))
+        self.assertTrue(resolver.process(self.db, None, claim(second), health))
+        self.decode.return_value["height"] = 1080
+        self.assertTrue(resolver.process(self.db, None, refresh(), health))
+        sniff.assert_called_with(None, f"https://fixture.invalid/{first}/1", None)
+        self.assertEqual(self.execute("""SELECT id,name,manifest,enabled,available,
+            expires_at>now()+interval '15 minutes' FROM playback_line WHERE episode_id=%s""",
+            (first,)).fetchall(), [(line_id, name, url, True, True, True)])
+        probes, = self.execute("SELECT playback_probe FROM anime_source WHERE id='ci-res-a'").fetchone()
+        self.assertEqual([(p["episode"], p["height"]) for p in probes], [(1, 1080), (2, 720)])
+        task = refresh()
+        self.execute("UPDATE playback_line SET enabled=false,available=false WHERE id=%s", (line_id,))
+        self.assertFalse(resolver.process(self.db, None, task, health))
+        self.assertEqual(self.execute("SELECT id,enabled,available FROM playback_line WHERE episode_id=%s",
+                                      (first,)).fetchall(), [(line_id, False, False)])
 
     def test_path_taken_between_decode_and_publish(self):
         first, second = self.ids

@@ -1,6 +1,6 @@
 """只消费已绑定分集。网络和浏览器工作在领取与发布两个短事务之间进行。"""
 import argparse
-from collections import deque
+from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -20,8 +20,7 @@ import webview
 import worker
 
 
-# 旧线路可能早于 source_binding。优先按站点计数，再回退到旧规则名或来源 ID。
-ELIGIBLE = """
+CANDIDATES = """
     FROM source_candidate c
     JOIN anime_source a ON a.id=c.source_id AND a.enabled
     JOIN source_binding b ON b.source_id=c.source_id
@@ -29,28 +28,33 @@ ELIGIBLE = """
     JOIN episode e ON e.id=c.episode_id AND e.published
     JOIN series s ON s.id=e.series_id AND s.published AND s.slug=a.slug
                  AND s.country_code='JP' AND s.anilist_id=b.anilist_id
-    LEFT JOIN directory_title d ON d.slug=s.slug
-    CROSS JOIN LATERAL (
-        SELECT count(DISTINCT owner) FILTER (WHERE live) AS total,
-            bool_or(own AND (NOT enabled OR (live AND NOT expiring))) AS skip,
-            bool_or(own AND live AND expiring) AS refresh
-        FROM (
-            SELECT lower(coalesce(lb.provider,la.rule_name,l.provider,l.name)) AS owner,
-                (l.provider=a.id OR lower(coalesce(lb.provider,la.rule_name))=b.provider) AS own,
-                l.enabled, l.enabled AND l.available AND
-                    (l.expires_at IS NULL OR l.expires_at>now()) AS live,
-                coalesce(l.expires_at<=now()+interval '15 minutes',false) AS expiring
-            FROM playback_line l
-            LEFT JOIN source_binding lb ON lb.source_id=l.provider
-            LEFT JOIN anime_source la ON la.id=l.provider
-            WHERE l.episode_id=e.id
-        ) existing
-    ) lines
+"""
+READY = """
     WHERE c.active AND c.retry_at<=now()
       AND (p.paused_until IS NULL OR p.paused_until<=now()
            OR p.last_error IN ('SSLError','SSLCertVerificationError'))
-      AND NOT coalesce(lines.skip,false) AND (lines.total<2 OR lines.refresh)
       AND e.episode_key ~ '^[1-9][0-9]{0,5}$'
+"""
+# 旧线路可能早于 source_binding。优先按站点计数，再回退到旧规则名或来源 ID。
+LINE_STATE = """
+    SELECT l.episode_id,l.provider AS sid,lower(coalesce(lb.provider,la.rule_name)) AS site,
+        lower(coalesce(lb.provider,la.rule_name,l.provider,l.name)) AS owner,
+        l.enabled, l.enabled AND l.available AND
+            (l.expires_at IS NULL OR l.expires_at>now()) AS live,
+        coalesce(l.expires_at<=now()+interval '15 minutes',false) AS expiring
+    FROM playback_line l
+    LEFT JOIN source_binding lb ON lb.source_id=l.provider
+    LEFT JOIN anime_source la ON la.id=l.provider
+"""
+ELIGIBLE = CANDIDATES + """
+    CROSS JOIN LATERAL (
+        SELECT count(DISTINCT owner) FILTER (WHERE live) AS total,
+            bool_or((sid=a.id OR site=b.provider) AND (NOT enabled OR (live AND NOT expiring))) AS skip,
+            bool_or((sid=a.id OR site=b.provider) AND live AND expiring) AS refresh
+        FROM (""" + LINE_STATE + """ WHERE l.episode_id=e.id) existing
+    ) lines
+""" + READY + """
+      AND NOT coalesce(lines.skip,false) AND (lines.total<2 OR lines.refresh)
 """
 FREE = """
     AND NOT EXISTS (SELECT 1 FROM source_candidate busy
@@ -60,6 +64,30 @@ DEMAND = " AND c.requested_at IS NOT NULL AND lines.total=0 "
 BACKGROUND = """ AND c.requested_at IS NULL AND NOT EXISTS (
     SELECT 1 FROM source_candidate queued WHERE queued.active AND queued.episode_id=e.id
         AND queued.requested_at IS NOT NULL AND queued.retry_at<=now()) """
+# 后台整库排程只扫一次线路表。同集多候选复用汇总，点播、领取和发布仍按单集实时复核。
+BACKGROUND_BATCH = """
+    WITH states AS (""" + LINE_STATE + """), lines AS (
+        SELECT episode_id, count(DISTINCT owner) FILTER (WHERE live) AS total,
+            array_agg(sid) FILTER (WHERE NOT enabled OR (live AND NOT expiring)) AS skip_ids,
+            array_agg(site) FILTER (WHERE NOT enabled OR (live AND NOT expiring)) AS skip_sites,
+            array_agg(sid) FILTER (WHERE live AND expiring) AS refresh_ids,
+            array_agg(site) FILTER (WHERE live AND expiring) AS refresh_sites
+        FROM states GROUP BY episode_id
+    ), pool AS (
+        SELECT e.id,e.sort_order,d.position,c.attempts,b.provider,coalesce(lines.total,0) AS total,
+            coalesce(a.id=ANY(lines.refresh_ids) OR b.provider=ANY(lines.refresh_sites),false) AS refresh
+        """ + CANDIDATES + """
+        LEFT JOIN directory_title d ON d.slug=s.slug
+        LEFT JOIN lines ON lines.episode_id=e.id
+        """ + READY + FREE + BACKGROUND + """
+        AND NOT coalesce(a.id=ANY(lines.skip_ids) OR b.provider=ANY(lines.skip_sites),false)
+    )
+    SELECT id FROM pool WHERE total<2 OR refresh
+    GROUP BY id,sort_order,position,total
+    ORDER BY bool_or(refresh) DESC, min(attempts),
+        (sort_order-1)/4, max(coalesce((%s::jsonb->>provider)::float8,0.5))<0.25,
+        sort_order,total,position NULLS LAST,id LIMIT 256
+"""
 MEDIA_ERRORS = ("跨站播放或视频解码失败", "视频解码或跳转超时")
 SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体", "媒体域名暂停验播")
 # 这些结论只对本来源当前这一集有效。目录修订入口后会立即重置该候选的退避。
@@ -76,6 +104,8 @@ class Health:
         self.excluded = {s.lower().rstrip(".") for s in
                          re.split(r"[,\s]+", os.getenv("IANIME_EXCLUDE_MEDIA_HOSTS", "")) if s}
         self.failures = {}
+        self.inflight = Counter()
+        self.preferred = {}
         self.next_cleanup = 0
 
     def snapshot(self, db):
@@ -88,6 +118,45 @@ class Health:
                         OR c.last_error=ANY(%s)) GROUP BY b.provider""", (list(SOURCE_ERRORS),))
                 self.rates = {provider: (good+1)/(total+2) for provider, good, total in rows}
             return self.rates.copy()
+
+    @contextmanager
+    def probing(self, provider):
+        with self.lock:
+            self.inflight[provider] += 1
+        try:
+            yield
+        finally:
+            with self.lock:
+                self.inflight[provider] -= 1
+                if not self.inflight[provider]:
+                    del self.inflight[provider]
+
+    def background_rates(self, rates):
+        # 同时在验播的站点降权，不让低成功率站反超健康站。点播不受后台降权影响。
+        adjusted = rates.copy()
+        with self.lock:
+            for provider, count in self.inflight.items():
+                rate = rates.get(provider, .5)
+                floor = .25 if rate >= .25 else 0
+                adjusted[provider] = floor + (rate-floor)/(count+1)
+        return adjusted
+
+    def prepare(self, task):
+        # 只复用同一绑定上次成功的入口名。页面、媒体、解码结果都不能跨集复用。
+        with self.lock:
+            preferred = self.preferred.get(task.cfg["id"])
+        roads = {}
+        for road, link in task.episode["links"]:
+            roads.setdefault(road, set()).add(link)
+        unique = {}
+        for road, links in roads.items():
+            # 与 webview.resolve 一致，同名多地址存在歧义，不能先去重后误选其中一条。
+            if len(links) == 1:
+                unique.setdefault(next(iter(links)), road)
+        # 同一地址始终沿用首个名称，避免复验时换别名触发线路唯一约束。
+        ordered = [[road, link] for link, road in unique.items()]
+        ordered.sort(key=lambda pair: pair[0] != preferred)
+        return {**task.episode, "links": ordered}
 
     def allow_media(self, url):
         host = (urlsplit(url).hostname or "").rstrip(".")
@@ -103,6 +172,8 @@ class Health:
             if self.rates is not None and (published or result in SOURCE_ERRORS):
                 old = self.rates.get(task.provider, .5)
                 self.rates[task.provider] = old * .9 + int(published) * .1
+            if published and report and report[-1].get("road"):
+                self.preferred[task.cfg["id"]] = report[-1]["road"]
             now = time.monotonic()
             if now >= self.next_cleanup:
                 self.failures = {host: samples for host, samples in self.failures.items()
@@ -143,11 +214,15 @@ def pending(db, demand, rates=None):
             GROUP BY e.id ORDER BY min(c.requested_at),e.id LIMIT 32""")
     else:
         # 每四集一组，优先有健康来源的分集。低成功率站仍能轮到，长番也不会独占队列。
-        rows = db.execute("SELECT e.id " + ELIGIBLE + FREE + BACKGROUND + """
-            GROUP BY e.id,d.position,lines.total
-            ORDER BY bool_or(coalesce(lines.refresh,false)) DESC, min(c.attempts),
-                (e.sort_order-1)/4, max(coalesce((%s::jsonb->>b.provider)::float8,0.5))<0.25,
-                e.sort_order,lines.total,d.position NULLS LAST,e.id LIMIT 256""", (Jsonb(rates or {}),))
+        # 整库排队会扫描大部分候选。只在本次后台读事务避免逐行嵌套循环，
+        # 不改变点播、单集领取与外层事务的查询计划。
+        params = (Jsonb(rates or {}),)
+        if db.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
+            with db.transaction():
+                db.execute("SET LOCAL enable_nestloop=off")
+                rows = db.execute(BACKGROUND_BATCH, params)
+        else:
+            rows = db.execute(BACKGROUND_BATCH, params)
     return [row[0] for row in rows]
 
 
@@ -228,6 +303,14 @@ def finish(db, task, ep, evidence):
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (media_path(url),))
         if url in Occupied(db, cfg):
             raise ValueError("媒体地址已用于另一集或另一线路")
+        # 不同播放页可能解析到同一地址。发布按名称更新，只沿用本集本源该地址的旧名称。
+        previous = db.execute("""SELECT name,enabled FROM playback_line
+            WHERE episode_id=%s AND provider=%s AND manifest=%s FOR UPDATE""",
+            (cfg["indexed_episode_id"], cfg["id"], url)).fetchone()
+        if previous:
+            if not previous[1]:
+                raise ValueError("线路已暂停")
+            ep = {**ep, "lines": [{**ep["lines"][0], "name": previous[0]}, *ep["lines"][1:]]}
         expiry(cfg, url)
         if not worker.publish_verified(db, cfg, ep, evidence):
             raise ValueError("来源已暂停")
@@ -246,18 +329,23 @@ def failed(db, task, exc):
         if blocked:
             db.execute("""UPDATE provider_cursor SET paused_until=greatest(paused_until,now()+interval '1 hour'),
                 last_error=%s WHERE provider=%s""", (message, task.provider))
-        db.execute("""UPDATE source_candidate SET attempts=attempts+1,last_error=%s,
+        # 同一版本反复时长不符，继续高频解码几乎没有收益。换版会重置 attempts 和退避。
+        db.execute("""UPDATE source_candidate SET attempts=CASE
+                WHEN %s AND last_error IS DISTINCT FROM '视频时长不符' THEN 1
+                ELSE attempts+1 END,last_error=%s,
             requested_at=NULL,lease_until=NULL,lease_id=NULL,
-            retry_at=now()+interval '1 minute'*greatest(%s,5*(1<<least(attempts,6)))
+            retry_at=now()+interval '1 minute'*greatest(%s,5*(1<<least(attempts,6)),
+                CASE WHEN %s AND last_error='视频时长不符' THEN
+                    CASE WHEN attempts>=2 THEN 1440 ELSE 360 END ELSE 0 END)
             WHERE id=%s AND lease_id=%s AND revision=%s""",
-            (message, minimum, task.id, task.lease, task.revision))
+            (message == "视频时长不符", message, minimum, message == "视频时长不符",
+             task.id, task.lease, task.revision))
 
 
 def process(db, browser, task, health=None):
     report = []
     health = health or Health()
     expired = None
-
     def allow_media(url):
         nonlocal expired
         # 在解码前复用发布时的签名有效期检查，过期链接不占解码次数，继续试其他入口。
@@ -273,7 +361,7 @@ def process(db, browser, task, health=None):
         return health.allow_media(url)
 
     try:
-        ep, = webview.resolve(browser, task.cfg, task.rule, [task.episode], report,
+        ep, = webview.resolve(browser, task.cfg, task.rule, [health.prepare(task)], report,
                               Occupied(db, task.cfg), episode_number=task.episode["number"],
                               allow_media=allow_media)
         published = finish(db, task, ep, report[-1])
@@ -314,7 +402,8 @@ class Queue:
                         return None
                 eid = self.ids.popleft()
             # PostgreSQL 分集锁负责互斥，其他线程可同时领取不同分集。
-            task = claim(db, eid, self.demand, rates)
+            scores = rates if self.demand else self.health.background_rates(rates)
+            task = claim(db, eid, self.demand, scores)
             if task:
                 return task
 
@@ -345,7 +434,8 @@ def run(queue, limit=None):
                             return
                         time.sleep(1 if queue.demand else 30)
                         continue
-                    process(db, browser, task, queue.health)
+                    with queue.health.probing(task.provider):
+                        process(db, browser, task, queue.health)
                     count += 1
         except Exception as exc:
             if limit is not None:

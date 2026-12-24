@@ -221,7 +221,7 @@ def special_item(item, label, source, title, year):
     return FeedItem(source, title, year, item.area, item.updated, revision, data)
 
 
-def roads(item, max_episode, *, feature_label=None):
+def roads(item, max_episode, *, feature_label=None, reject_overflow=False):
     """只读 MacCMS 详情自带的正片直链。整季上限由已核对的作品身份提供。"""
     if type(max_episode) is not int or max_episode < 1:
         raise ValueError("无效的作品集数")
@@ -236,6 +236,8 @@ def roads(item, max_episode, *, feature_label=None):
                         or (_year(item.year) and label == f"剧场版{item.year}")):
                     label = "第1集"
             number = re.fullmatch(kazumi.NUMBER, label)
+            if reject_overflow and number and int(number[1]) > max_episode:
+                raise DetailConflict("站点正片编号超过核定集数，需复核合并版或特别篇")
             if not number or not 1 <= int(number[1]) <= max_episode:
                 continue
             link = link.strip()

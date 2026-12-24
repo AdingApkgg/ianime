@@ -29,6 +29,22 @@ class RoutingTest(unittest.TestCase):
 
 
 class SingleEpisodeTest(unittest.TestCase):
+    def test_new_binding_checks_full_season_before_truncation(self):
+        cfg = dict(id="ci-feed", kind="maccms")
+        row = dict(max_episode=2, _identity={"episodes": 2})
+        item = feed.FeedItem("9", "星之旅", 2025, "日本", "", "a",
+                             dict(vod_play_from="a", vod_play_url="#".join(
+                                 f"第{n}集$https://cdn.invalid/{n}.mp4" for n in range(1, 4))))
+        with self.assertRaises(feed.DetailConflict):
+            sync.links_for(cfg, item, row, {}, new_binding=True)
+        self.assertEqual(set(sync.links_for(cfg, item, row, {})), {1, 2})
+        row["_identity"]["episodes"] = 12
+        self.assertEqual(set(sync.links_for(cfg, item, row, {}, new_binding=True)), {1, 2})
+        with patch("kazumi.episode_links", return_value=[(3,"a","https://cdn.invalid/3.mp4")]):
+            row["_identity"]["episodes"] = 2
+            with self.assertRaises(sync.Conflict):
+                sync.links_for(dict(cfg,kind="html",detail_pattern=r"[0-9]+"),item,row,{},new_binding=True)
+
     def test_only_reviewed_single_entries_can_target_a_specific_episode(self):
         cfg = dict(id="ci-feed", kind="maccms")
         key = ("ci-feed", "9")

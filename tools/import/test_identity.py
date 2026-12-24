@@ -18,13 +18,92 @@ MAPPING = dict(lang="ja", title=ROW["native"], sites=[
 
 
 class IdentityTest(unittest.TestCase):
+    def test_reviewed_source_ids_are_unique_and_episode_targets_fit(self):
+        entries = json.loads(Path(identity.__file__).with_name("provider_aliases.json").read_bytes())
+        keys = [(i["id"], i["anilist"], i["year"], i["title"]) for i in entries]
+        self.assertEqual(len(keys), len(set(keys)))
+        pins = set()
+        for entry in entries:
+            for part in entry.get("parts", []):
+                for provider, external_id in part["ids"].items():
+                    self.assertNotIn((provider, external_id), pins)
+                    pins.add((provider, external_id))
+                if "target_episode" in part:
+                    self.assertEqual(part["total"], 1)
+                    self.assertTrue(1 <= part["target_episode"] <= part["episodes"])
+                else:
+                    self.assertLessEqual(part.get("first", 1) + part["episodes"] - 1,
+                                         part.get("total", part["episodes"]))
+        self.assertEqual(pins, set(identity._PINS))
+
+    def test_reviewed_ids_are_unique_across_both_sources(self):
+        links = json.loads(Path(identity.__file__).with_name("identity_links.json").read_bytes())
+        pairs = json.loads(Path(identity.__file__).with_name("title_equivalents.json").read_bytes())
+        for field in ("bangumi", "anilist"):
+            ids = [e[field] for e in links + pairs if e[field] is not None]
+            self.assertEqual(len(ids), len(set(ids)), field)
+
+    def test_reviewed_reassignments_keep_movies_and_seasons_separate(self):
+        rows, records = [], []
+        for bgm, previous, aid, year, fmt, count in (
+            (52787, 1521, 1520, 1993, "OVA", 10),
+            (74542, None, 1521, 1996, "MOVIE", 1),
+            (46458, 20640, 15061, 2012, "TV", 50),
+            (207491, None, 98542, 2017, "TV", 50),
+            (143694, None, 20628, 2018, "TV", 12),
+            (10356, None, 137, 2002, "OVA", 8),
+        ):
+            with self.subTest(bangumi=bgm):
+                link = identity._LINKS[bgm]
+                row = identity.reviewed(dict(ROW, id=bgm, slug=f"bgm-{bgm}", year=year, anilist=previous,
+                                             title=link["native"], native=link["native"], aliases=["旧版"]))
+                media = dict(MEDIA, id=aid, title={"native": link["reference"]}, format=fmt,
+                             episodes=count, startDate={"year": year})
+                record = identity.candidate(row, media)
+                self.assertEqual(record["max_episode"], count)
+                self.assertNotIn("旧版", record["aliases"])
+                for change in (dict(episodes=count+1), dict(format="SPECIAL"), dict(id=aid+1),
+                               dict(isAdult=True), dict(countryOfOrigin="CN")):
+                    self.assertIsNone(identity.candidate(row, dict(media, **change)))
+                rows.append(row)
+                records.append(record)
+        part = "銀河英雄伝説 Die Neue These 策謀 第2章"
+        chapter = identity.reviewed(dict(ROW, id=381841, slug="bgm-381841", title=part,
+                                         native=part, year=2022, anilist=20628))
+        self.assertIsNone(chapter["anilist"])
+        names = identity.index(records, [*rows, chapter])
+        self.assertIsNone(identity.match(names, part, 2022))
+        for row, record in zip(rows, records):
+            self.assertIs(identity.match(names, row["title"], row["year"]), record)
+
+    def test_incompatible_editions_have_no_title_or_id_exception(self):
+        for bgm, aid in (
+            (97045, 20635),  # 龙珠改魔人布欧篇的 61 话版与 69 话版
+            (104591, 20826),  # 妄想学生会第二季 OAD 与含额外 OVA 的合集
+            (109869, 20805),  # 玉响四部曲与第一部
+            (381839, 148970),  # 银河英雄传说策谋第一章与全三章
+            (195937, 100791),  # 结城友奈两个篇章与鹫尾须美篇
+        ):
+            with self.subTest(bangumi=bgm):
+                self.assertNotIn((bgm, aid), identity._EQUIVALENTS)
+                self.assertNotEqual(identity._LINKS.get(bgm, {}).get("anilist"), aid)
+
     def test_reviewed_release_dates_do_not_change_provider_year(self):
         for bgm, aid, year, release, episodes in (
+            (593, 1257, 2003, 2002, 13),
+            (844, 570, 1999, 2000, 1),
             (8726, 6675, 2010, 2009, 1),
+            (21233, 2424, 2000, 1998, 3),
+            (37063, 429, 2006, 2005, 1),
             (48289, 10464, 2013, 2012, 10),
+            (54552, 12029, 2013, 2012, 26),
             (111762, 13469, 2013, 2012, 1),
+            (191302, 99938, 2018, 2017, 1),
+            (208825, 107208, 2020, 2019, 1),
+            (218963, 20760, 2013, 2012, 2),
             (233926, 100815, 2018, 2019, 6),
             (234349, 100855, 2017, 2018, 13),
+            (286132, 112010, 2020, 2019, 1),
             (332261, 131942, 2022, 2021, 12),
             (348335, 138714, 2022, 2021, 11),
         ):
@@ -279,7 +358,8 @@ class IdentityTest(unittest.TestCase):
                 self.assertIsNone(identity.candidate(dict(row, native=primary+" 2"), media))
                 self.assertIsNone(identity.candidate(dict(row, year=year+1),
                                                      dict(media, startDate={"year":year+1})))
-                for delta in ({"isAdult": True}, {"countryOfOrigin":"CN"}, {"format":"SPECIAL"},
+                wrong_format = "TV" if entry["format"] == "SPECIAL" else "SPECIAL"
+                for delta in ({"isAdult": True}, {"countryOfOrigin":"CN"}, {"format":wrong_format},
                               {"title":{"native":entry["reference"]+" 総集編"}}):
                     self.assertIsNone(identity.candidate(row, {**media, **delta}))
 
