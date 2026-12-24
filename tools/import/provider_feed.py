@@ -175,10 +175,7 @@ def parse_maccms(cfg, raw, page=1):
 _FEATURE = re.compile(r"(?:正片|HD|BD|蓝光|高清|超清|720P|1080P|4K)(?:日语|日文|双语)?(?:中字|中字幕|中文字幕|高清|完整版)?", re.I)
 
 
-def roads(item, max_episode, *, feature_label=None):
-    """只读 MacCMS 详情自带的正片直链。整季上限由已核对的作品身份提供。"""
-    if type(max_episode) is not int or max_episode < 1:
-        raise ValueError("无效的作品集数")
+def _play_groups(item):
     fields = _playback_fields(item.data)
     players, urls = fields.get("vod_play_from"), fields.get("vod_play_url")
     if not isinstance(players, str) or not isinstance(urls, str):
@@ -194,11 +191,43 @@ def roads(item, max_episode, *, feature_label=None):
     if any(not name or len(name) > 80 or re.search(r"[$#，]", name)
            or (delimiter == "," and not _PLAYER.fullmatch(name)) for name in names):
         raise ValueError("播放组编码无效")
-    result = {name: [] for name in names}
+    grouped = {}
     for name, group in zip(names, groups):
         entries = [entry for entry in group.split("#") if entry.strip()]
         if not entries:
             raise ValueError("存在空播放组")
+        grouped[name] = entries
+    return grouped
+
+
+def special_item(item, label, source, title, year):
+    """只为已复核的独立特别篇提取精确标签，正片的编号和播放表保持原样。"""
+    if not label or item.area not in ("日本", "JP", "Japan") or not _year(year):
+        raise ValueError("特别篇身份无效")
+    selected = {}
+    for name, entries in _play_groups(item).items():
+        matches = [entry.partition("$")[2] for entry in entries if entry.partition("$")[0] == label]
+        if len(matches) > 1:
+            raise ValueError("同一播放组存在重复特别篇标签")
+        if matches:
+            link = matches[0].strip()
+            if ("$" not in link.partition("?")[0] and public_url(link)
+                    and kazumi.MEDIA.search(urlsplit(link).path)):
+                selected[name] = "第1集$" + link
+    if not selected:
+        raise ValueError("缺少指定特别篇的有效直链")
+    data = {"vod_play_from": "$$$".join(selected), "vod_play_url": "$$$".join(selected.values())}
+    revision = _revision(item.source, label, source, title, year, item.area, data)
+    return FeedItem(source, title, year, item.area, item.updated, revision, data)
+
+
+def roads(item, max_episode, *, feature_label=None):
+    """只读 MacCMS 详情自带的正片直链。整季上限由已核对的作品身份提供。"""
+    if type(max_episode) is not int or max_episode < 1:
+        raise ValueError("无效的作品集数")
+    groups = _play_groups(item)
+    result = {name: [] for name in groups}
+    for name, entries in groups.items():
         for entry in entries:
             label, _, link = entry.partition("$")
             label = "".join(unicodedata.normalize("NFKC", label).split())

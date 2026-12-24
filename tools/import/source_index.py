@@ -379,8 +379,45 @@ def isolate(db, pid, external_id):
             (pid,external_id))
 
 
+def index_specials(db, pid):
+    """保留原剧绑定。只从已复核的同站正片中派生有独立身份的单话。"""
+    for (provider, source), part in identity._PARTS.items():
+        if provider != pid or "special_label" not in part:
+            continue
+        pin = identity._PINS[provider, source]
+        origin, _, subject = source.partition(":special:")
+        if not origin.isdecimal() or subject != str(pin[0]) or pin[5] != 1:
+            raise ValueError("特别篇来源标识无效")
+        parent = db.execute("""SELECT p.title,p.year,p.revision,p.payload,p.status,b.anilist_id,a.enabled
+            FROM provider_item p JOIN source_binding b USING(provider,external_id)
+            JOIN anime_source a ON a.id=b.source_id
+            WHERE p.provider=%s AND p.external_id=%s""", (pid,origin)).fetchone()
+        if not parent or parent[4] in ("new","retry"):
+            continue
+        try:
+            name, year, revision, payload, status, aid, enabled = parent
+            if (name != part["name"] or year != part.get("source_year",pin[2]) or status != "bound"
+                    or aid != part["parent_anilist"] or not enabled):
+                raise ValueError("正片身份或状态不符")
+            item = feed.FeedItem(origin, name, year, revision=revision, **payload)
+            special = feed.special_item(item, part["special_label"], source, name, year)
+        except ValueError:
+            isolate(db, pid, source)
+            continue
+        # 使用与目录回填相同的版本检查，不推进父来源的页码和追更时间。
+        with db.transaction():
+            save_page(db, pid, feed.FeedPage([special],1,1,False,1), True, recheck=True)
+            # 原标签消失后又以同一地址恢复，只有同一作品才允许重新校验。
+            db.execute("""UPDATE provider_item p SET status='new',retry_at=now(),error=NULL
+                FROM source_binding b WHERE p.provider=%s AND p.external_id=%s AND p.status='conflict'
+                AND (b.provider,b.external_id)=(p.provider,p.external_id) AND b.anilist_id=%s""",
+                (pid, source, pin[1]))
+
+
 def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     pid = cfg["id"]
+    if cfg["kind"] == "maccms":
+        index_specials(db, pid)
     pending = db.execute("""SELECT p.external_id,p.title,p.year,p.revision,p.payload,b.anilist_id
         FROM provider_item p LEFT JOIN source_binding b USING(provider,external_id)
         WHERE p.provider=%s AND p.status IN ('new','retry','unmatched')

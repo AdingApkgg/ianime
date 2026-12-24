@@ -38,4 +38,8 @@ MacCMS 的地址字段通常用 `$$$` 分组、`#` 分集，单集格式为 `标
 
 候选按入口统计。全站可播按已发布的日本动画分集去重，排除停用、失效或过期的线路。独立双线还要核对不同来源站、媒体主机和媒体路径。同一站的电影分类、分集条目和镜像不能重复计数。失败列表展示下次可重试时间。
 
-单独收录的 OAD 用 `provider_aliases.json` 的 `target_episode` 标记目标集号。仅在外部 ID、作品、源站年份、总集数和单条入口都复核通过时绑定。iKun 的 HLS 验播允许从 `bfikuncdn.com` 清单请求 `kkzycdn.com:65` 的 HTTPS TS 分片。采集入口保持默认 HTTPS 端口，解析和验播均保留公网地址检查与证书校验。
+单独收录的 OAD 用 `provider_aliases.json` 的 `target_episode` 标记目标集号。仅在外部 ID、作品、源站年份、总集数和单条入口都复核通过时绑定。
+
+如果正片播放表包含独立特别篇，使用 `parent_anilist` 核对正片绑定，`special_label` 严格匹配该话的原始标签。外部 ID 按 `正片ID:special:特别篇的Bangumi编号` 单独登记，保留正片来源和集号。标签消失或组内重复时暂停该候选。分集时长以 Bangumi 记录为依据，例如[续・终物语第六集](https://bgm.tv/subject/233926/ep)为 32 分 12 秒。
+
+iKun 的 HLS 验播允许从 `bfikuncdn.com` 清单请求 `kkzycdn.com:65` 的 HTTPS TS 分片。采集入口保持默认 HTTPS 端口，解析和验播均保留公网地址检查与证书校验。

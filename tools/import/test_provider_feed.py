@@ -146,6 +146,37 @@ class FeedTest(unittest.TestCase):
             with self.subTest(label=label):
                 self.assertEqual(read(label), [])
 
+    def test_special_item_only_keeps_exact_labels_per_group(self):
+        a = "https://cdn.invalid/extra.m3u8?token=x$y"
+        b = "https://cdn.invalid/extra.mp4"
+        regular = "第11集$https://cdn.invalid/11.mp4#第12集$https://cdn.invalid/12.mp4"
+        row = dict(JP, vod_play_from="a,b,c",
+                   vod_play_url=regular+"#第11.5集$"+a+"$$$"+regular+"$$$第11.5集$"+b)
+        item, = feed.parse_maccms(CMS, page(row)).items
+        def extract(original):
+            return feed.special_item(original, "第11.5集", "7-oad", "星之旅 OAD", 2027)
+        special = extract(item)
+        self.assertEqual((special.source, special.title, special.year, special.area),
+                         ("7-oad", "星之旅 OAD", 2027, "日本"))
+        self.assertEqual(feed.roads(special, 1), [("a", [("第1集", a)]), ("c", [("第1集", b)])])
+        self.assertEqual(item.data, row)
+        self.assertEqual(extract(item).revision, special.revision)
+        one = extract(replace(item, data=dict(row, vod_play_url=regular+"$$$"+regular+"$$$第11.5集$"+b)))
+        self.assertEqual(feed.roads(one, 1), [("c", [("第1集", b)])])
+        self.assertNotEqual(one.revision, special.revision)
+
+    def test_special_item_rejects_missing_duplicate_or_invalid_entries(self):
+        link = "https://cdn.invalid/extra.mp4"
+        special = "第11.5集$"+link
+        for entry in ["第11集$"+link, "第１１.５集$"+link, "第11.5集预告$"+link,
+                      "第11.5集$http://cdn.invalid/extra.mp4", "第11.5集$https://cdn.invalid/show",
+                      "第11.5集$https://127.0.0.1/extra.mp4", special+"#"+special,
+                      special+"#第11.5集$bad$$$"+special]:
+            row = dict(JP, vod_play_from="a,b" if "$$$" in entry else "a", vod_play_url=entry)
+            item, = feed.parse_maccms(CMS, page(row)).items
+            with self.subTest(entry=entry), self.assertRaises(ValueError):
+                feed.special_item(item, "第11.5集", "7-oad", "星之旅 OAD", 2027)
+
     def test_filtered_groups_keep_order_or_reject_entire_mapping(self):
         first = "https://cdn.invalid/1.m3u8?sig=x,y%24z"
         second = "https://cdn.invalid/2.mp4"

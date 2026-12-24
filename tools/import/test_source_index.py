@@ -81,6 +81,27 @@ class SourceIndexTest(unittest.TestCase):
     def match(self, revisit=False):
         return sync.reconcile(self.db,self.cfg,self.titles,self.index,None,0,revisit=revisit)
 
+    def test_special_label_keeps_parent_binding_and_cursor(self):
+        original = self.page(end=3)
+        item = original.items[0]
+        item.data["vod_play_url"] += "#第00集$https://cdn.invalid/bonus.m3u8"
+        sync.save_page(self.db, "ci-feed", original, False)
+        self.assertEqual(self.match(), 1)
+        key = ("ci-feed", "9:special:2222")
+        part = dict(name=item.title, special_label="第00集", parent_anilist=990100)
+        pin = (2222,990200,2025,"星之旅 OAD",item.title,1)
+        with patch.dict(identity._PARTS, {key:part}), patch.dict(identity._PINS, {key:pin}):
+            sync.index_specials(self.db, "ci-feed")
+            self.assertEqual(self.sql("""SELECT payload->'data'->>'vod_play_url' FROM provider_item
+                WHERE provider=%s AND external_id=%s""", key).fetchone(), ("第1集$https://cdn.invalid/bonus.m3u8",))
+            self.assertEqual(self.sql("SELECT external_id,anilist_id FROM source_binding WHERE provider='ci-feed'").fetchall(),
+                             [("9",990100)])
+            self.assertEqual(self.sql("SELECT next_page FROM provider_cursor WHERE provider='ci-feed'").fetchone(), (2,))
+            with patch.dict(part, parent_anilist=990300):
+                sync.index_specials(self.db, "ci-feed")
+            self.assertEqual(self.sql("SELECT status FROM provider_item WHERE provider=%s AND external_id=%s",
+                                      key).fetchone(), ("conflict",))
+
     def test_binding_and_replay(self):
         self.assertEqual(sync.save_page(self.db,"ci-feed",self.page(),False),(1,False))
         self.assertEqual(self.match(),1)
