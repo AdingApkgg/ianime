@@ -416,6 +416,27 @@ class SourceIndexTest(unittest.TestCase):
             self.assertEqual(self.sql("""SELECT duration_seconds FROM episode JOIN series s ON s.id=series_id
                 WHERE s.slug='ci-index' ORDER BY sort_order""").fetchall(),[(135,),(195,),(315,)])
 
+    def test_duration_recheck_skips_existing_lines_leases_and_nondefault_lengths(self):
+        sync.save_page(self.db,"ci-feed",self.page(end=3),False)
+        self.assertEqual(self.match(),1)
+        with self.assertRaises(ValueError):
+            sync.recheck_duration(self.db,1234567)
+        ids = [r[0] for r in self.sql("""SELECT e.id FROM episode e JOIN series s ON s.id=e.series_id
+            WHERE s.slug='ci-index' ORDER BY sort_order""")]
+        self.sql("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+            VALUES (%s,'ci-index-ci-feed','a',1,'https://cdn.invalid/1.m3u8','HLS')""", (ids[0],))
+        self.sql("""UPDATE source_candidate SET lease_id='test',lease_until=now()+interval '2 minutes'
+            WHERE episode_id=%s""", (ids[1],))
+        self.sql("UPDATE source_candidate SET last_error='视频时长不符',attempts=2 WHERE episode_id=%s",(ids[2],))
+        with patch.dict(identity._DURATIONS, {(1234567,990100,2025,"星之旅"):[1300,1310,1320]}):
+            self.assertEqual(sync.recheck_duration(self.db,1234567),1)
+            self.assertEqual(sync.recheck_duration(self.db,1234567),0)
+            self.assertEqual(self.sql("""SELECT e.duration_seconds,c.attempts,c.last_error FROM episode e
+                JOIN source_candidate c ON c.episode_id=e.id WHERE e.id=ANY(%s)
+                ORDER BY e.sort_order""",(ids,)).fetchall(),[(1380,0,None),(1380,0,None),(1320,0,None)])
+            self.sql("UPDATE episode SET duration_seconds=1200 WHERE id=%s",(ids[2],))
+            self.assertEqual(sync.recheck_duration(self.db,1234567),0)
+
     def test_individual_oad_bindings_keep_one_provider_and_one_target_each(self):
         pins = {}
         parts = {}

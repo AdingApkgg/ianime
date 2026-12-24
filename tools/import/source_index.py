@@ -390,6 +390,36 @@ def bind(db, cfg, item, row, links, rule):
         db.execute("""UPDATE provider_item SET status='bound',error=NULL WHERE provider=%s AND external_id=%s""",
                    (pid,item.source))
 
+def recheck_duration(db, subject):
+    """只纠正指定作品尚无线路的默认片长。已发布、人工调整和验播中的集数保留。"""
+    with db.transaction():
+        info = db.execute("SELECT catalog,media FROM directory_title WHERE subject_id=%s FOR SHARE",
+                          (subject,)).fetchone()
+        row = identity.candidate(identity.reviewed(info[0]),info[1]) if info else None
+        if not row or row["id"] != subject:
+            raise ValueError("作品身份未核定")
+        s = row["series"]
+        seconds = identity._DURATIONS.get((subject,s["anilist_id"],s["year"],s["title"]))
+        if (not seconds or len(seconds) != row["max_episode"]
+                or not all(type(v) is int and v > 0 for v in seconds)):
+            raise ValueError("没有完整的分集时长复核记录")
+        default = row["_identity"]["duration"]*60
+        locked = db.execute("""SELECT e.id FROM episode e JOIN series s ON s.id=e.series_id
+            WHERE s.slug=%s AND s.anilist_id=%s AND s.country_code='JP' AND s.year=%s
+            AND e.duration_seconds=%s AND e.episode_key=e.sort_order::text AND e.published
+            ORDER BY e.id FOR UPDATE OF e""", (s["slug"],s["anilist_id"],s["year"],default)).fetchall()
+        # 先锁分集，再用新快照检查并发领取与发布。只重新排队因片长被拒的候选。
+        changed = db.execute("""UPDATE episode e SET duration_seconds=d.seconds
+            FROM unnest(%s::int[]) WITH ORDINALITY AS d(seconds,n)
+            WHERE e.id=ANY(%s) AND e.sort_order=d.n AND e.duration_seconds<>d.seconds
+              AND NOT EXISTS (SELECT FROM playback_line WHERE episode_id=e.id)
+              AND NOT EXISTS (SELECT FROM source_candidate WHERE episode_id=e.id AND lease_until>now())
+            RETURNING e.id""", (seconds,[i for i, in locked])).fetchall()
+        db.execute("""UPDATE source_candidate SET attempts=0,last_error=NULL,retry_at=now()
+            WHERE episode_id=ANY(%s) AND active AND last_error='视频时长不符'""", ([i for i, in changed],))
+        return len(changed)
+
+
 def blocked(error):
     return any(code in str(error) for code in ("HTTP 401", "HTTP 403", "HTTP 429", "HTTP 503"))
 
@@ -636,7 +666,13 @@ def main():
     parser.add_argument("--details",type=int, default=15)
     parser.add_argument("--revisit-unmatched", action="store_true",
                         help="仅在更新身份映射时提前复查未绑定条目，保留失败退避和已有绑定")
+    parser.add_argument("--recheck-duration", type=int, metavar="BANGUMI_ID",
+                        help="只校正指定作品尚未发布线路的默认片长，然后退出")
     args = parser.parse_args()
+    if args.recheck_duration is not None:
+        with connect() as db:
+            print("corrected", recheck_duration(db,args.recheck_duration))
+        return
     if bool(args.catalog) != bool(args.media):
         parser.error("初始化时需提供榜单和身份快照")
     providers = [p for p in feed.load_providers() if not args.providers or p["id"] in args.providers]

@@ -79,6 +79,8 @@ journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
 
 AniList 明确返回空时长时，只有双侧 ID、日文原名、首播年、类型都一致的条目可以使用 `identity._RELEASE_MINUTES` 中有发行方或影院出处的时长。保留原始响应，仍须通过日本产地、分级、已播集数和逐集解码校验。
 
+已入库的作品补充 `duration_seconds` 后，可按 Bangumi ID 单独执行 `python3 tools/import/source_index.py --recheck-duration 2108`。例如[《重金属摇滚双面人》发行资料](https://studio4c.shop-pro.jp/?pid=9116560)标注全 12 话，每话约 14 分钟。该命令只更正尚无播放线路、没有验播租约且仍使用原始默认片长的集数，重新排队时长不符的候选，不放宽验播误差。
+
 对于独立发行的篇章，`target_first` 指定其在站内的起始集号，`total` 是来源篇章完整集数。例如[《怪》的化猫篇从第 9 集开始](https://lineup.toei-anim.co.jp/ja/tv/ayakashi/episode/9/)，只填第 9–11 集。仅对指定来源 ID 使用 `final_suffix` 接受“第 N 集完结”，其中 N 必须等于核定总集数。[游戏王 ZEXAL II](https://www.tv-tokyo.co.jp/anime/yugioh-zexal/episodes/episodes07/) 从第 74 集起算，[THE BIG-O](https://www.sunrise-inc.co.jp/work/detail.php?cid=74) 取前 13 集，[1993 年 JOJO OVA](https://www.cdjournal.com/news/-/14438) 对应合集第 8–13 集。[为美好的世界献上祝福 OAD](https://animestore.docomo.ne.jp/animestore/CQ/notice-4351) 对应第一季第 11 集。
 
 已绑定的正片后面如果连续收录独立 OVA，可用 `原始ID:range:目标BangumiID` 配合 `parent_anilist`、`first`、`total` 和 `episodes`。先核对母条目开启状态、来源、标题、地区、年份和正片范围，再逐组检查完整编号，缺集或重号会隔离派生条目。各个分段必须互不重叠。逐话发行的剧场版可用单条目 `target_episode` 指定集号，站点重新合并时自动隔离。不同片长按 `duration_seconds` 逐集记录，例如[《鲁邦三世 PART4》日播正片](https://www.b-ch.com/titles/5440/001)每集约 23 分钟。
