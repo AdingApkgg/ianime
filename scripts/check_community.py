@@ -72,7 +72,10 @@ def run(browser, site, mobile, temp):
     b.on("pageerror",lambda e:errors.append(str(e)[:120]))
     for page in (p,b):
         page.set_default_timeout(12000)
-        page.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:undefined})")
+        if mobile:
+            page.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:undefined})")
+        else:
+            page.add_init_script("window.showSaveFilePicker=async()=>{throw new DOMException('cancel','AbortError')}")
     password=secrets.token_urlsafe(22)
     who="reader_"+name
     def visit(page,path):
@@ -146,8 +149,13 @@ def run(browser, site, mobile, temp):
         p.screenshot(path=out/(name+"-thread.jpg"),quality=78)
         print(name,"moderation and replies",flush=True)
         button(p,"下载").click()
+        download=button(p,"下载离线包")
+        if not mobile:
+            download.click()
+            expect(p.locator(".download-box [role=status]")).to_have_text("已取消")
+            download=button(p,"改用浏览器下载（上限 160 MB）")
         with p.expect_download(timeout=25000) as task:
-            button(p,"下载离线包").click()
+            download.click()
         target=temp/(name+".zip")
         task.value.save_as(target)
         with zipfile.ZipFile(target) as z:

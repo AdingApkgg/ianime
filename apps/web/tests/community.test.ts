@@ -1,4 +1,4 @@
-import {expect,test} from "bun:test";
+import {expect,test,setSystemTime} from "bun:test";
 import webpush from "web-push";
 import {community} from "../community";
 import {readList} from "../app/lib/archive";
@@ -69,8 +69,21 @@ test("账号与游客隔离，双端合并，审核前后可见性，回复、�
     const sub={endpoint:"https://fcm.googleapis.com/fcm/send/example",keys:{
       p256dh:webpush.generateVAPIDKeys().publicKey,auth:randomBytes(16).toString("base64url")}};
     expect(safeSubscription(sub)).toBe(true);
+    const chromium="https://jmt17.google.com/fcm/send/"+"abc-_123:".repeat(12);
+    expect(safeSubscription({...sub,endpoint:chromium})).toBe(true);
+    for(const endpoint of [chromium+"?next=abc",chromium.replace("send","other"),
+      chromium.replace("google.com","google.com.invalid"),chromium.replace("https:","http:")])
+      expect(safeSubscription({...sub,endpoint})).toBe(false);
     await a("push",{subscription:{...sub,endpoint:"https://fcm.googleapis.com.example/fcm/send/1"}},400);
     await a("push",{subscription:sub});
+    await b("push-test",{},409);
+    expect((await a("push-test",{})).state).toBe("waiting");
+    await a("push-test",{},429);
+    expect((await b("me")).pushTest).toBeNull();
+    await a("push-receipt",{proof:"x".repeat(43),state:"shown"});
+    await app.drain();
+    expect(sent).toBe(0);
+    expect((await a("me")).pushTest.state).toBe("waiting");
     latest=2;await app.scan();await app.scan();await app.drain();
     expect(sent).toBe(1);expect((await b("inbox")).length).toBe(1);
     await a("comments",{episode,body:"第一条"});
@@ -87,6 +100,7 @@ test("账号与游客隔离，双端合并，审核前后可见性，回复、�
     await guest("moderation",{id:reply.id,state:"public",updated:reply.updated},200,auth);
     await app.drain();expect(sent).toBe(2);
     expect((await a("me")).subscribed).toBe(false);
+    expect((await a("me")).pushTest).toBeNull();
     expect((await b("inbox")).length).toBe(2);
     await a("comments",{episode,id:c.id,body:"修改后重审"});
     expect((await guest(url)).items[0].quote).toBeNull();
@@ -100,4 +114,35 @@ test("账号与游客隔离，双端合并，审核前后可见性，回复、�
     expect((await b("me")).user).toBeNull();
     expect((await a("me")).library.favorites).toEqual([episode]);
   } finally {app.close();}
+},30000);
+
+test("独立设备测试在锁屏等待期后发送一次，收到回执前只显示服务商接收",async()=>{
+  const origin="http://127.0.0.1:34858";
+  let sent=0;
+  const deliver=(async()=>{sent++;return new Response(null,{status:201});}) as unknown as typeof fetch;
+  const app=community({api:"http://fixture",origin,path:":memory:",deliver});
+  let cookie="",owner="";
+  async function call(path:string,input?:object){
+    const res=await app.run(new Request(origin+"/api/user/"+path,{
+      method:input?"POST":"GET",body:input?JSON.stringify({...input,owner}):undefined,
+      headers:{cookie,origin,"content-type":"application/json"},
+    }),"local");
+    expect(res.status).toBe(200);
+    const data=await res.json() as any;
+    if(path==="register"){cookie=res.headers.get("set-cookie")!.split(";")[0];owner=data.user.id;}
+    return data;
+  }
+  try {
+    await call("register",{name:"push_reader",password:"push_test_password"});
+    await call("push",{subscription:{endpoint:"https://jmt17.google.com/fcm/send/"+"A".repeat(152),
+      keys:{p256dh:webpush.generateVAPIDKeys().publicKey,auth:randomBytes(16).toString("base64url")}}});
+    const task=await call("push-test",{});
+    setSystemTime(task.created+29000);await app.drain();expect(sent).toBe(0);
+    setSystemTime(task.created+31000);await app.drain();await app.drain();expect(sent).toBe(1);
+    expect((await call("me")).pushTest.state).toBe("accepted");
+    await call("push-receipt",{proof:"a".repeat(43),state:"opened"});
+    expect((await call("me")).pushTest.state).toBe("accepted");
+    await call("push",{subscription:null});
+    expect((await call("me")).pushTest).toBeNull();
+  }finally{setSystemTime();app.close();}
 },30000);

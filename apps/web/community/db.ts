@@ -26,6 +26,11 @@ export function openState(path:string) {
       endpoint TEXT PRIMARY KEY, session TEXT NOT NULL REFERENCES sessions(hash) ON DELETE CASCADE,
       keys TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS push_test(
+      session TEXT PRIMARY KEY REFERENCES sessions(hash) ON DELETE CASCADE,
+      endpoint TEXT NOT NULL REFERENCES subscription(endpoint) ON DELETE CASCADE,
+      proof TEXT UNIQUE NOT NULL, created INTEGER NOT NULL, state TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS config(k TEXT PRIMARY KEY,v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS latest(slug TEXT PRIMARY KEY, ep INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS inbox(

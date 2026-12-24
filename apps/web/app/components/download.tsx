@@ -8,6 +8,7 @@ export function DownloadPanel({lines,title,episode}:{lines:Line[];title:string;e
   const [message,setMessage]=useState(""),[n,progress]=useState(0);
   const [waiting,setWaiting]=useState(false),[list,setList]=useState<List>();
   const [variant,setVariant]=useState("");
+  const [fallback,setFallback]=useState(false);
   const job=useRef<AbortController|null>(null);
   const line=lines[index]??lines[0];
   const mp4=line.asset_key || line.quality==="MP4" || /\.mp4(?:$|[?#])/i.test(line.manifest);
@@ -18,20 +19,24 @@ export function DownloadPanel({lines,title,episode}:{lines:Line[];title:string;e
   useEffect(()=>{
     if(!open||mp4)return;
     const c=new AbortController();
-    job.current=c;setList(undefined);setWaiting(true);setMessage("");progress(0);
+    job.current=c;setList(undefined);setWaiting(true);setMessage("");setFallback(false);progress(0);
     void import("../lib/archive").then(a=>a.playlist(new URL(line.manifest,location.origin).href,c.signal))
       .then(value=>{if(!c.signal.aborted){setList(value);setVariant(value.variants?.[0]?.url??"");}})
       .catch(e=>{if(!c.signal.aborted)setMessage(e.message||"读取失败");})
       .finally(()=>{if(!c.signal.aborted)setWaiting(false);});
     return ()=>{c.abort();job.current?.abort();};
   },[line.manifest,open,mp4]);
-  async function start(){
+  async function start(picker=true){
     if(!list||waiting)return;
     const c=new AbortController();job.current=c;
     setWaiting(true);progress(0);setMessage("打包期间请保留此页面");
     try{
       const a=await import("../lib/archive");
-      const out=await a.sink(name+".zip");
+      const out=await a.sink(name+".zip",undefined,picker).catch(e=>{
+        if(picker && !c.signal.aborted && "showSaveFilePicker" in window)setFallback(true);
+        throw e;
+      });
+      setFallback(false);
       let selected=list;
       if(variant){
         try {selected=await a.playlist(variant,c.signal);}
@@ -56,6 +61,7 @@ export function DownloadPanel({lines,title,episode}:{lines:Line[];title:string;e
         <p>仅在浏览器打包无保护的点播分片。请确认有权保存，切换页面会中止下载。</p>
         {waiting&&list?<button onClick={()=>job.current?.abort()}>取消下载</button>:
           <button disabled={waiting||!list} onClick={()=>void start()}><FileArchive size={16}/>{waiting?"读取清单中":"下载离线包"}</button>}
+        {fallback&&!waiting&&list&&<button onClick={()=>void start(false)}>改用浏览器下载（上限 160 MB）</button>}
         {n>0&&<span> 已打包 {n} {list?.files&&"/ "+list.files.length} 段</span>}
       </>}
       <p role="status">{message}</p>

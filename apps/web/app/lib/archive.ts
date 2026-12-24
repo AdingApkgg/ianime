@@ -46,9 +46,9 @@ export async function playlist(url:string,signal:AbortSignal) {
 }
 type Output={write:(data:Uint8Array)=>Promise<void>;close:()=>Promise<void>;abort:()=>Promise<void>};
 type Save=Window & {showSaveFilePicker?:(o:{suggestedName:string})=>Promise<{createWritable:()=>Promise<Output>}>};
-export async function sink(name:string,cap=160*1024*1024):Promise<Output> {
+export async function sink(name:string,cap=160*1024*1024,picker=true):Promise<Output> {
   const win=window as Save;
-  if (win.showSaveFilePicker) return (await win.showSaveFilePicker({suggestedName:name})).createWritable();
+  if (picker && win.showSaveFilePicker) return (await win.showSaveFilePicker({suggestedName:name})).createWritable();
   const chunks:BlobPart[]=[];
   let bytes=0;
   return {

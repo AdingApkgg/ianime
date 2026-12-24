@@ -9,6 +9,7 @@ export type Line=components["schemas"]["PlaybackLine"];
 
 type Session={
   user:{id:string;name:string}|null;publicKey?:string;subscribed?:boolean;unread?:number;
+  pushTest?:{created:number;state:"waiting"|"sending"|"accepted"|"failed"|"shown"|"opened"}|null;
   ready:boolean;status:string;
 };
 type Profile=Session & {library:Library;version:number;recovery?:string};
@@ -59,7 +60,7 @@ function accept(data:Profile) {
   }
   if (data.user && (changes.length || data.version<version)) return;
   cloud=data.library??empty;version=data.version??0;
-  account={user:data.user,unread:data.unread,subscribed:data.subscribed,publicKey:data.publicKey,ready:true,status:""};
+  account={user:data.user,unread:data.unread,subscribed:data.subscribed,publicKey:data.publicKey,pushTest:data.pushTest,ready:true,status:""};
   notify();
 }
 async function flush() {

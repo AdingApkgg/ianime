@@ -26,7 +26,8 @@ export function community({path,origin,api,upstream=fetch,deliver}:Config) {
   function profile(u:User,session:string) {
     const unread=db.query<{n:number},[string]>("SELECT count(*) n FROM inbox WHERE uid=? AND unread=1").get(u.id)!.n;
     return {user:{id:u.id,name:u.name},library:JSON.parse(u.library),version:u.version,unread,
-      publicKey:push.publicKey,subscribed:!!db.query("SELECT 1 FROM subscription WHERE session=?").get(session)};
+      publicKey:push.publicKey,subscribed:!!db.query("SELECT 1 FROM subscription WHERE session=?").get(session),
+      pushTest:push.testState(session)};
   }
   async function handle(request:Request,ip:string) {
     const {pathname,searchParams:q}=new URL(request.url);
@@ -105,7 +106,16 @@ export function community({path,origin,api,upstream=fetch,deliver}:Config) {
     }
     if (route==="comments" && !write) return json(thread.page(q.get("episode")||"",u?u.id:"",before));
     check(u,401,"请重新登录");
+    if (route==="push-receipt" && write) {
+      limit("receipt/"+u.id,30);
+      push.receipt(session,input.proof,input.state);
+      return json({ok:true});
+    }
     if (write) check(input.owner===u.id,409,"账号已变更，请刷新页面");
+    if (route==="push-test" && write) {
+      limit("test/"+u.id,5,3600);
+      return json(push.scheduleTest(session));
+    }
     if (route==="sync" && write) {
       limit("sync/"+u.id,150);
       check(Array.isArray(input.changes) && input.changes.length>0 && input.changes.length<=150);
