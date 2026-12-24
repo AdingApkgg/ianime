@@ -1,7 +1,8 @@
+import {Crumbs} from "../components/discovery";
 import {EpisodeActions} from "../components/personal";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, redirect, useNavigate } from "react-router";
-import { ChevronLeft, SkipBack, SkipForward } from "lucide-react";
+import { SkipBack, SkipForward } from "lucide-react";
 import { EpisodePicker, Follow, Related, SeriesExtras, SeriesInfo } from "../components/catalog";
 import { detail, lines, pending } from "../lib/api.server";
 import { subject } from "../lib/popular.server";
@@ -45,7 +46,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
   const nextPath = next && watchPath(series.slug,next);
   const poster = <img alt="" className="screen" src={ep.thumbnail || row?.poster || series.artwork} />;
   return <div className="wrap theater anime-watch">
-    <Link to={"/anime/" + series.slug} className="back"><ChevronLeft size={18} />{series.title}</Link>
+    <Crumbs parent={["/anime/"+series.slug,series.title]} title={ep.label}/>
     <div className="watch-grid">
       <section className="min-w-0">
         <Suspense fallback={poster}>

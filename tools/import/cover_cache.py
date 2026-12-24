@@ -9,6 +9,13 @@ from threading import Event, Lock, local
 import time
 
 MAX_BYTES = 800_000
+# 这三部在官方图片接口重定向到其他条目编号，已逐张核对作品名与版本。
+# 只认复核过的完整路径，其他跨编号地址仍然拒绝。
+REVIEWED = {
+    118335: "0e/ca/212293_J3Bv5.jpg",  # 进击的巨人 第二季
+    203861: "23/21/174544_wMupg.jpg",  # 超自然9人组
+    19051: "6f/58/106688_lzDAj.jpg",   # 剧场版 佛兰德斯的狗
+}
 
 
 def urls(folder, allowed):
@@ -23,6 +30,9 @@ def urls(folder, allowed):
                 if re.fullmatch(r"https://lain\.bgm\.tv/r/400/pic/cover/l/[0-9a-f]{2}/[0-9a-f]{2}/"
                                 + str(sid) + r"(?:_[a-zA-Z0-9]+)?\.(?:jpg|png|jpeg|webp)", url):
                     found[sid] = url
+    for sid, path in REVIEWED.items():
+        if sid in allowed:
+            found.setdefault(sid, "https://lain.bgm.tv/r/400/pic/cover/l/"+path)
     return found
 
 

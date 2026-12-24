@@ -93,6 +93,13 @@ def check(browser, mobile):
         page.locator("video").evaluate("v => v.currentTime = v.duration - 1")
         page.wait_for_function("() => document.querySelector('video').ended")
         assert page.url == WEB + SHOW + "/2"
+        page.get_by_role("button", name="收藏本集", exact=True).click()
+        page.get_by_role("button", name="点赞", exact=True).click()
+        for tab in ("favorites","likes"):
+            page.goto(WEB+"/library?tab="+tab, wait_until="domcontentloaded")
+            expect(page.locator(".saved-episodes a")).to_have_attribute("href", SHOW+"/2")
+            page.locator(".saved-episodes button").click()
+            expect(page.locator(".saved-episodes a")).to_have_count(0)
         assert not errors, errors
     except Exception:
         print("errors", errors, "segments", segments[-5:])

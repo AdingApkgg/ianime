@@ -11,7 +11,7 @@ export async function loader({request}:Route.LoaderArgs) {
   const years=[...new Set(rows.map(s=>s.year))].sort((a,b)=>b-a);
   const year=years.find(y=>y===Number(q.get("year")))??years[0];
   const list=rows.filter(r=>tab==="year"?r.year===year:tab==="airing"?r.status==="airing":true);
-  return {tab,year,years,items:list.sort(byRating).slice(0,50).map(card)};
+  return {tab,year,years,offline:rows[0]?.offline,items:list.sort(byRating).slice(0,50).map(card)};
 }
 export const meta=()=>[{title:"日漫排行榜 · iAnime"}];
 export default function Rankings({loaderData:{tab,year,years,items}}:Route.ComponentProps) {

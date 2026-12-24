@@ -11,7 +11,7 @@ export async function loader() {
     for (const r of rows) for(const name of new Set(get(r))) if(name) counts.set(name,(counts.get(name)??0)+1);
     return [...counts].sort(([a,x],[b,y])=>years?Number(b)-Number(a):y-x);
   };
-  return {count:rows.length,tag:totals(r=>[...r.tags,...r.live?.tags??[]]),
+  return {count:rows.length,offline:rows[0]?.offline,tag:totals(r=>[...r.tags,...r.live?.tags??[]]),
     platform:totals(r=>r.platforms??[]),year:totals(r=>[String(r.year)],true)};
 }
 export const meta=()=>[{title:"分类浏览 · iAnime"}];

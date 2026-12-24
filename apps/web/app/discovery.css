@@ -230,3 +230,7 @@
   .episode-actions button { padding:8px; font-size:13px; }
   .anime-watch .playback-steps { font-size:12px; }
 }
+.read-notice { display:flex; align-items:center; justify-content:space-between; gap:12px; padding-block:14px; font-size:14px; color:var(--rose); }
+.read-notice button { flex:none; }
+.anime-watch .crumbs a:nth-of-type(2) { flex:0 1 auto; display:block; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.anime-watch .crumbs span { flex:none; }

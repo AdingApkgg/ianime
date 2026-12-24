@@ -60,7 +60,7 @@ export function EpisodeLink({ slug, ep, active, compact }: {
 type Subject = NonNullable<ReturnType<typeof subject>>;
 
 export function SeriesInfo({slug, row, series, pending, compact, children}: {
-  slug:string; row?:Subject; series?:Series; pending:number; compact?:boolean; children?:ReactNode;
+  slug:string; row?:Subject; series?:Series; pending:number|null; compact?:boolean; children?:ReactNode;
 }) {
   const title = row?.title || series?.title || slug;
   const poster = row?.poster || series?.artwork;
@@ -91,7 +91,7 @@ export function SeriesInfo({slug, row, series, pending, compact, children}: {
         {row?.format && <Link to={"/library?format="+encodeURIComponent(row.format)}>{row.format}</Link>}
         {row?.status && <span>{statusLabels[row.status]}</span>}
         {row && row.favorites>0 && <span>{row.favorites.toLocaleString("zh-CN")} 人收藏</span>}
-        <span>{series ? updateLabel(series) : pending ? pending+" 集待验播" : "暂无站内片源"}</span>
+        <span>{series ? updateLabel(series) : pending===null ? "线路信息待刷新" : pending ? pending+" 集待验播" : "暂无站内片源"}</span>
       </div>
       <dl className="series-credits">
         {row?.info?.studio && <div><dt>制作</dt><dd>{row.info.studio}</dd></div>}

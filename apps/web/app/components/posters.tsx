@@ -31,7 +31,7 @@ export function Posters({items,board}: {items: Card[]; board?:Board}) {
         {board && s.ranks?.[board.key] && <b>#{s.ranks[board.key]}</b>}
         {s.episodes>0 ? <span>可看 {s.episodes} 集</span> :
           s.pending>0 ? <span className="pending-badge">待解析 {s.pending} 集</span> :
-          <span className="poster-empty">暂无线路</span>}
+          <span className="poster-empty">{s.offline?"线路信息待刷新":"暂无线路"}</span>}
       </div>
       <h3 title={s.title}>{s.title}</h3>
       <p className="poster-meta">{s.year} 年 {s.format && <em>{s.format}</em>}

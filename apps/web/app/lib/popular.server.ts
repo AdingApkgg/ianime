@@ -99,8 +99,7 @@ function fromSeries(s:Series, i:number):Subject {
     year:s.year, tags:s.tags, favorites:0, score:0, synopsis:s.synopsis};
 }
 
-async function collect() {
-  const [available, waiting] = await Promise.all([catalog(), indexed().catch(() => [])]);
+function joinCatalog(available:Series[],waiting:Awaited<ReturnType<typeof indexed>>,offline=false) {
   const bySlug = new Map(available.map(s => [s.slug,s]));
   const pending = new Map(waiting.map(s => [s.slug, s.pending]));
   // 三榜只是目录的一部分。已发布的榜外日漫仍以原 slug 参加检索、追番和历史。
@@ -111,12 +110,16 @@ async function collect() {
     const info = scheduleInfo(row,now);
     const legacy = /^(\d{4})年([冬春夏秋])季$/.exec(live?.season_name ?? "");
     if (!info.season && legacy) info.season = legacy[1]+"-Q"+("冬春夏秋".indexOf(legacy[2])+1);
-    return { ...row, ...info, live, votes:credits[row.id]?.votes ?? 0, pending:pending.get(row.slug) || 0 };
+    return { ...row, ...info, live, offline, votes:credits[row.id]?.votes ?? 0, pending:pending.get(row.slug) || 0 };
   });
 }
 
 // 合并同时到达的目录请求。缓存仅供列表展示，选集、线路与解析仍实时读取。
-type Rows = Awaited<ReturnType<typeof collect>>;
+async function collect() {
+  const [available,waiting]=await Promise.all([catalog(),indexed().catch(()=>[])]);
+  return joinCatalog(available,waiting);
+}
+type Rows = ReturnType<typeof joinCatalog>;
 let cache:{at:number;rows:Rows}|undefined;
 let loading:Promise<Rows>|undefined;
 export async function collection() {
@@ -126,8 +129,10 @@ export async function collection() {
     cache={at:Date.now(),rows};
     return rows;
   }).catch(e=>{
-    if (cache && Date.now()-cache.at<90_000 && e instanceof Response && e.status>=500) return cache.rows;
-    throw e;
+    if (!(e instanceof Response) || e.status<500) throw e;
+    if (cache && Date.now()-cache.at<90_000) return cache.rows;
+    // 冷启动或长时间中断时只返回已审定的目录，不把接口故障当成没有线路。
+    return joinCatalog([],[],true);
   }).finally(()=>{loading=undefined;});
   return loading;
 }
@@ -138,7 +143,7 @@ export function byRating(a:Rows[number],b:Rows[number]) {
 
 export function card(row:Awaited<ReturnType<typeof collection>>[number]) {
   const {slug, title, ranks, year, poster, score, live, pending, tags, format, status, season} = row;
-  return {slug,title,ranks,year,poster,score,votes:row.votes,episodes:live?.episode_count || 0,pending,
+  return {slug,title,ranks,year,poster,score,offline:row.offline,votes:row.votes,episodes:live?.episode_count || 0,pending,
     tags:tags.slice(0,3),format,status,season,latest:live?.latest_episode ?? 0,total:live?.total_episodes ?? null};
 }
 

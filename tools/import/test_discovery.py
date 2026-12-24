@@ -35,5 +35,7 @@ class DiscoveryTest(unittest.TestCase):
                 path.write_text(json.dumps({"data":[dict(id=42,images={"common":variant})]}))
                 self.assertEqual(urls(Path(td),{42}),{42:url} if variant==url else {})
             self.assertEqual(urls(Path(td),{33}),{})
+            self.assertEqual(urls(Path(td),{118335,212293}), {
+                118335:"https://lain.bgm.tv/r/400/pic/cover/l/0e/ca/212293_J3Bv5.jpg"})
         self.assertIsNone(extension(b"<html>"))
         self.assertIsNone(extension(b"\xff\xd8\xffpartial"))

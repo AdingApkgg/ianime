@@ -15,7 +15,7 @@ export async function loader({params,request}:Route.LoaderArgs) {
     if (!ids) throw new Response(null,{status:404});
     const roles=(await collection()).filter(r=>ids.has(r.id)).sort((a,b)=>b.year-a.year || b.score-a.score);
     const list=paginate(roles,page,36);
-    return {name:params.name,...list,items:list.items.map(card)};
+    return {name:params.name,offline:roles[0]?.offline,...list,items:list.items.map(card)};
   }
   const q=search.get("q")?.trim().normalize("NFKC").toLowerCase()??"";
   const list=paginate(castIndex.filter(p=>p.name.normalize("NFKC").toLowerCase().includes(q)),page,96);

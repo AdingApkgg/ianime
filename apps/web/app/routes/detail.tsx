@@ -11,9 +11,11 @@ import { EpisodePicker, Related, SeriesExtras, SeriesInfo } from "../components/
 export async function loader({params}: Route.LoaderArgs) {
   const slug = params.slug;
   const row = subject(slug);
+  let offline=false;
   const [data, indexed] = await Promise.all([
     detail(slug).catch(err => {
-      if (!row || !(err instanceof Response) || err.status!==404) throw err;
+      if (!row || !(err instanceof Response) || (err.status!==404 && err.status<500)) throw err;
+      offline=err.status>=500;
       return null;
     }),
     pending(slug).catch(() => []),
@@ -25,14 +27,14 @@ export async function loader({params}: Route.LoaderArgs) {
   }
   const live = new Set(data?.episodes.map(e => e.episode_key));
   const keys = indexed.filter(key => !live.has(key));
-  return {slug, data, row, keys, official:row ? officialVideos(row) : null};
+  return {slug, data, row, keys, offline, official:row ? officialVideos(row) : null};
 }
 export const meta = ({loaderData}: Route.MetaArgs) => [
   {title: (loaderData?.row?.title ?? loaderData?.data?.series.title ?? "番剧详情") + " · iAnime"},
   {name: "description", content: loaderData?.row?.synopsis || loaderData?.data?.series.synopsis},
 ];
 
-export default function Anime({loaderData:{slug,row,data,keys,official}}: Route.ComponentProps) {
+export default function Anime({loaderData:{slug,row,data,keys,offline,official}}: Route.ComponentProps) {
   const episodes = data?.episodes ?? [];
   const series = data?.series;
   const last = useLibrary().history[slug];
@@ -40,14 +42,14 @@ export default function Anime({loaderData:{slug,row,data,keys,official}}: Route.
   const target = episodes.find(e=>e.episode_key===key);
   return <div className="wrap front anime-detail">
     <Crumbs parent={["/library","番剧库"]} title={row?.title || series?.title || slug}/>
-    <SeriesInfo slug={slug} row={row} series={series} pending={keys.length}>
+    <SeriesInfo slug={slug} row={row} series={series} pending={offline?null:keys.length}>
       {target ? <Link className="primary" to={watchPath(slug,target.episode_key)}>
         <Play size={17} fill="currentColor"/>{resume ? "继续观看 · "+target.label : "立即播放"}
-      </Link> : keys.length ? <a className="primary" href="#episodes"><ListVideo size={18}/>选集解析</a> :
+      </Link> : !offline && keys.length ? <a className="primary" href="#episodes"><ListVideo size={18}/>选集解析</a> :
         official && <a className="primary" href="#official"><ExternalLink size={17}/>官方观看入口</a>}
     </SeriesInfo>
-    <EpisodePicker key={slug} slug={slug} episodes={episodes} pending={keys} resume={key}/>
-    <SeriesExtras official={official} synopsis={row?.synopsis || series?.synopsis} empty={!target && !keys.length}/>
+    {!offline && <EpisodePicker key={slug} slug={slug} episodes={episodes} pending={keys} resume={key}/>}
+    <SeriesExtras official={official} synopsis={row?.synopsis || series?.synopsis} empty={!offline && !target && !keys.length}/>
     <Related row={row}/>
     {series?.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
       {series.license_url && <a href={series.license_url}>原作许可</a>}</div>}

@@ -21,7 +21,7 @@ export async function loader({request}: Route.LoaderArgs) {
   const matches = filterLibrary(ranked(rows,board),params,season);
   const page = paginate(matches,Number(params.get("page")),36);
   // 追番和历史来自浏览器，先匹配本地记录再分页。
-  return {...page, items:(personal ? matches : page.items).map(card), options:libraryOptions(rows),
+  return {...page, offline:rows[0]?.offline, items:(personal ? matches : page.items).map(card), options:libraryOptions(rows),
     play:params.get("play")==="1", personal, boards:availableBoards, board, season};
 }
 
@@ -155,7 +155,7 @@ export default function Library({loaderData:data}: Route.ComponentProps) {
         </div>
       </Link>;
     })}</div> : <Posters items={items} board={data.board}/>}
-    {!items.length && <div className="empty">{hasFilters?"没有找到相关番剧":"这里暂时为空"}
+    {!items.length && !data.offline && <div className="empty">{hasFilters?"没有找到相关番剧":"这里暂时为空"}
       <Link className="secondary" to={hasFilters ? reset : "/"}>{hasFilters?"清空筛选":"回首页看看"}</Link></div>}
     {pages>1 && <div className="pages" role="navigation" aria-label="番剧分页">
       {page>1 && <Link to={pageUrl(page-1)}>上一页</Link>}

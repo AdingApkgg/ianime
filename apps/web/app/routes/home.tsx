@@ -18,6 +18,7 @@ export async function loader({request}: Route.LoaderArgs) {
   const season = currentSeason(now);
   const seasonal = rows.filter(r=>r.season===season);
   const shared = {
+    offline:rows[0].offline,
     season:season.slice(0,4)+" 年"+"冬春夏秋"[Number(season.at(-1))-1]+"季",
     seasonal:seasonal.slice(0,6).map(card),
   };
