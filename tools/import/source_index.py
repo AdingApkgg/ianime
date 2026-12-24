@@ -3,7 +3,7 @@ import argparse
 from collections import defaultdict
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 import gzip
 import hashlib
@@ -232,11 +232,60 @@ def scan(db, cfg, pages, spool):
     return total
 
 
+def reviewed_sequence(cfg, item, row, part):
+    """缺尾集的合季版和两话一卷的发行版，只按复核时原样的整张播放表切分。"""
+    key = cfg["id"], item.source
+    series = row["series"]
+    count, total = row["max_episode"], part.get("total")
+    first = part.get("first", 1)
+    if (cfg["kind"] != "maccms" or item.area not in ("日本", "JP", "Japan")
+            or item.year != part.get("source_year", series["year"])
+            or identity._PINS.get(key) != (row["id"], series["anilist_id"], series["year"],
+                                           series["title"], item.title, count)
+            or row["_identity"].get("episodes") != count or part.get("episodes") != count
+            or any(type(n) is not int or n < 1 for n in (first, count, total))):
+        raise Conflict("分集表与复核身份不符")
+    fields = {"name", "ids", "episodes", "total", "source_year"}
+    if "missing_tail" in part:
+        missing, width = part["missing_tail"], part.get("label_width")
+        if (set(part) - fields - {"first", "missing_tail", "label_width"}
+                or type(missing) is not int or not 0 < missing < count or first <= 1
+                or first + count - 1 != total + missing or width not in (2, 3)):
+            raise Conflict("缺尾分集区间无效")
+        labels = [f"第{n:0{width}d}集" for n in range(1, total+1)]
+    else:
+        labels = part["volume_labels"]
+        if (set(part) - fields - {"volume_labels"} or total != count
+                or labels != [f"第{2*n-1:02d}-{2*n:02d}集" for n in range(1, count+1)]):
+            raise Conflict("合卷标签与复核记录不符")
+    # 先核对每组的全部原始标签，防止常规解析跳过 SP、混入其他剪辑版或拼组补洞。
+    try:
+        raw = feed._play_groups(item)
+        urls = []
+        for entries in raw.values():
+            if [s.partition("$")[0] for s in entries] != labels:
+                raise Conflict("分集表已变更")
+            urls.append("#".join(f"第{n}集${s.partition('$')[2]}" for n, s in enumerate(entries, 1)))
+        numbered = replace(item, data={"vod_play_from": "$$$".join(raw), "vod_play_url": "$$$".join(urls)})
+        groups = complete_roads(numbered, total)
+    except ValueError as exc:
+        raise Conflict(str(exc)) from exc
+    links = defaultdict(list)
+    for name, entries in groups:
+        for label, url in entries:
+            number = int(re.fullmatch(kazumi.NUMBER, label)[1])
+            if number >= first:
+                links[number-first+1].append((name, url))
+    return links
+
+
 def links_for(cfg, item, row, rule, *, new_binding=False):
     links = defaultdict(list)
     key = (cfg["id"], item.source)
     pinned = key in identity._PINS
     part = identity._PARTS.get(key, {})
+    if "missing_tail" in part or "volume_labels" in part:
+        return reviewed_sequence(cfg, item, row, part)
     start = part.get("first", 1)
     total = part.get("total", row["max_episode"])
     number_from = part.get("number_from", 1)
@@ -435,15 +484,7 @@ def isolate(db, pid, external_id):
             (pid,external_id))
 
 
-def range_item(item, source, part, pin, parent_end):
-    """只复用完整连续的播放表，保留原集号交给 links_for 按已核准的范围切分。"""
-    total, first, count = part.get("total"), part.get("first"), part.get("episodes")
-    if (item.area not in ("日本", "JP", "Japan") or not item.year
-            or part.get("parent_anilist") in (None, pin[1]) or pin[5] != count
-            or any(type(n) is not int or n <= 0 for n in (total, first, count, parent_end))
-            or first <= parent_end or first + count - 1 > total
-            or any(k in part for k in ("number_from", "target_episode", "special_label", "feature_label"))):
-        raise ValueError("派生分集区间无效或与母条目重叠")
+def complete_roads(item, total):
     # 不允许不同播放组互补缺口，也不允许忽略无法识别的标签后重新计数。
     raw = feed._play_groups(item)
     groups = feed.roads(item, total, reject_overflow=True)
@@ -466,6 +507,19 @@ def range_item(item, source, part, pin, parent_end):
             if number in seen or paths.setdefault(path, number) != number:
                 raise ValueError("派生来源重复集号或跨集重复地址")
             seen.add(number)
+    return groups
+
+
+def range_item(item, source, part, pin, parent_end):
+    """只复用完整连续的播放表，保留原集号交给 links_for 按已核准的范围切分。"""
+    total, first, count = part.get("total"), part.get("first"), part.get("episodes")
+    if (item.area not in ("日本", "JP", "Japan") or not item.year
+            or part.get("parent_anilist") in (None, pin[1]) or pin[5] != count
+            or any(type(n) is not int or n <= 0 for n in (total, first, count, parent_end))
+            or first <= parent_end or first + count - 1 > total
+            or any(k in part for k in ("number_from", "target_episode", "special_label", "feature_label"))):
+        raise ValueError("派生分集区间无效或与母条目重叠")
+    complete_roads(item, total)
     revision = feed._revision(source, item.revision, pin, first, total, part["parent_anilist"])
     return feed.FeedItem(source, item.title, item.year, item.area, item.updated, revision, item.data)
 

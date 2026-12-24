@@ -9,6 +9,7 @@ import secrets
 import select
 import socket
 import threading
+import time
 from urllib.parse import urlsplit
 
 
@@ -22,15 +23,21 @@ def public_url(url):
         return False
 
 
-IKUN_SEGMENT = "kkzycdn.com:65"
+SEGMENT_TARGETS = {
+    "bfikuncdn.com": "kkzycdn.com:65",
+    "v.gsuus.com": "gs.gszyi.com:999",
+    "play.hhuus.com": "p.hhwenjian.com:65",
+    "hn.bfvvs.com": "hnts.ymuuy.com:65",
+    "1080p.huyall.com": "c.baisiweiting.com:18443",
+}
 
 
-def ikun_segment(url):
-    """只用于 iKun HLS 验播中的 TS 子请求，入口和目录仍只接受默认 HTTPS。"""
+def media_segment(entry, url):
+    """仅为已确认的 HLS 入口放行其专属 TS 子请求。"""
     try:
         u = urlsplit(url)
-        return (u.netloc == IKUN_SEGMENT and u.path.endswith(".ts") and len(url) <= 8192
-                and not any(c.isspace() or c == "\\" or ord(c) < 32 for c in url)
+        return (u.netloc == SEGMENT_TARGETS.get(entry) and u.path.endswith(".ts") and len(url) <= 8192
+                and not u.fragment and not any(c.isspace() or c == "\\" or ord(c) < 32 or ord(c) == 127 for c in url)
                 and u.scheme == "https")
     except ValueError:
         return False
@@ -60,11 +67,35 @@ def upstream(proxy, ip, port):
         raise
 
 
-def connect(host, proxy_url=None, port=443):
-    if port != 443 and f"{host}:{port}" != IKUN_SEGMENT:
+_dns_lock = threading.Lock()
+_unresolved = {}
+
+
+def unresolved_hosts():
+    """给验播排队提供短时负缓存。只记录明确无地址的域名，临时解析失败不计入。"""
+    with _dns_lock:
+        now = time.monotonic()
+        for host in [h for h, until in _unresolved.items() if until <= now]:
+            del _unresolved[host]
+        return set(_unresolved)
+
+
+def connect(host, proxy_url=None, port=443, *, segment_entry=None):
+    if port != 443 and f"{host}:{port}" != SEGMENT_TARGETS.get(segment_entry):
         raise OSError("媒体端口未获允许")
     # 用本次解析的地址发起 TCP 连接，不将域名交给下层再次解析。
-    for family, kind, proto, _, addr in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+    name = host.lower().rstrip(".")
+    try:
+        addresses = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except socket.gaierror as error:
+        if error.errno in (socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)):
+            with _dns_lock:
+                if len(_unresolved) < 512:
+                    _unresolved[name] = time.monotonic() + 300
+        raise
+    with _dns_lock:
+        _unresolved.pop(name, None)
+    for family, kind, proto, _, addr in addresses:
         ip = ipaddress.ip_address(addr[0])
         if not ip.is_global or ip.is_multicast or ip.is_reserved or ip.is_loopback or ip.is_link_local:
             continue
@@ -102,12 +133,12 @@ class Tunnel(BaseHTTPRequestHandler):
             return
         self.close_connection = True
         host, _, port = self.path.rpartition(":")
-        segment = self.server.ikun_segments and self.path == IKUN_SEGMENT
+        segment = self.path == SEGMENT_TARGETS.get(self.server.segment_entry)
         if (not segment and port != "443") or not re.fullmatch(r"[\w.-]+\.[a-zA-Z]{2,63}", host, re.ASCII):
             self.send_error(403)
             return
         try:
-            upstream = connect(host, self.server.proxy_url, int(port))
+            upstream = connect(host, self.server.proxy_url, int(port), segment_entry=self.server.segment_entry)
         except OSError:
             self.send_error(502)
             return
@@ -128,14 +159,16 @@ class Tunnel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def public_network(proxy_url=None, *, ikun_segments=False):
+def public_network(proxy_url=None, *, segment_entry=None):
+    if segment_entry is not None and segment_entry not in SEGMENT_TARGETS:
+        raise ValueError("未登记的分片入口")
     with ThreadingHTTPServer(("127.0.0.1", 0), Tunnel) as server:
-        server.ikun_segments = ikun_segments
+        server.segment_entry = segment_entry
         server.proxy_url = proxy_url
         token = secrets.token_hex(20)
         server.auth = "Basic " + base64.b64encode(f"worker:{token}".encode()).decode()
         port = server.server_port
-        thread = threading.Thread(target=server.serve_forever, args=(.1,), daemon=True)
+        thread = threading.Thread(target=server.serve_forever, args=(.025 if segment_entry else .1,), daemon=True)
         thread.start()
         try:
             yield (f"http://worker:{token}@127.0.0.1:{port}",

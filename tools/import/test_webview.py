@@ -114,23 +114,97 @@ class ProbeTest(unittest.TestCase):
                     public_net.connect("cdn.invalid")
             sock.assert_not_called()
 
-    def test_ikun_segment_is_not_an_entrypoint(self):
-        url = "https://kkzycdn.com:65/001.ts?token=example"
-        self.assertFalse(public_net.public_url(url))
-        self.assertTrue(public_net.ikun_segment(url))
+    def test_segment_is_not_an_entrypoint(self):
+        expected = {"bfikuncdn.com": "kkzycdn.com:65", "v.gsuus.com": "gs.gszyi.com:999",
+                    "play.hhuus.com": "p.hhwenjian.com:65", "hn.bfvvs.com": "hnts.ymuuy.com:65",
+                    "1080p.huyall.com": "c.baisiweiting.com:18443"}
+        self.assertEqual(public_net.SEGMENT_TARGETS, expected)
+        for entry, target in expected.items():
+            url = f"https://{target}/001.ts?token=example"
+            self.assertFalse(public_net.public_url(url))
+            for source in [*expected, None, "other.invalid"]:
+                self.assertEqual(public_net.media_segment(source, url), source == entry)
         for other in ("http://kkzycdn.com:65/001.ts", "https://user@kkzycdn.com:65/001.ts",
                       "https://kkzycdn.com:65/001.m3u8", "https://kkzycdn.com:65/001.ts/k",
                       "https://kkzycdn.com:66/001.ts", "https://a.kkzycdn.com:65/001.ts",
+                      "https://kkzycdn.com:65/001.ts#alt", "https://kkzycdn.com:65/001.ts?" + "s"*8192,
                       "https://kkzycdn.com:65/\n001.ts", "https://127.0.0.1:65/001.ts"):
-            self.assertFalse(public_net.ikun_segment(other))
+            self.assertFalse(public_net.media_segment("bfikuncdn.com", other))
         with patch("socket.getaddrinfo") as dns, patch("public_net.upstream") as upstream:
-            with self.assertRaises(OSError):
-                public_net.connect("other.invalid", port=65)
+            for entry in (None, "other.invalid", "hn.bfvvs.com"):
+                with self.assertRaises(OSError):
+                    public_net.connect("kkzycdn.com", port=65, segment_entry=entry)
             dns.assert_not_called()
-            dns.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 65))]
-            with self.assertRaises(OSError):
-                public_net.connect("kkzycdn.com", "http://127.0.0.1:20171", 65)
+            for entry, target in expected.items():
+                host, port = target.split(":")
+                dns.return_value = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", int(port)))]
+                with self.assertRaises(OSError):
+                    public_net.connect(host, "http://127.0.0.1:20171", int(port), segment_entry=entry)
             upstream.assert_not_called()
+
+    @patch("public_net.connect", side_effect=OSError)
+    def test_tunnel_only_allows_its_own_entry(self, connect):
+        tunnel = Mock()
+        tunnel.server.auth = "Basic test"
+        tunnel.server.proxy_url = None
+        tunnel.headers = {"Proxy-Authorization": tunnel.server.auth}
+        tunnel.path = "p.hhwenjian.com:65"
+        for entry in (None, "bfikuncdn.com", "hn.bfvvs.com"):
+            tunnel.server.segment_entry = entry
+            public_net.Tunnel.do_CONNECT(tunnel)
+            tunnel.send_error.assert_called_with(403)
+            connect.assert_not_called()
+        tunnel.server.segment_entry = "play.hhuus.com"
+        public_net.Tunnel.do_CONNECT(tunnel)
+        connect.assert_called_once_with("p.hhwenjian.com", None, 65, segment_entry="play.hhuus.com")
+
+    @patch("webview.hls_probe", return_value=("probe", None))
+    @patch("webview.public_network")
+    def test_scoped_segment_page(self, network, _):
+        from contextlib import contextmanager
+        browser = Mock()
+        context = browser.new_context.return_value
+        proxy = {"server": "http://127.0.0.1:20000"}
+
+        @contextmanager
+        def scoped(**kwargs):
+            yield None, proxy
+            context.close.assert_called_once()
+
+        def request(method="GET", kind="xhr", target="gs.gszyi.com:999/1.ts", allowed=False):
+            route = Mock()
+            route.request.method = method
+            route.request.resource_type = kind
+            route.request.url = "https://" + target
+            context.route.call_args.args[1](route)
+            self.assertEqual(route.continue_.called, allowed)
+            self.assertEqual(route.abort.called, not allowed)
+
+        network.side_effect = scoped
+        for probe, hls, entry in ((False, True, "v.gsuus.com"), (True, False, "v.gsuus.com"),
+                                  (True, True, "other.invalid")):
+            with webview.isolated(browser, probe=probe, hls=hls, entry=entry):
+                self.assertNotIn("proxy", browser.new_context.call_args.kwargs)
+                request()
+        network.assert_not_called()
+        context.reset_mock()
+        with webview.isolated(browser, probe=True, hls=True, entry="v.gsuus.com"):
+            network.assert_called_once_with(segment_entry="v.gsuus.com")
+            browser.new_context.assert_called_with(accept_downloads=False, service_workers="block", proxy=proxy)
+            request(allowed=True)
+            request(method="OPTIONS", kind="fetch", allowed=True)
+            request(method="HEAD")
+            request(method="POST")
+            request(kind="document")
+            request(kind="script")
+            request(target="gs.gszyi.com:999/index.m3u8")
+            request(target="p.hhwenjian.com:65/1.ts")
+            for _ in range(212):
+                request(allowed=True)
+            request()
+        context.reset_mock()
+        with webview.isolated(browser, probe=True, hls=True, entry="v.gsuus.com", hosts=["v.gsuus.com"]):
+            request()
 
     @patch("webview.decode")
     @patch("webview.sniff")

@@ -6,7 +6,7 @@ import { Hls } from "@videojs/hlsjs-video";
 import "@videojs/react/video/skin.css";
 import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
-import { nextLine, recordLine, switchOnError } from "../lib/line-health";
+import { nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
 
 type Props = {
   slug: string;
@@ -114,6 +114,12 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
     let engine: Hls | null = null;
     let lastProgress = performance.now();
     const progress = () => { if (ready.current) lastProgress = performance.now(); };
+    const seeking = () => {
+      if (retired || switching.current || !ready.current || el !== video.current) return;
+      // 拖动后下一片可能立刻被拒绝，此时还没有下一次 timeupdate。
+      if (Number.isFinite(el.currentTime)) seek.current = el.currentTime;
+      progress();
+    };
     const mp4 = line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src));
     const supported = mp4 || Hls.isSupported() || !!el.canPlayType("application/vnd.apple.mpegurl");
     const fail = () => {
@@ -122,7 +128,6 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       switching.current = true;
       choice.current++;
       if (supported) recordLine(line, true);
-      engine?.stopLoad();
       // 字节流内部已尝试同文件镜像。异构线路只能按时间点恢复，逐条尝试一次。
       lines.forEach((l,i) => {
         if (i === selected || sameFile(l, line) || (!stream && l.manifest === src)) tried.current.add(i);
@@ -134,6 +139,8 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
         setError(true);
       }
       else restart(next, true);
+      // 在当前事件内停止拉流，先让 restart 保存停止前的时间点和播放设置。
+      engine?.stopLoad();
     };
     const stalled = setInterval(() => {
       if (retired || ended.current) return;
@@ -143,7 +150,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
     }, 1000);
     el.addEventListener("error", fail);
     el.addEventListener("timeupdate", progress);
-    el.addEventListener("seeking", progress);
+    el.addEventListener("seeking", seeking);
     el.addEventListener("playing", progress);
     window.addEventListener("pagehide", flush);
     if (mp4) {
@@ -151,11 +158,17 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
     } else if (Hls.isSupported()) {
       // 与采集器的解码检查保持一致。部分浏览器声明原生支持 HLS，却无法播放跨域分片。
       // 清单请求遭到拒绝时可能只收到非致命网络错误。让本集的换线逻辑统一控制次数。
-      engine = new Hls({manifestLoadPolicy: {default: {
-        maxTimeToFirstByteMs: 4500, maxLoadTimeMs: 6000, timeoutRetry: null, errorRetry: null,
-      }}});
+      const defaults = Hls.DefaultConfig;
+      engine = new Hls({
+        manifestLoadPolicy: {default: {
+          maxTimeToFirstByteMs: 4500, maxLoadTimeMs: 6000, timeoutRetry: null, errorRetry: null,
+        }},
+        playlistLoadPolicy: withoutForbiddenRetry(defaults.playlistLoadPolicy),
+        fragLoadPolicy: withoutForbiddenRetry(defaults.fragLoadPolicy),
+        keyLoadPolicy: withoutForbiddenRetry(defaults.keyLoadPolicy),
+      });
       engine.on(Hls.Events.ERROR, (_, data) => {
-        if (switchOnError(data.fatal, data.details, ready.current)) fail();
+        if (switchOnError(data.fatal, data.details, ready.current, data)) fail();
       });
       engine.attachMedia(el);
       engine.loadSource(src);
@@ -168,7 +181,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       window.removeEventListener("pagehide", flush);
       el.removeEventListener("error", fail);
       el.removeEventListener("timeupdate", progress);
-      el.removeEventListener("seeking", progress);
+      el.removeEventListener("seeking", seeking);
       el.removeEventListener("playing", progress);
       if (!ended.current && ready.current && el.currentTime > 0)
         remember(slug, episode.episode_key, el.currentTime, false);

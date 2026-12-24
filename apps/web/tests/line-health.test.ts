@@ -1,5 +1,5 @@
 import { expect, test, spyOn } from "bun:test";
-import { nextLine, recordLine, switchOnError } from "../app/lib/line-health";
+import { nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../app/lib/line-health";
 import type { Line } from "../app/lib/library";
 
 function line(host: string, id: number): Line {
@@ -13,6 +13,33 @@ test("清单失败立即换线，播放中的普通分片错误交给 HLS 恢复
   expect(switchOnError(false, "fragLoadError", false)).toBeFalse();
   expect(switchOnError(false, "levelLoadError", true)).toBeFalse();
   expect(switchOnError(true, "fragLoadError", true)).toBeTrue();
+});
+
+test("首播和拖动后遇到明确的 403 立即换线，字幕和普通网络波动不误判", () => {
+  for (const ready of [false,true]) {
+    for (const details of ["manifestLoadError","levelLoadError","fragLoadError","keyLoadError","audioTrackLoadError"]) {
+      expect(switchOnError(false, details, ready, {response:{code:403}})).toBeTrue();
+      expect(switchOnError(false, details, ready, {networkDetails:{status:403}})).toBeTrue();
+    }
+    expect(switchOnError(false, "fragLoadError", ready, {response:{code:403},frag:{type:"subtitle"}})).toBeFalse();
+    expect(switchOnError(false, "subtitleTrackLoadError", ready, {response:{code:403}})).toBeFalse();
+    expect(switchOnError(false, "fragLoadError", ready, {response:{code:0}})).toBeFalse();
+    expect(switchOnError(false, "fragLoadError", ready, {response:{code:503}})).toBeFalse();
+  }
+});
+
+test("403 禁止重试，其他响应仍遵守原有 HLS 加载策略", () => {
+  const policy = {default:{maxTimeToFirstByteMs:3000, maxLoadTimeMs:5000, timeoutRetry:null,
+    errorRetry:{maxNumRetry:3, retryDelayMs:500, maxRetryDelayMs:2000}}};
+  const retry = withoutForbiddenRetry(policy).default.errorRetry!;
+  const url = "https://cdn.invalid/frag.ts";
+  expect(retry.shouldRetry!(retry,0,false,{url,code:403},true)).toBeFalse();
+  expect(retry.shouldRetry!(retry,0,false,{url,code:503},true)).toBeTrue();
+  expect(retry.shouldRetry!(retry,0,false,undefined,false)).toBeFalse();
+  expect(policy.default.errorRetry).not.toHaveProperty("shouldRetry");
+  const custom = withoutForbiddenRetry({default:{...policy.default,
+    errorRetry:{...policy.default.errorRetry,shouldRetry:()=>false}}}).default.errorRetry!;
+  expect(custom.shouldRetry!(custom,0,false,{url,code:503},true)).toBeFalse();
 });
 
 test("同会话不同集避开失败主机，手选恢复或过期后恢复原优先级", () => {
@@ -74,4 +101,20 @@ test("切集沿用上次播放成功的主机，失败仅影响本机，其他�
   recordLine(lines[1], true);
   expect(nextLine(lines)).toBe(2);
   expect(nextLine(lines, new Set([1, 2]))).toBe(0);
+});
+
+test("U 酷仅精确命中的主机降权，实际播放成功优先，失败后备线逐个可试", () => {
+  const uk = line("ukzyvod3.ukubf5.com", 31);
+  const other = line("ukzyvod4.ukubf5.com", 32);
+  const third = line("third.invalid", 33);
+  const lines = [uk,other,third];
+  expect(nextLine(lines)).toBe(1);
+  expect(nextLine([uk])).toBe(0);
+  recordLine(uk,false);
+  expect(nextLine([other,uk])).toBe(1);
+  recordLine(uk,true);
+  expect(nextLine(lines)).toBe(1);
+  expect(nextLine(lines,new Set([0,1]))).toBe(2);
+  expect(nextLine(lines,new Set([1,2]))).toBe(0);
+  expect(nextLine(lines,new Set([0,1,2]))).toBe(-1);
 });

@@ -1,5 +1,5 @@
 """按需打开隔离的 Chromium，嗅探完成即销毁站点上下文。"""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from functools import lru_cache, wraps
 from pathlib import Path
 import os
@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import Error, sync_playwright
 
 import kazumi
-from public_net import ikun_segment, public_url
+from public_net import SEGMENT_TARGETS, media_segment, public_network, public_url
 
 HLS_JS = Path(__file__).resolve().parents[2] / "apps/web/node_modules/hls.js/dist/hls.min.js"
 PROBE = os.getenv("IANIME_PROBE_ORIGIN") or "https://ianime.invalid/"
@@ -72,10 +72,16 @@ def hls_probe():
 
 
 @contextmanager
-def isolated(browser, probe=False, hosts=None, *, ikun=False, hls=False):
+def isolated(browser, probe=False, hosts=None, *, hls=False, entry=None):
     document = hls_probe()[0] if probe and hls else PROBE_HTML
-    context = browser.new_context(accept_downloads=False, service_workers="block")
-    try:
+    segment_entry = entry if probe and hls and entry in SEGMENT_TARGETS else None
+    with ExitStack() as stack:
+        # 专用 CONNECT 通道与隔离页同生命周期，常驻浏览器和嗅探页没有特殊端口权限。
+        options = {}
+        if segment_entry:
+            _, options["proxy"] = stack.enter_context(public_network(segment_entry=segment_entry))
+        context = browser.new_context(accept_downloads=False, service_workers="block", **options)
+        stack.callback(context.close)
         page = context.new_page()
         page.set_default_timeout(10000)
         count = 0
@@ -86,11 +92,12 @@ def isolated(browser, probe=False, hosts=None, *, ikun=False, hls=False):
             count += 1
             if probe and req.url == PROBE and req.resource_type == "document":
                 return route.fulfill(content_type="text/html; charset=utf-8", body=document)
-            segment = (probe and ikun and req.method in ("GET", "OPTIONS")
-                       and req.resource_type in ("xhr", "fetch", "media") and ikun_segment(req.url))
+            segment = (segment_entry and req.method in ("GET", "OPTIONS")
+                       and req.resource_type in ("xhr", "fetch", "media") and media_segment(segment_entry, req.url)
+                       and (hosts is None or urlsplit(req.url).hostname in hosts))
             if (count > 220 or not (public_url(req.url) or segment) or req.method not in ("GET", "HEAD", "POST", "OPTIONS")
                     or req.resource_type in ("image", "font", "ping")
-                    or (probe and (req.method == "POST" or (hosts and not kazumi.allowed(req.url, hosts))))):
+                    or (probe and (req.method == "POST" or (hosts and not segment and not kazumi.allowed(req.url, hosts))))):
                 return route.abort()
             return route.continue_()
 
@@ -99,8 +106,6 @@ def isolated(browser, probe=False, hosts=None, *, ikun=False, hls=False):
         context.route_web_socket("**/*", lambda _: None)
         page.on("popup", lambda popup: popup.close())
         yield page
-    finally:
-        context.close()
 
 
 def media_type(link, mime=""):
@@ -207,8 +212,7 @@ def decode(browser, link, kind, duration, hosts=None):
     if not public_url(link) or (hosts is not None and not kazumi.allowed(link, hosts)):
         raise ValueError("媒体域名未获允许")
     refused = []
-    ikun = kind == "HLS" and urlsplit(link).hostname == "bfikuncdn.com"
-    with isolated(browser, probe=True, hosts=hosts, ikun=ikun, hls=kind == "HLS") as page:
+    with isolated(browser, probe=True, hosts=hosts, entry=urlsplit(link).hostname, hls=kind == "HLS") as page:
         changed = observe_network(page, hosts or [urlsplit(link).hostname])
         page.on("response", lambda r: refused.append(r.status) if r.status in DENIED else None)
         page.goto(PROBE)
@@ -228,7 +232,7 @@ def decode(browser, link, kind, duration, hosts=None):
                 v.src=url;
             }
             // 只对静音验播页加速。两处都要实际解码并推进，线上播放器速度不变。
-            v.defaultPlaybackRate = v.playbackRate = 2;
+            v.defaultPlaybackRate = v.playbackRate = 4;
             v.play().catch(()=>window.failed=true);
         }""", [link, kind])
         try:

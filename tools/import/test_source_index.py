@@ -543,6 +543,53 @@ class SourceIndexTest(unittest.TestCase):
             self.assertEqual(self.sql("SELECT next_page FROM provider_cursor WHERE provider='ci-feed'").fetchone(), (2,))
 
 
+class ReviewedSequenceTest(unittest.TestCase):
+    @staticmethod
+    def read(key, labels, *, second=None, changes=None, duplicate=False):
+        bgm, aid, year, title, name, count = identity._PINS[key]
+        row = dict(id=bgm, series=dict(title=title, anilist_id=aid, year=year),
+                   max_episode=count, _identity={"episodes": count})
+        def entries(group, values):
+            return "#".join(f"{label}$https://cdn.invalid/{group}/{1 if duplicate else n}.m3u8?token={n}"
+                            for n, label in enumerate(values, 1))
+        data = dict(vod_play_from="hls", vod_play_url=entries("hls", labels))
+        if second is not None:
+            data["vod_play_from"] += "$$$alt"
+            data["vod_play_url"] += "$$$" + entries("alt", second)
+        item = feed.FeedItem(key[1], name, identity._PARTS[key].get("source_year", year), "日本", "", "a", data)
+        return sync.links_for(dict(id=key[0], kind="maccms"), replace(item, **(changes or {})), row, {})
+
+    def test_zexal_prefix_starts_at_74_and_never_invents_the_tail(self):
+        for key, total, width in ((("chang", "22923"), 145, 3), (("bfzy", "43553"), 141, 2)):
+            with self.subTest(source=key):
+                labels = [f"第{n:0{width}d}集" for n in range(1, total+1)]
+                links = self.read(key, labels, second=labels)
+                self.assertEqual(set(links), set(range(1, total-73+1)))
+                self.assertEqual(links[1][0], ("hls", "https://cdn.invalid/hls/74.m3u8?token=74"))
+                self.assertEqual(links[total-73][1], ("alt", f"https://cdn.invalid/alt/{total}.m3u8?token={total}"))
+                for bad in (labels[:-1], labels+["第146集"], labels+["SP"], labels[1:]+labels[:1],
+                            labels[:73]+labels[72:-1], labels[:73]+["第74集国语"]+labels[74:]):
+                    with self.assertRaises(sync.Conflict):
+                        self.read(key, labels, second=bad)
+                for change in (dict(area="CN"), dict(year=2012), dict(title="游戏王ZEXAL II")):
+                    with self.assertRaises(sync.Conflict):
+                        self.read(key, labels, changes=change)
+                with self.assertRaises(sync.Conflict):
+                    self.read(key, labels, duplicate=True)
+
+    def test_hale_final_two_chapters_per_volume_require_exact_pin(self):
+        key = ("ikunzy", "27135")
+        labels = [f"第{n:02d}-{n+1:02d}集" for n in range(1, 15, 2)]
+        links = self.read(key, labels)
+        self.assertEqual(set(links), set(range(1, 8)))
+        self.assertEqual(links[7], [("hls", "https://cdn.invalid/hls/7.m3u8?token=7")])
+        self.assertFalse(self.read(key, labels, changes=dict(source="99999999")))
+        for bad in (labels[1:], labels+["特典"], ["第01集"]+labels[1:],
+                    ["第01-03集"]+labels[1:], [f"第{n:02d}集" for n in range(1, 15)]):
+            with self.assertRaises(sync.Conflict):
+                self.read(key, bad)
+
+
 class DerivedRangeTest(unittest.TestCase):
     def test_reviewed_siblings_do_not_claim_the_same_parent_episodes(self):
         spans = {}

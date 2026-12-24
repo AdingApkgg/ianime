@@ -33,10 +33,31 @@ class IdentityTest(unittest.TestCase):
                     self.assertTrue(1 <= part["target_episode"] <= part["episodes"])
                 elif "target_first" in part:
                     self.assertTrue(1 <= part["target_first"] <= part["episodes"]-part["total"]+1)
+                elif "missing_tail" in part:
+                    self.assertTrue(0 < part["missing_tail"] < part["episodes"])
+                    self.assertEqual(part["first"] + part["episodes"] - 1,
+                                     part["total"] + part["missing_tail"])
                 else:
                     self.assertLessEqual(part.get("first", 1) + part["episodes"] - 1,
                                          part.get("total", part["episodes"]))
         self.assertEqual(pins, set(identity._PINS))
+
+    def test_sekaiichi_wrong_year_is_limited_to_one_first_season_listing(self):
+        title = "世界第一初恋第一季"
+        record = dict(id=10243, series=dict(title="世界第一初恋", year=2011, anilist_id=9926),
+                      max_episode=12, _identity={"episodes": 12})
+        index = {identity._key(name): {"bgm-10243": (2011, record)}
+                 for name in ("世界第一初恋", title)}
+        self.assertIs(identity.reviewed_part(index, "lzizy", "25598", title, 2020), record)
+        self.assertIsNone(identity.match(index, title, 2020))
+        for provider, source, name, year in (
+            ("lzizy", "25600", title, 2020), ("other", "25598", title, 2020),
+            ("lzizy", "25598", "世界第一初恋第二季", 2020), ("lzizy", "25598", title, 2011),
+            ("lzizy", "25598", title, None),
+        ):
+            self.assertIsNone(identity.reviewed_part(index, provider, source, name, year, check_detail=True))
+        record["_identity"]["episodes"] = 13
+        self.assertIsNone(identity.reviewed_part(index, "lzizy", "25598", title, 2020))
 
     def test_reviewed_ids_are_unique_across_both_sources(self):
         links = json.loads(Path(identity.__file__).with_name("identity_links.json").read_bytes())

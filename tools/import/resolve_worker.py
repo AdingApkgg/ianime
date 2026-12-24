@@ -15,7 +15,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import kazumi
-from public_net import public_network
+from public_net import public_network, unresolved_hosts
 import webview
 import worker
 
@@ -48,21 +48,31 @@ LINE_STATE = """
     LEFT JOIN source_binding lb ON lb.source_id=l.provider
     LEFT JOIN anime_source la ON la.id=l.provider
 """
+# 这两个主机在部分访问地区拒绝播放。保留已验证线路，若全部集中在这里，再补一条。
+REGIONAL = ("svip.jijiplay14.com", "ukzyvod3.ukubf5.com")
+NEEDS_BACKUP = f"""bool_and(coalesce(host IN {REGIONAL},false))
+                    FILTER (WHERE live)"""
+# 对单入口直链在排队和领取时都跳过冷却中的主机；多入口和 WebView 仍逐条检查。
+UNPAUSED = """
+    AND NOT (a.kind='maccms' AND jsonb_array_length(c.descriptor->'links')=1
+        AND coalesce(rtrim(lower(split_part(c.descriptor#>>'{links,0,1}','/',3)),'.')=ANY(%s::text[]),false))
+"""
 # 新备线要与已播线路独立。avoid 为该集已占用的主机，* 表示整站重复，续期不受此限。
 ELIGIBLE = CANDIDATES + """
     CROSS JOIN LATERAL (
         SELECT count(DISTINCT owner) FILTER (WHERE live) AS total,
+            """ + NEEDS_BACKUP + """ AS needs_backup,
             bool_or((sid=a.id OR site=b.provider) AND (NOT enabled OR (live AND NOT expiring))) AS skip,
             bool_or((sid=a.id OR site=b.provider) AND live AND expiring) AS refresh,
             CASE WHEN bool_or(sid=a.id AND enabled) THEN NULL
                  WHEN bool_or(live AND origin=regexp_replace(lower(coalesce(a.rule_name,b.provider)),'-film$',''))
                     THEN '*'
-                 WHEN min(host) FILTER (WHERE live)=max(host) FILTER (WHERE live)
-                    THEN min(host) FILTER (WHERE live) END AS avoid
+                 ELSE string_agg(DISTINCT host,',') FILTER (WHERE live) END AS avoid
         FROM (""" + LINE_STATE + """ WHERE l.episode_id=e.id) existing
     ) lines
 """ + READY + """
-      AND NOT coalesce(lines.skip,false) AND (lines.total<2 OR lines.refresh)
+      AND NOT coalesce(lines.skip,false)
+      AND (lines.total<2 OR (lines.total=2 AND lines.needs_backup) OR lines.refresh)
 """
 FREE = """
     AND NOT EXISTS (SELECT 1 FROM source_candidate busy
@@ -76,7 +86,7 @@ BACKGROUND = """ AND c.requested_at IS NULL AND NOT EXISTS (
 BACKGROUND_BATCH = """
     WITH states AS (""" + LINE_STATE + """), lines AS (
         SELECT episode_id, count(DISTINCT owner) FILTER (WHERE live) AS total,
-            bool_and(host='svip.jijiplay14.com') FILTER (WHERE live) AS needs_backup,
+            """ + NEEDS_BACKUP + """ AS needs_backup,
             array_agg(sid) FILTER (WHERE NOT enabled OR (live AND NOT expiring)) AS skip_ids,
             array_agg(site) FILTER (WHERE NOT enabled OR (live AND NOT expiring)) AS skip_sites,
             array_agg(sid) FILTER (WHERE live AND expiring) AS refresh_ids,
@@ -89,17 +99,18 @@ BACKGROUND_BATCH = """
         """ + CANDIDATES + """
         LEFT JOIN directory_title d ON d.slug=s.slug
         LEFT JOIN lines ON lines.episode_id=e.id
-        """ + READY + FREE + BACKGROUND + """
+        """ + READY + FREE + BACKGROUND + UNPAUSED + """
         AND NOT coalesce(a.id=ANY(lines.skip_ids) OR b.provider=ANY(lines.skip_sites),false)
     )
-    SELECT id FROM pool WHERE total<2 OR refresh
+    SELECT id FROM pool WHERE total<2 OR (total=2 AND needs_backup) OR refresh
     GROUP BY id,sort_order,position,total
     ORDER BY bool_or(refresh) DESC, min(attempts), bool_or(needs_backup) DESC,
-        (sort_order-1)/4, max(coalesce((%s::jsonb->>provider)::float8,0.5))<0.25,
+        (sort_order-1)/4 + CASE WHEN max(coalesce((%s::jsonb->>provider)::float8,0.5))<0.25
+            THEN 3 ELSE 0 END,
         sort_order,total,position NULLS LAST,id LIMIT 256
 """
 MEDIA_ERRORS = ("跨站播放或视频解码失败", "视频解码或跳转超时")
-SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体", "媒体域名暂停验播")
+SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体")
 # 这些结论只对本来源当前这一集有效。目录修订入口后会立即重置该候选的退避。
 EPISODE_ERRORS = ("视频时长不符", "与已有来源重复，未找到可用的独立线路",
                   "与已有线路共用来源或媒体主机",
@@ -171,7 +182,7 @@ class Health:
 
     def allow_media(self, url):
         host = (urlsplit(url).hostname or "").rstrip(".")
-        if host in self.excluded:
+        if host in self.excluded or host in unresolved_hosts():
             return False
         with self.lock:
             failures = self.failures.get(host, {})
@@ -181,13 +192,16 @@ class Health:
         # 在领取前避开已暂停的单条直链。多入口与动态页面仍逐条交给 resolve 判断。
         with self.lock:
             threshold = time.monotonic()-900
-            return self.excluded | {host for host, failures in self.failures.items()
-                                    if len(failures) >= 3 and max(failures.values()) > threshold}
+            return self.excluded | unresolved_hosts() | {
+                host for host, failures in self.failures.items()
+                if len(failures) >= 3 and max(failures.values()) > threshold}
 
     def record(self, task, report, published, result):
         with self.lock:
             # 越近的真实播放结果权重越大，避免历史大样本让刚恢复的站点长时间排在末尾。
-            if self.rates is not None and (published or result in SOURCE_ERRORS):
+            unavailable = unresolved_hosts()
+            dns_failure = any(host in unavailable for trace in report for host, _ in trace.get("failed_media", ()))
+            if self.rates is not None and (published or (result in SOURCE_ERRORS and not dns_failure)):
                 old = self.rates.get(task.provider, .5)
                 self.rates[task.provider] = old * .9 + int(published) * .1
             if published and report and report[-1].get("road"):
@@ -199,7 +213,7 @@ class Health:
                 self.next_cleanup = now+900
             for trace in report:
                 for host, error in trace.get("failed_media", ()):
-                    if not host or error not in MEDIA_ERRORS:
+                    if not host or host in unavailable or error not in MEDIA_ERRORS:
                         continue
                     # 镜像站可能共用一个 CDN。只统计不同分集，跨域失败和超时连续出现才暂停。
                     host = host.rstrip(".")
@@ -223,7 +237,7 @@ class Task:
     avoid: str | None = None
 
 
-def pending(db, demand, rates=None):
+def pending(db, demand, rates=None, *, paused_hosts=()):
     if demand:
         # 运营暂停、来源退避或旧任务已补线时，释放 API 的有限排队名额。
         db.execute("""UPDATE source_candidate q SET requested_at=NULL
@@ -232,13 +246,15 @@ def pending(db, demand, rates=None):
         rows = db.execute("SELECT e.id " + ELIGIBLE + DEMAND + FREE + """
             GROUP BY e.id ORDER BY min(c.requested_at),e.id LIMIT 32""")
     else:
-        # 每四集一组，优先有健康来源的分集。低成功率站仍能轮到，长番也不会独占队列。
+        # 每四集一组，仅剩低成功率来源的分集推迟三组，保留长尾的复验机会。
         # 整库排队会扫描大部分候选。只在本次后台读事务避免逐行嵌套循环，
         # 不改变点播、单集领取与外层事务的查询计划。
-        params = (Jsonb(rates or {}),)
+        params = (list(paused_hosts), Jsonb(rates or {}))
         if db.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
             with db.transaction():
                 db.execute("SET LOCAL enable_nestloop=off")
+                db.execute("SET LOCAL jit=off")
+                db.execute("SET LOCAL work_mem='32MB'")
                 rows = db.execute(BACKGROUND_BATCH, params)
         else:
             rows = db.execute(BACKGROUND_BATCH, params)
@@ -256,7 +272,7 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
         row = db.execute("""WITH chosen AS (
             SELECT c.id,c.revision,c.descriptor,b.provider,a.id AS sid,a.name,a.kind,
                    s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid
-            """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND) + """
+            """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND + UNPAUSED) + """
               AND c.episode_id=%s
             ORDER BY coalesce(lines.refresh,false) DESC, coalesce(lines.avoid='*',false),
                 CASE WHEN a.kind='maccms' AND jsonb_array_length(c.descriptor->'links')=1 THEN
@@ -275,7 +291,8 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
         )
         UPDATE source_candidate AS target SET lease_id=%s,lease_until=now()+interval '10 minutes'
         FROM chosen WHERE target.id=chosen.id RETURNING chosen.*""",
-            (eid, list(paused_hosts), list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
+            (*(() if demand else (list(paused_hosts),)), eid,
+             list(paused_hosts if demand else REGIONAL), list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
         if not row:
             return None
         cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration, avoid = row
@@ -335,7 +352,7 @@ def finish(db, task, ep, evidence):
                 WHERE id=%s AND lease_id=%s""", (task.id, task.lease))
             return False
         url = ep["lines"][0]["manifest"]
-        if current[0] and current[0] in ("*", urlsplit(url).hostname):
+        if current[0] and (current[0] == "*" or urlsplit(url).hostname in current[0].split(",")):
             raise ValueError("与已有线路共用来源或媒体主机")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (media_path(url),))
         # 在取得路径锁后的新快照同时检查跨集冲突与本集旧名称。
@@ -396,7 +413,7 @@ def process(db, browser, task, health=None):
     def allow_media(url):
         nonlocal expired, duplicate
         # 仅新备线避开本集已有媒体主机。换域的其他入口、旧线续期和其他集不受影响。
-        if task.avoid and task.avoid == urlsplit(url).hostname:
+        if task.avoid and urlsplit(url).hostname in task.avoid.split(","):
             duplicate = True
             return False
         # 在解码前复用发布时的签名有效期检查，过期链接不占解码次数，继续试其他入口。
@@ -449,7 +466,7 @@ class Queue:
                 if not self.ids:
                     if loaded or time.monotonic() < self.empty_until:
                         return None
-                    self.ids.extend(pending(db, self.demand, rates))
+                    self.ids.extend(pending(db, self.demand, rates, paused_hosts=self.health.paused_hosts()))
                     loaded = True
                     if not self.ids:
                         # 空批次只在后台线程间短暂共享，独立点播队列不等待。
@@ -466,7 +483,7 @@ class Queue:
 
 @contextmanager
 def browser_session():
-    with public_network(ikun_segments=True) as (proxy, browser_proxy):
+    with public_network() as (proxy, browser_proxy):
         token = kazumi.site_proxy.set(proxy)
         try:
             with webview.browser_session(browser_proxy) as browser:

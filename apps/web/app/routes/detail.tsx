@@ -51,8 +51,8 @@ export default function Anime({loaderData:{row,data,keys}}: Route.ComponentProps
     </section>
     <OnDemand key={row.slug} slug={row.slug} keys={keys}/>
     {row.official && <section className="on-demand">
-      <div className="section-title"><ExternalLink size={21}/><h2>官方外站 · YouTube</h2></div>
-      <p>{row.official.coverage} · 在新标签页打开，可观看地区以官方频道为准。</p>
+      <div className="section-title"><ExternalLink size={21}/><h2>官方外站 · {row.official.platform}</h2></div>
+      <p>{row.official.coverage} · 在新标签页打开，观看条件以官方页面为准。</p>
       <div className="mt-3 flex flex-wrap gap-2">
         {row.official.links.map(link=><a key={link.href} className="secondary" href={link.href}
           target="_blank" rel="noopener noreferrer">{link.label} <ExternalLink size={14}/></a>)}

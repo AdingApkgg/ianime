@@ -1,5 +1,6 @@
 """在完成迁移的测试库验证分集租约和原子发布，浏览器仅替代最末端的解码。"""
 import os
+import socket
 from threading import Barrier
 import time
 from types import SimpleNamespace
@@ -10,10 +11,33 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import resolve_worker as resolver
+import public_net
 import webview
 
 
 class HealthTest(unittest.TestCase):
+    @patch.dict(public_net._unresolved, {}, clear=True)
+    @patch("time.monotonic", return_value=1000)
+    @patch("socket.getaddrinfo")
+    def test_dns_absence_skips_only_the_missing_host_for_five_minutes(self, lookup, clock):
+        health = resolver.Health()
+        health.rates = {"test": .8}
+        lookup.side_effect = socket.gaierror(socket.EAI_NONAME, "missing")
+        with self.assertRaises(socket.gaierror):
+            public_net.connect("offline.invalid")
+        self.assertIn("offline.invalid", health.paused_hosts())
+        self.assertFalse(health.allow_media("https://offline.invalid/a.mp4"))
+        self.assertTrue(health.allow_media("https://live.invalid/a.mp4"))
+        health.record(SimpleNamespace(provider="test"), [
+            {"failed_media": [("offline.invalid", "跨站播放或视频解码失败")]}], False, "跨站播放或视频解码失败")
+        self.assertEqual(health.rates["test"], .8)
+        lookup.side_effect = socket.gaierror(socket.EAI_AGAIN, "temporary")
+        with self.assertRaises(socket.gaierror):
+            public_net.connect("live.invalid")
+        self.assertNotIn("live.invalid", health.paused_hosts())
+        clock.return_value += 300
+        self.assertTrue(health.allow_media("https://offline.invalid/a.mp4"))
+
     def test_background_favors_idle_stations_without_delaying_demand(self):
         warm = resolver.Queue(False)
         demand = resolver.Queue(True, warm.health)
@@ -78,6 +102,9 @@ class HealthTest(unittest.TestCase):
             health.record(SimpleNamespace(provider="newer"), [], True, "已发布")
         self.assertGreater(health.snapshot(db)["newer"], initial["older"])
         self.assertEqual(db.execute.call_count, 1)
+        before = health.rates.copy()
+        health.record(SimpleNamespace(provider="newer"), [], False, "媒体域名暂停验播")
+        self.assertEqual(health.rates, before)
 
     @patch("time.monotonic", return_value=5000)
     def test_shared_media_failures_expire_and_ignore_duplicates(self, clock):
@@ -339,6 +366,36 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(pending(), [second, first])
         self.execute("UPDATE source_candidate SET attempts=1 WHERE episode_id=%s", (second,))
         self.assertEqual(pending(), [first, second])
+
+    def test_two_region_limited_lines_need_an_independent_backup(self):
+        first, second = self.ids
+        for eid in self.ids:
+            for sid, host in zip(("ci-res-a", "ci-res-b"), resolver.REGIONAL):
+                self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+                    VALUES (%s,%s,%s,1,%s,'HLS')""", (eid, sid, sid, f"https://{host}/{eid}.m3u8"))
+        self.assertIn(first, resolver.pending(self.db, False))
+        task = resolver.claim(self.db, first)
+        self.assertEqual(set(task.avoid.split(",")), set(resolver.REGIONAL))
+        self.assertTrue(resolver.process(self.db, None, task))
+        self.assertNotIn(first, resolver.pending(self.db, False))
+        self.assertIsNone(resolver.claim(self.db, first))
+        self.assertEqual(self.execute("SELECT count(*) FROM playback_line WHERE episode_id=%s", (first,)).fetchone()[0], 3)
+        task = resolver.claim(self.db, second)
+        task.episode["links"] = [[str(i), f"https://{host}/duplicate.mp4"]
+                                 for i, host in enumerate(resolver.REGIONAL)]
+        self.assertFalse(resolver.process(self.db, None, task))
+        self.assertEqual(self.decode.call_count, 1)
+
+    def test_background_does_not_claim_paused_hosts_or_charge_attempts(self):
+        first = self.ids[0]
+        paused = {"fixture.invalid", "ci-res-b.invalid", "ci-res-c.invalid"}
+        self.assertNotIn(first, resolver.pending(self.db, False, paused_hosts=paused))
+        self.assertIsNone(resolver.claim(self.db, first, paused_hosts=paused))
+        self.assertEqual(self.execute("""SELECT sum(attempts),count(lease_id) FROM source_candidate
+            WHERE episode_id=%s""", (first,)).fetchone(), (0, 0))
+        paused.remove("ci-res-c.invalid")
+        self.assertIn(first, resolver.pending(self.db, False, paused_hosts=paused))
+        self.assertEqual(resolver.claim(self.db, first, paused_hosts=paused).provider, "ci-res-c")
 
     def test_single_paused_direct_link_loses_to_live_alternative(self):
         first, second = self.ids

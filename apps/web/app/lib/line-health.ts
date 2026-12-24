@@ -1,18 +1,45 @@
 import type { Line } from "./library";
+import type { Hls } from "@videojs/hlsjs-video";
 
 const cooldown = 5 * 60_000;
 const fallback = new Map<string, number>();
 const preferredKey = "ianime:last-playing-host";
 let preferredHost = "";
-// 该主机在部分网络下拒绝清单请求。只影响自动起播次序，用户本机的播放结果优先。
-const backupHost = "svip.jijiplay14.com";
+// 这些主机在部分网络下拒绝播放。仅对精确主机降权，用户本机的播放结果优先。
+const backupHosts = new Set(["svip.jijiplay14.com", "ukzyvod3.ukubf5.com"]);
 const initialErrors = new Set([
   "manifestLoadError", "manifestLoadTimeOut", "manifestParsingError", "manifestIncompatibleCodecsError",
   "levelLoadError", "levelLoadTimeOut", "levelParsingError", "levelEmptyError",
 ]);
 
-export function switchOnError(fatal: boolean, details: string, ready: boolean) {
-  return fatal || (!ready && initialErrors.has(details));
+const playbackLoads = new Set(["manifestLoadError", "levelLoadError", "fragLoadError", "keyLoadError", "audioTrackLoadError"]);
+type LoadError = {
+  response?: {code?: number} | null;
+  networkDetails?: unknown;
+  frag?: {type?: string} | null;
+};
+type LoadPolicy = typeof Hls.DefaultConfig.fragLoadPolicy;
+
+// 不修改 Hls 全局默认值，也不改变其他网络错误的恢复策略。
+export function withoutForbiddenRetry(policy: LoadPolicy): LoadPolicy {
+  const retry = policy.default.errorRetry;
+  if (!retry) return policy;
+  return {...policy, default: {...policy.default, errorRetry: {
+    ...retry,
+    shouldRetry(config, count, timedOut, response, suggested) {
+      if (response?.code === 403) return false;
+      return retry.shouldRetry?.(config, count, timedOut, response, suggested) ?? suggested;
+    },
+  }}};
+}
+
+export function switchOnError(fatal: boolean, details: string, ready: boolean, data?: LoadError) {
+  if (fatal || (!ready && initialErrors.has(details))) return true;
+  if (!playbackLoads.has(details) || data?.frag?.type === "subtitle") return false;
+  // 只认浏览器实际暴露的拒绝状态。跨域时的状态 0 也可能是暂时断网。
+  const transport = data?.networkDetails;
+  return data?.response?.code === 403 || (typeof transport === "object" && transport !== null &&
+    "status" in transport && transport.status === 403);
 }
 
 function hostFor(line: Line) {
@@ -60,9 +87,9 @@ export function nextLine(lines: Line[], tried: ReadonlySet<number> = new Set()) 
       const key = "ianime:failed-host:" + host;
       let until = fallback.get(key) ?? 0;
       try { until = Number(sessionStorage.getItem(key)) || until; } catch { /* 使用内存记录。 */ }
-      if (until > Date.now()) rank = host === backupHost ? 4 : 3;
+      if (until > Date.now()) rank = backupHosts.has(host) ? 4 : 3;
       else if (last === host) return i;
-      else if (host === backupHost) rank = 2;
+      else if (backupHosts.has(host)) rank = 2;
     }
     if (rank < bestRank) {
       bestRank = rank;
