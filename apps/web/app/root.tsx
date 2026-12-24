@@ -1,4 +1,4 @@
-import { Bookmark, History, Library, Search, House, CodeXml, X } from "lucide-react";
+import { Bookmark, CalendarDays, History, Library, Search, House, CodeXml, X } from "lucide-react";
 import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
 import { Link, Links, Meta, Outlet, Scripts, ScrollRestoration, isRouteErrorResponse, useLocation, useNavigate } from "react-router";
@@ -21,7 +21,7 @@ function SearchBox() {
   const filters = new URLSearchParams(search);
   const scoped = pathname === "/library" && !filters.has("tab");
   return <Dialog.Root open={open} onOpenChange={setOpen}>
-    <Dialog.Trigger aria-label="搜索" className="tool"><Search size={21} /></Dialog.Trigger>
+    <Dialog.Trigger aria-label="搜索" className="tool open-search"><Search size={18} /><span>搜索番剧</span></Dialog.Trigger>
     <Dialog.Portal>
       <Dialog.Backdrop className="backdrop" />
       <Dialog.Popup className="search-dialog">
@@ -33,13 +33,14 @@ function SearchBox() {
           event.preventDefault();
           const q = String(new FormData(event.currentTarget).get("q") || "").trim();
           setOpen(false);
-          const params = new URLSearchParams({q});
-          if (scoped && filters.has("board")) params.set("board",filters.get("board")!);
-          if (scoped && filters.get("play")==="1") params.set("play","1");
+          const params = scoped ? new URLSearchParams(filters) : new URLSearchParams();
+          params.delete("page");
+          if (q) params.set("q",q);
+          else params.delete("q");
           navigate("/library?" + params);
         }}>
           <input name="q" autoFocus defaultValue={scoped ? filters.get("q") ?? "" : ""}
-            placeholder="番名或标签" aria-label="番名或标签" maxLength={60} />
+            placeholder="番名、日文名、标签或简介" aria-label="番名或标签" maxLength={60} />
           <button className="primary">搜索</button>
         </form>
       </Dialog.Popup>
@@ -50,11 +51,13 @@ function SearchBox() {
 function Header() {
   const { pathname, search } = useLocation();
   const tab = new URLSearchParams(search).get("tab");
-  const active = pathname === "/" ? "/" : pathname === "/library" && tab ? "/library?tab=" + tab : "/library";
+  const active = pathname === "/" || pathname === "/weekly" ? pathname :
+    pathname === "/library" && tab ? "/library?tab=" + tab : "/library";
   return <header className="top"><div className="wrap flex items-center">
     <Link className="brand" to="/"><img alt="" width="36" height="36" src="/mark.svg"/>iAnime</Link>
-    <nav>{([
+    <nav aria-label="主导航">{([
       ["/", "首页", House], ["/library", "番剧库", Library],
+      ["/weekly", "放送表", CalendarDays],
       ["/library?tab=following", "我的追番", Bookmark],
       ["/library?tab=history", "观看历史", History],
     ] as const).map(([url, title, Icon]) =>

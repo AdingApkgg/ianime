@@ -1,0 +1,100 @@
+/* 详情和播放页共用同一张番剧资料卡。 */
+.featured.anime-sheet {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) clamp(164px,19vw,232px);
+  grid-template-areas:"title poster" "meta poster" "action poster";
+  gap:18px clamp(24px,5vw,76px);
+  align-items:center;
+  min-height:0;
+  padding:clamp(24px,3.8vw,52px) 5%;
+}
+.anime-sheet .feature-poster { grid-area:poster; width:100%; position:static; }
+.anime-sheet .sheet-heading { grid-area:title; align-self:end; }
+.anime-sheet .sheet-meta { grid-area:meta; }
+.anime-sheet.featured .actions { grid-area:action; align-self:start; flex-wrap:wrap; }
+.anime-sheet.featured :is(h1,.eyebrow,.meta) { max-width:none; }
+.anime-sheet.featured h1 { margin:12px 0 0; font-size:clamp(30px,3.3vw,48px); }
+.anime-sheet.featured .eyebrow { letter-spacing:.025em; line-height:1.65; }
+.anime-sheet .eyebrow span { flex:none; }
+.anime-sheet .native-title { color:#c3c0cf; font-size:15px; margin-top:8px; overflow-wrap:anywhere; }
+.anime-sheet .meta strong { font-size:17px; font-variant-numeric:tabular-nums; }
+.anime-sheet .sheet-tags { gap:7px; margin-top:12px; }
+.sheet-air { margin-top:12px; display:flex; flex-wrap:wrap; gap:6px 15px; font-size:13px; color:#c9c7d3; }
+.anime-sheet .sheet-external { display:inline-flex; align-items:center; gap:5px; font-size:14px; min-height:40px; color:#dad9e4; padding:0 6px; }
+.anime-sheet .sheet-external:hover,.anime-sheet h2 a:hover,.sheet-air a:hover { color:#ff90b7; }
+.anime-sheet,.anime-intro,.episode-picker,.official-links { min-width:0; overflow-wrap:anywhere; scroll-margin-top:24px; }
+.anime-detail.wrap>.official-links { margin-block:0; }
+.anime-intro.intro p { white-space:pre-line; font-size:15px; color:#c9c8d6; line-height:2; margin:12px 0 0; }
+.anime-intro.intro div { margin-top:18px; font-size:14px; color:var(--muted); }
+.anime-intro h2::before { content:""; display:inline-block; width:4px; height:.86em; background:var(--pink); border-radius:6px; margin-right:10px; }
+
+.episode-picker .section-title { margin-bottom:0; }
+.episode-picker .sort { min-height:36px; padding:0 12px; border-radius:10px; background:#ffffff0a; }
+.episode-picker .sort:hover { background:#ffffff14; }
+.episode-totals { font-size:13px; color:var(--muted); margin:3px 0 15px; }
+.episode-picker .waiting-episodes { margin-top:20px; }
+.waiting-episodes.grouped .on-demand small::before { content:"本组 "; }
+.episode-picker .ep-range { display:flex; gap:6px; margin:14px 0; align-items:center; }
+.ep-range :is(select,button) { min-height:38px; padding-inline:10px; background:#ffffff0d; border:1px solid #ffffff12; border-radius:10px; font-size:14px; }
+.ep-range select { color:#e6e5ed; cursor:pointer; text-align:center; min-width:0; max-width:100%; }
+.ep-range option { background:var(--panel); }
+.ep-range select:focus-visible { outline:2px solid var(--pink); }
+.ep-range button:disabled { color:var(--muted); opacity:.45; cursor:default; }
+.ep-range button:enabled:hover { color:var(--pink); }
+.episode-picker .episode .ep-body { min-width:0; }
+.episode-picker .episodes.ep-grid { grid-template-columns:repeat(auto-fill,minmax(94px,1fr)); gap:9px; }
+.episode-picker .episode.ep-number {
+  margin:0; position:relative; justify-content:center; gap:5px; min-height:44px; padding:7px 3px;
+  font-size:14px; font-variant-numeric:tabular-nums; border-radius:11px; overflow:hidden;
+  background:#ffffff0b; color:#d7d6e2;
+}
+.episode-picker .episode.ep-number:is(:hover,[aria-current]) { color:#ff96ba; background:#ed4f8520; border-color:#ed4f8566; }
+.episode-picker .ep-number[aria-current] { font-weight:650; }
+.episode-picker .ep-number .progress { left:0; height:2px; }
+
+.anime-watch .back { max-width:100%; overflow-wrap:anywhere; }
+.anime-watch .back svg { flex:none; }
+.anime-watch .watch-grid { align-items:start; }
+.anime-watch .watch-grid aside { min-width:0; max-height:75vh; scrollbar-color:#444353 transparent; }
+.anime-watch .episode-picker .episodes:not(.ep-grid) { grid-template-columns:minmax(0,1fr); gap:10px; }
+.anime-watch .episode-picker .episode { margin:0; }
+.anime-watch .ep-range select { flex:1; }
+.anime-watch .watch-title h1,.anime-watch p,.anime-watch .credits { overflow-wrap:anywhere; }
+.anime-watch .sources button { overflow-wrap:anywhere; min-width:0; max-width:100%; }
+.anime-watch img.screen { object-fit:contain; }
+.anime-watch .playback-steps { padding-block:14px; border-bottom:1px solid #ffffff12; }
+.playback-steps :is(a,span,label) { display:inline-flex; align-items:center; gap:6px; min-height:36px; }
+.playback-steps a:hover { color:#ff99bc; }
+.playback-steps span { opacity:.56; }
+.playback-steps label { cursor:pointer; }
+.playback-steps input { width:16px; height:16px; }
+.watch-info { display:grid; min-width:0; gap:28px; margin-top:32px; }
+.featured.anime-sheet.compact-sheet { grid-template-columns:minmax(0,1fr) 126px; padding:26px 32px; gap:12px 28px; border-radius:20px; }
+.compact-sheet .sheet-heading h2 { font-size:26px; margin-top:5px; }
+.compact-sheet .actions:empty { display:none; }
+@media (max-width:1000px) {
+  .anime-watch .watch-grid { grid-template-columns:minmax(0,1fr); }
+  .anime-watch .watch-grid aside { max-height:none; overflow:visible; }
+}
+@media (max-width:720px) {
+  .featured.anime-sheet,.featured.anime-sheet.compact-sheet {
+    grid-template-areas:"title poster" "meta meta" "action action";
+    grid-template-columns:minmax(0,1fr) clamp(82px,24vw,130px);
+    gap:14px; padding:20px; border-radius:20px;
+  }
+  .anime-sheet .sheet-heading { align-self:center; }
+  .featured.anime-sheet h1,.compact-sheet .sheet-heading h2 { font-size:clamp(21px,5.8vw,29px); margin-top:8px; }
+  .anime-sheet .eyebrow span { display:none; }
+  .anime-sheet .native-title,.anime-sheet .sheet-air { font-size:12px; }
+  .anime-sheet.featured .actions { gap:8px; }
+  .anime-sheet.featured :is(.primary,.secondary) { padding-inline:13px; }
+  .anime-sheet .sheet-external { font-size:13px; padding:0 3px; }
+  .anime-sheet .meta strong { font-size:15px; }
+  .episode-picker .episodes.ep-grid { grid-template-columns:repeat(auto-fill,minmax(82px,1fr)); gap:7px; }
+  .episode-picker .episode.ep-number { min-height:42px; font-size:13px; }
+  .anime-watch .watch-grid { gap:18px; }
+  .anime-watch .watch-grid aside { padding:15px; }
+  .anime-watch .watch-title { margin-top:15px; }
+  .anime-watch .playback-steps { font-size:13px; padding-block:9px; }
+  .watch-info { margin-top:22px; gap:22px; }
+}

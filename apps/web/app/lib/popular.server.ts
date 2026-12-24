@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { catalog, indexed } from "./api.server";
 import type { Series } from "./library";
+import { scheduleInfo, type Schedule } from "./schedule";
+export { currentSeason } from "./schedule";
 
 const boards = [
   {key:"trends", label:"热度", limit:240},
@@ -8,7 +10,7 @@ const boards = [
   {key:"collects", label:"收藏", limit:1200},
 ] as const;
 type Board = typeof boards[number];
-type Subject = {
+type Subject = Schedule & {
   id: number; slug: string; position: number; title: string; native: string;
   ranks?: Partial<Record<Board["key"],number>>;
   poster: string; year: number; tags: string[]; favorites: number; score: number;
@@ -49,18 +51,39 @@ export function rankLabel(row:Subject) {
   return board ? board.label+" #"+row.ranks?.[board.key] : "日漫";
 }
 
-export const subject = (slug: string) => index.get(slug);
+export function subject(slug:string) {
+  const row = index.get(slug);
+  return row && {...row, ...scheduleInfo(row,Date.now()/1000)};
+}
+
+function fromSeries(s:Series, i:number):Subject {
+  return {id:0, slug:s.slug, position:i+1, title:s.title, native:s.title, poster:s.artwork,
+    year:s.year, tags:s.tags, favorites:0, score:0, synopsis:s.synopsis};
+}
+
 export async function collection() {
   const [available, waiting] = await Promise.all([catalog(), indexed().catch(() => [])]);
   const bySlug = new Map(available.map(s => [s.slug,s]));
   const pending = new Map(waiting.map(s => [s.slug, s.pending]));
-  const rows: Subject[] = subjects.length ? subjects : available.map((s,i) => ({
-    id:0, slug:s.slug, position:i+1, title:s.title, native:s.title, poster:s.artwork,
-    year:s.year, tags:s.tags, favorites:0, score:0, synopsis:s.synopsis
-  }));
-  return rows.map(row => ({ ...row, live: bySlug.get(row.slug), pending:pending.get(row.slug) || 0 }));
+  // 三榜只是目录的一部分。已发布的榜外日漫仍以原 slug 参加检索、追番和历史。
+  const extra = available.filter(s=>!index.has(s.slug)).map(fromSeries);
+  const now = Date.now()/1000;
+  return [...subjects,...extra].map(row => {
+    const live = bySlug.get(row.slug);
+    const info = scheduleInfo(row,now);
+    const legacy = /^(\d{4})年([冬春夏秋])季$/.exec(live?.season_name ?? "");
+    if (!info.season && legacy) info.season = legacy[1]+"-Q"+("冬春夏秋".indexOf(legacy[2])+1);
+    return { ...row, ...info, live, pending:pending.get(row.slug) || 0 };
+  });
 }
 
-export function card({slug, title, ranks, year, poster, score, live, pending}: Subject & {live?: Series; pending:number}) {
-  return {slug, title, ranks, year, poster, score, episodes: live?.episode_count || 0, pending};
+export function card(row:Awaited<ReturnType<typeof collection>>[number]) {
+  const {slug, title, ranks, year, poster, score, live, pending, tags, format, status, season} = row;
+  return {slug,title,ranks,year,poster,score,episodes:live?.episode_count || 0,pending,
+    tags:tags.slice(0,3),format,status,season,latest:live?.latest_episode ?? 0,total:live?.total_episodes ?? null};
+}
+
+export function weeklyEntries(rows:Awaited<ReturnType<typeof collection>>) {
+  return rows.flatMap(row=>row.slot == null || !row.weekday ? [] :
+    [{...card(row), slot:row.slot, weekday:row.weekday}]).sort((a,b)=>a.slot-b.slot);
 }

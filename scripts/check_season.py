@@ -73,7 +73,9 @@ def catalog(season):
                     page.wait_for_timeout(1600)
                     page.screenshot(path=OUT/f"{label}-season.png",full_page=True)
                     page.get_by_role("link",name="全部新番").click()
-                    expect(page.locator(".gallery a")).to_have_count(len(season))
+                    page.wait_for_url("**/library?season=current")
+                    expect(page.locator(".result-count")).to_contain_text(f"共 {len(season)} 部")
+                    expect(page.locator(".posters .poster")).to_have_count(min(24, len(season)))
                     page.goto(BASE+"/anime/frieren",wait_until="domcontentloaded")
                     expect(page.locator(".episodes a")).to_have_count(28)
                     page.get_by_role("button", name="正序").click()
@@ -88,7 +90,10 @@ def catalog(season):
 if __name__ == "__main__":
     data=api("/frieren")
     assert [ep["episode_key"] for ep in data["episodes"]] == list(map(str,range(1,29)))
-    season=[s for s in api("") if s.get("season_name")]
+    from datetime import datetime, timedelta, timezone
+    today = datetime.now(timezone(timedelta(hours=9)))
+    name = f"{today.year}年{'冬春夏秋'[(today.month-1)//3]}季"
+    season=[s for s in api("") if s.get("season_name")==name]
     assert season
     keys=os.getenv("CHECK_KEYS", ",".join(map(str,range(1,29)))).split(",")
     tasks=[("frieren",key) for key in keys]

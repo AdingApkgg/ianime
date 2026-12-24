@@ -1,7 +1,13 @@
-import { Bookmark, BookmarkCheck, ChevronRight, Play, ListVideo, ArrowDownUp } from "lucide-react";
+import { Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, Check, ExternalLink, Play, ListVideo, ArrowDownUp } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { clock, toggle, useLibrary, watchPath, type Detail, type Episode, type Series } from "../lib/library";
+import { clock, resumeEpisode, toggle, useLibrary, watchPath, type Detail, type Episode, type Series } from "../lib/library";
+import { statusLabels } from "../lib/library-filters";
+import { timeLabel, weekdays } from "../lib/schedule";
+import type { subject } from "../lib/popular.server";
+import type { officialVideos } from "../lib/official";
+import { OnDemand } from "./on-demand";
+import "./detail.css";
 
 export function updateLabel(series: Series) {
   const total = series.total_episodes;
@@ -26,15 +32,23 @@ export function Follow({ slug }: {slug: string}) {
   </button>;
 }
 
-export function EpisodeLink({ slug, ep, active }: { slug: string; ep: Episode; active?: boolean }) {
+export function EpisodeLink({ slug, ep, active, compact }: {
+  slug: string; ep: Episode; active?: boolean; compact?: boolean;
+}) {
   const path = watchPath(slug, ep.episode_key);
   const record = useLibrary().episodes[path];
+  const progress = record && <div className="progress" style={{width: (record.ended ? 100 :
+    Math.min(100, record.time / ep.duration_seconds * 100)) + "%"}} />;
+  if (compact) return <Link className="episode ep-number" to={path} aria-current={active ? "page" : undefined}
+    title={ep.title} aria-label={ep.label+(active ? " · 正在播放" : record?.ended ? " · 已看完" : "")}>
+    {active ? <Play size={12} fill="currentColor"/> : record?.ended && <Check size={13}/>}
+    {ep.label}{progress}
+  </Link>;
   return <Link className="episode group" to={path} aria-current={active ? "page" : undefined}>
     <div className="thumb">
-      <img src={ep.thumbnail} alt="" />
+      <img src={ep.thumbnail} alt="" loading="lazy" />
       <span>{clock(ep.duration_seconds)}</span>
-      {record && <div className="progress" style={{width: (record.ended ? 100 :
-        Math.min(100, record.time / ep.duration_seconds * 100)) + "%"}} />}
+      {progress}
     </div>
     <div className="ep-body">
       <small>{ep.label}{active ? " · 正在播放" : record?.ended ? " · 已看完" : ""}</small>
@@ -43,13 +57,136 @@ export function EpisodeLink({ slug, ep, active }: { slug: string; ep: Episode; a
   </Link>;
 }
 
+type Subject = NonNullable<ReturnType<typeof subject>>;
+
+export function SeriesInfo({slug, row, series, pending, compact, children}: {
+  slug:string; row?:Subject; series?:Series; pending:number; compact?:boolean; children?:ReactNode;
+}) {
+  const title = row?.title || series?.title || slug;
+  const poster = row?.poster || series?.artwork;
+  const tags = [...new Set([...(row?.tags ?? []), ...(series?.tags ?? [])])].filter(t=>t!==row?.format);
+  const labels = {trends:"热度",rank:"排名",collects:"收藏"};
+  const ranks = (Object.keys(labels) as (keyof typeof labels)[])
+    .filter(k=>row?.ranks?.[k]).map(k=>labels[k]+" #"+row?.ranks?.[k]);
+  const season = row?.season?.match(/^(\d{4})-Q([1-4])$/);
+  const weekday = row?.weekday && (row.status==="airing" || row.status==="upcoming") && weekdays[row.weekday-1];
+  const schedule = series && row?.status!=="finished" && airing(series);
+  return <section className={"featured detail anime-sheet"+(compact ? " compact-sheet" : "")}>
+    <img className="back hero-art" src={poster} alt="" referrerPolicy="no-referrer"/>
+    <div className="feature-poster">
+      <img src={poster} alt={title+" 海报"} fetchPriority={compact ? "low" : "high"} referrerPolicy="no-referrer"/>
+    </div>
+    <div className="sheet-heading">
+      <div className="eyebrow"><span/>{ranks.join(" · ") || "日本动画"}</div>
+      {compact ? <h2><Link to={"/anime/"+slug}>{title}</Link></h2> : <h1>{title}</h1>}
+      {row?.native && row.native!==title && <div className="native-title" lang="ja">{row.native}</div>}
+    </div>
+    <div className="sheet-meta">
+      <div className="meta">
+        {row && row.score>0 && <strong>★ {row.score.toFixed(1)}</strong>}
+        {season ? <Link to={"/library?season="+row?.season}>{season[1]} 年 {"冬春夏秋"[Number(season[2])-1]}季</Link> :
+          <span>{row?.year || series?.year} 年</span>}
+        {row?.format && <Link to={"/library?format="+encodeURIComponent(row.format)}>{row.format}</Link>}
+        {row?.status && <span>{statusLabels[row.status]}</span>}
+        {row && row.favorites>0 && <span>{row.favorites.toLocaleString("zh-CN")} 人收藏</span>}
+        <span>{series ? updateLabel(series) : pending ? pending+" 集待验播" : "暂无站内片源"}</span>
+      </div>
+      {tags.length>0 && <div className="meta sheet-tags">{tags.map(tag=>
+        <Link key={tag} to={"/library?tag="+encodeURIComponent(tag)}>{tag}</Link>)}</div>}
+      {(weekday || schedule || !!row?.platforms?.length) && <div className="sheet-air">
+        {weekday && <span>{weekday}{row?.weeklyAt && " "+timeLabel(row.weeklyAt)} 放送（北京时间）</span>}
+        {schedule && <span>{schedule}</span>}
+        {row?.platforms?.map(name=><Link key={name} to={"/library?platform="+encodeURIComponent(name)}>{name}</Link>)}
+      </div>}
+    </div>
+    <div className="actions">
+      {children}
+      {!compact && <Follow slug={slug}/>}
+      {row && <a href={"https://bgm.tv/subject/"+row.id} target="_blank" rel="noopener noreferrer"
+        className="sheet-external">Bangumi <ExternalLink size={15}/></a>}
+    </div>
+  </section>;
+}
+
+export function SeriesExtras({official, synopsis, empty}: {
+  official:ReturnType<typeof officialVideos>; synopsis?:string; empty?:boolean;
+}) {
+  return <>
+    {official && <section className="on-demand official-links" id="official">
+      <div className="section-title"><ExternalLink size={21}/><h2>官方外站 · {official.platform}</h2></div>
+      <p>{official.coverage} · 在新标签页打开，观看条件以官方页面为准。</p>
+      <div className="mt-3 flex flex-wrap gap-2">
+        {official.links.map(link=><a key={link.href} className="secondary" href={link.href}
+          target="_blank" rel="noopener noreferrer">{link.label} <ExternalLink size={14}/></a>)}
+      </div>
+    </section>}
+    <section className="intro anime-intro"><h2>番剧简介</h2>
+      <p>{synopsis || "暂无简介"}</p>
+      {empty && <div>暂无已验证的站内播放线路 <Link to="/library?play=1">查看可播番剧</Link></div>}
+    </section>
+  </>;
+}
+
+function EpisodeRange<T>({items, size, label, number, active, children}: {
+  items:T[]; size:number; label:string; number:(item:T)=>string; active?:string; children:(items:T[])=>ReactNode;
+}) {
+  const [chosen, setChosen] = useState<number>();
+  if (items.length<=size) return children(items);
+  const pages = Math.ceil(items.length/size);
+  const focus = active ? Math.max(0,items.findIndex(item=>number(item)===active)) : 0;
+  const page = Math.min(chosen ?? Math.floor(focus/size),pages-1);
+  return <>
+    <div className="ep-range">
+      <button type="button" aria-label={label+"上一组"} disabled={!page} onClick={()=>setChosen(page-1)}><ChevronLeft size={16}/></button>
+      <select aria-label={label+"分集范围"} value={page} onChange={e=>setChosen(Number(e.target.value))}>
+        {Array.from({length:pages},(_,i)=>{
+          const from = number(items[i*size]);
+          const to = number(items[Math.min(items.length,(i+1)*size)-1]);
+          return <option key={i} value={i}>{label} · 第 {from}{to!==from && "–"+to} 集</option>;
+        })}
+      </select>
+      <button type="button" aria-label={label+"下一组"} disabled={page===pages-1} onClick={()=>setChosen(page+1)}><ChevronRight size={16}/></button>
+    </div>
+    {children(items.slice(page*size,(page+1)*size))}
+  </>;
+}
+
+export function EpisodePicker({slug, episodes, pending, current, resume}: {
+  slug:string; episodes:Episode[]; pending:string[]; current?:string; resume?:string;
+}) {
+  const [reverse,setReverse] = useState(false);
+  if (!episodes.length && !pending.length) return null;
+  const ordered = reverse ? [...episodes].reverse() : episodes;
+  const waiting = reverse ? [...pending].reverse() : pending;
+  const compact = episodes.length>6;
+  const group = [slug,current,reverse].join("/");
+  return <section className="episode-picker" id="episodes">
+    <div className="section-title">
+      <ListVideo size={21}/><h2>{current ? "选集" : "剧集列表"}</h2>
+      {episodes.length+pending.length>1 && <button type="button" className="sort ml-auto"
+        aria-pressed={reverse} onClick={()=>setReverse(!reverse)}><ArrowDownUp size={16}/>{reverse ? "倒序" : "正序"}</button>}
+    </div>
+    <div className="episode-totals">{episodes.length} 集可播{pending.length>0 && " · "+pending.length+" 集待验播"}</div>
+    {episodes.length>0 && <EpisodeRange key={"live"+group} items={ordered} size={current ? 24 : 48} label="可播"
+      active={current || (!reverse ? resume : undefined)} number={ep=>ep.episode_key}>
+      {items=><div className={"episodes"+(compact ? " ep-grid" : "")}>
+        {items.map(ep=><EpisodeLink key={ep.episode_key} compact={compact} slug={slug} ep={ep} active={current===ep.episode_key}/>)}
+      </div>}
+    </EpisodeRange>}
+    {pending.length>0 && <div className={"waiting-episodes"+(pending.length>24 ? " grouped" : "")}>
+      <EpisodeRange key={"pending"+group} items={waiting} size={24} label="待验" number={key=>key}>
+        {items=><OnDemand slug={slug} keys={items}/>}
+      </EpisodeRange>
+    </div>}
+  </section>;
+}
+
 export function Showcase({ data, home = false, children }: {data: Detail; home?: boolean; children?:ReactNode}) {
   const { series, episodes } = data;
   const [reverse, setReverse] = useState(false);
   const last = useLibrary().history[series.slug];
-  const pos = episodes.findIndex(ep => ep.episode_key === last?.key);
-  const target = pos < 0 ? episodes[0] : last?.ended ? episodes[pos+1] || episodes[0] : episodes[pos];
-  const resume = pos >= 0 && (!last?.ended || !!episodes[pos+1]);
+  const {key,resume} = resumeEpisode(episodes.map(ep=>ep.episode_key),last);
+  const target = episodes.find(ep=>ep.episode_key===key);
   const ordered = reverse ? [...episodes].reverse() : episodes;
   return <>
     <section className="hero">
@@ -63,9 +200,9 @@ export function Showcase({ data, home = false, children }: {data: Detail; home?:
         </div>
         <p>{series.synopsis}{series.next_air_at && <><br/>{airing(series)}</>}</p>
         <div className="flex items-center gap-3">
-          <Link to={watchPath(series.slug, target.episode_key)} className="primary">
+          {target && <Link to={watchPath(series.slug, target.episode_key)} className="primary">
             <Play fill="currentColor" size={18}/>{resume ? "继续观看 · " + target.label : "立即播放"}
-          </Link>
+          </Link>}
           <Follow slug={series.slug} />
         </div>
       </div>

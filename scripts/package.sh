@@ -11,7 +11,8 @@ cp "${API_BIN:-target/release/ianime-api}" "$root/ianime-api"
 cp -R apps/web/{build,bun.lock,package.json,server.ts,online.ts} "$root/apps/web/"
 mkdir -p "$root/tools/import"
 cp tools/import/{archive_source.py,kazumi.py,public_net.py,webview.py,worker.py,season.py,popular.py,popular_worker.py,catalog_snapshot.py,identity.py,identity_links.json,title_equivalents.json,provider_aliases.json,provider_feed.py,providers.json,source_index.py,resolve_worker.py,season.json,frieren.json,xpath.example.json,maccms.example.json,requirements.txt} "$root/tools/import/"
-cp scripts/{smoke.sh,check_playback.py} "$root/scripts/"
+cp tools/import/{chart_index.py,chart_snapshot.py,schedule.py} "$root/tools/import/"
+cp scripts/{smoke.sh,check_playback.py,check_catalog.py} "$root/scripts/"
 (cd "$root/apps/web" && bun install --production --frozen-lockfile)
 tar -C "$out" -czf "$out/ianime-linux-x64.tar.gz" ianime
 (cd "$out" && sha256sum ianime-linux-x64.tar.gz > ianime-linux-x64.tar.gz.sha256)

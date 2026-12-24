@@ -1,5 +1,7 @@
 import { Link } from "react-router";
 import type { availableBoards, card } from "../lib/popular.server";
+import { statusLabels } from "../lib/library-filters";
+import "./posters.css";
 type Card = ReturnType<typeof card>;
 type Board = typeof availableBoards[number];
 
@@ -14,15 +16,28 @@ export function BoardTabs({boards, active, url, library}: {
   </div>;
 }
 
+function posterInfo(s:Card) {
+  const progress = s.episodes>0 && s.latest>0 && (s.status==="airing" || s.latest!==s.episodes)
+    ? "可看到第 "+s.latest+" 集" : "";
+  const tags = s.tags.filter(t=>t!==s.format && t!==String(s.year)).slice(0,2);
+  return [progress,...tags].filter(Boolean).join(" · ");
+}
+
 export function Posters({items,board}: {items: Card[]; board?:Board}) {
   return <div className="posters">{items.map(s=>
     <Link className="poster" to={"/anime/"+s.slug} key={s.slug}>
       <div><img src={s.poster} alt="" loading="lazy" referrerPolicy="no-referrer" />
         {board && s.ranks?.[board.key] && <b>#{s.ranks[board.key]}</b>}
         {s.episodes>0 ? <span>可看 {s.episodes} 集</span> :
-          s.pending>0 && <span className="pending-badge">待解析 {s.pending} 集</span>}
+          s.pending>0 ? <span className="pending-badge">待解析 {s.pending} 集</span> :
+          <span className="poster-empty">暂无线路</span>}
       </div>
       <h3 title={s.title}>{s.title}</h3>
-      <p>{s.year} 年 {s.score>0 && <strong>★ {s.score.toFixed(1)}</strong>}</p>
+      <p className="poster-meta">{s.year} 年 {s.format && <em>{s.format}</em>}
+        {s.score>0 && <strong>★ {s.score.toFixed(1)}</strong>}
+      </p>
+      <small className="poster-info">
+        {s.status && <em data-status={s.status}>{statusLabels[s.status]}</em>}{posterInfo(s)}
+      </small>
     </Link>)}</div>;
 }

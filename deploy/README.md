@@ -36,6 +36,10 @@ python3 tools/import/source_index.py --catalog /path/to/new-snapshot/catalog.jso
 
 旧目录已上线时保留原来的 `position` 和作品 ID，新条目只追加。首页和番剧库的 `board=trends|rank|collects` 分别使用热度、排名和收藏名次。每榜按输入顺序去重、排除非日漫及成人内容，再顺延取满 240、1200、1200。三榜共享同一个作品页和分集库。
 
+三榜快照同时从 bangumi-data 补充放送资料。单独升级旧快照可运行 `python3 tools/import/schedule.py previous/popular.json data.json snapshot/popular.json`。只接受日语、Bangumi ID 唯一且日本首播年份吻合的记录。此步骤不改作品、榜单、播放绑定或数据库，发布时将新目录和 Web 构建放入同一个版本。
+
+首页和 `/library?season=current` 以日本首播日划分季度。`/weekly` 以北京时间周一为起点，按作品的 P7D 周播规则计算本周预计时间。没有完结日期的周播作品只在首播季推算。放送平台是历史收录信息，站内可看集数取自验播结果。测试包的 `scripts/smoke.sh` 同时检查演示播放和三榜页面，避免只测到演示分支。
+
 重建榜单需要保留每个来源的抓取日期和分页响应。以下文件放在同一快照目录。第 1 页用表中名称，后续页在扩展名前加偏移量，如 `subjectsrank-50.json`。只有页码和长度完整的结果才能参与发布。
 
 | 文件名 | 内容 |

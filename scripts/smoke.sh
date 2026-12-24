@@ -33,3 +33,4 @@ wait_url "$API_ORIGIN/health"
 web_pid=$!
 wait_url "$WEB_URL/"
 python3 scripts/check_playback.py
+python3 scripts/check_catalog.py

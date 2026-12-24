@@ -69,5 +69,20 @@ export const resumeAt = (slug: string, ep: string) => {
   return saved && !saved.ended ? saved.time : 0;
 };
 export const watchPath = (slug: string, ep: string) => "/anime/" + slug + "/" + ep;
+
+export function adjacentEpisode(keys: string[], key: string, offset: -1 | 1) {
+  if (!/^[1-9]\d{0,5}$/.test(key)) return;
+  const target = String(Number(key) + offset);
+  return target !== "0" && keys.includes(target) ? target : undefined;
+}
+
+export function resumeEpisode(keys: string[], last?: Progress): {key:string | undefined; resume:boolean} {
+  if (last && keys.includes(last.key)) {
+    const key = last.ended ? adjacentEpisode(keys, last.key, 1) : last.key;
+    if (key) return {key, resume:true};
+  }
+  return {key:keys[0], resume:false};
+}
+
 export const clock = (s: number) => Math.floor(s / 60).toString().padStart(2, "0")
   + ":" + Math.floor(s % 60).toString().padStart(2, "0");

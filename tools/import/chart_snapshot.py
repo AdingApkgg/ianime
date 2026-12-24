@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import identity
+import schedule
 from chart_index import EXCLUDED, LIMITS
 from popular import ranking
 
@@ -64,7 +65,7 @@ def merge(previous, charts, archive, mapping):
     for name, ranks in charts.items():
         for sid, pos in ranks.items():
             ordered[sid].setdefault("ranks", {})[name] = pos
-    return list(ordered.values())
+    return schedule.enrich(list(ordered.values()), mapping)
 
 
 def main():
