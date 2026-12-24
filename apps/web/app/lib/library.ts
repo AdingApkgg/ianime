@@ -94,9 +94,20 @@ export async function refreshAccount() {
   reading=true;
   const epoch=generation;
   try {
-    const data=await communityRequest<Profile>("me");
+    let data:Profile;
+    try {data=await communityRequest<Profile>("me");}
+    catch(e) {
+      // 网络切换可能中断首次 GET。只重试一次传输错误，不重试服务器拒绝或写入。
+      if (!(e instanceof TypeError) || !navigator.onLine || epoch!==generation) throw e;
+      await new Promise(resolve=>setTimeout(resolve,650));
+      if (epoch!==generation)return;
+      data=await communityRequest<Profile>("me");
+    }
     if (epoch===generation) accept(data);
-  } catch {if (epoch===generation) update({ready:true,status:"暂时离线"});}
+  } catch {
+    // 只有服务端明确返回 user:null 才能进入访客态，避免从零起播并误写访客进度。
+    if (epoch===generation) update({status:"暂时离线"});
+  }
   finally {reading=false;}
 }
 export function bootstrap() {

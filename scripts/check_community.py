@@ -179,6 +179,23 @@ def run(browser, site, mobile, temp):
         expect(b.locator(".saved-episodes a")).to_have_attribute("href",episode)
         visit(b,"/library?tab=history")
         expect(b.locator(".watch-history a").first).to_have_attribute("href",episode)
+        # 第二个会话写入进度，原会话重开时让第一次身份请求断网。
+        visit(p,"/account")
+        visit(b,episode)
+        b.wait_for_function("()=>document.querySelector('video')?.currentTime>0.05",timeout=20000)
+        b.locator("video").evaluate("v=>{v.pause();v.currentTime=8.5}")
+        for _ in range(50):
+            saved=ctx.request.get(site+"/api/user/me").json()["library"]["episodes"].get(episode,{}).get("time",0)
+            if abs(saved-8.5)<.25:break
+            b.wait_for_timeout(160)
+        assert abs(saved-8.5)<.25
+        p.route("**/api/user/me",lambda route:route.abort("internetdisconnected"),times=1)
+        visit(p,episode)
+        p.wait_for_function("()=>document.querySelector('video')?.videoWidth>0",timeout=18000)
+        at=p.locator("video").evaluate("v=>{v.pause();return v.currentTime}")
+        print(name,"network interruption, saved",saved,"resumed",at,flush=True)
+        assert 8.2<=at<11
+        expect(button(p,"已收藏")).to_be_visible()
         visit(b,"/account")
         button(b,"退出").click()
         expect(b.locator(".account-form")).to_be_visible()

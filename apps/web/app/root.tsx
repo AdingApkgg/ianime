@@ -1,5 +1,5 @@
 import {useEffect} from "react";
-import {bootstrap} from "./lib/library";
+import {bootstrap,refreshAccount,useAccount} from "./lib/library";
 import { Header, Footer } from "./components/site-nav";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, isRouteErrorResponse, useMatches } from "react-router";
 import type { Route } from "./+types/root";
@@ -18,9 +18,14 @@ export function Layout({ children }: { children: React.ReactNode }) {
 
 export default function App() {
   useEffect(bootstrap,[]);
+  const account=useAccount();
   const data=useMatches().at(-1)?.loaderData;
   const offline=data && typeof data==="object" && "offline" in data && data.offline===true;
   return <><Header /><main>
+    {!account.ready && account.status && <div className="wrap read-notice" role="status">
+      账号状态读取失败，已暂停加载播放进度。
+      <button className="secondary" onClick={()=>void refreshAccount()}>重新连接</button>
+    </div>}
     {offline===true && <div className="wrap read-notice" role="status">
       暂时无法获取播放线路，仍可浏览已收录的番剧。
       <button className="secondary" onClick={()=>location.reload()}>重新加载</button>

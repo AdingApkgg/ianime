@@ -117,7 +117,10 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
     const seeking = () => {
       if (retired || switching.current || !ready.current || el !== video.current) return;
       // 拖动后下一片可能立刻被拒绝，此时还没有下一次 timeupdate。
-      if (Number.isFinite(el.currentTime)) seek.current = el.currentTime;
+      if (Number.isFinite(el.currentTime)) {
+        seek.current = el.currentTime;
+        if(el.paused)flush();
+      }
       progress();
     };
     const mp4 = line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src));
