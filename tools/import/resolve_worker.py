@@ -39,6 +39,8 @@ READY = """
 LINE_STATE = """
     SELECT l.episode_id,l.provider AS sid,lower(coalesce(lb.provider,la.rule_name)) AS site,
         lower(coalesce(lb.provider,la.rule_name,l.provider,l.name)) AS owner,
+        lower(substring(l.manifest FROM '^https://([^/:?#]+)')) AS host,
+        regexp_replace(lower(coalesce(la.rule_name,lb.provider,l.provider)),'-film$','') AS origin,
         l.enabled, l.enabled AND l.available AND
             (l.expires_at IS NULL OR l.expires_at>now()) AS live,
         coalesce(l.expires_at<=now()+interval '15 minutes',false) AS expiring
@@ -46,11 +48,17 @@ LINE_STATE = """
     LEFT JOIN source_binding lb ON lb.source_id=l.provider
     LEFT JOIN anime_source la ON la.id=l.provider
 """
+# 新备线要与已播线路独立。avoid 为该集已占用的主机，* 表示整站重复，续期不受此限。
 ELIGIBLE = CANDIDATES + """
     CROSS JOIN LATERAL (
         SELECT count(DISTINCT owner) FILTER (WHERE live) AS total,
             bool_or((sid=a.id OR site=b.provider) AND (NOT enabled OR (live AND NOT expiring))) AS skip,
-            bool_or((sid=a.id OR site=b.provider) AND live AND expiring) AS refresh
+            bool_or((sid=a.id OR site=b.provider) AND live AND expiring) AS refresh,
+            CASE WHEN bool_or(sid=a.id AND enabled) THEN NULL
+                 WHEN bool_or(live AND origin=regexp_replace(lower(coalesce(a.rule_name,b.provider)),'-film$',''))
+                    THEN '*'
+                 WHEN min(host) FILTER (WHERE live)=max(host) FILTER (WHERE live)
+                    THEN min(host) FILTER (WHERE live) END AS avoid
         FROM (""" + LINE_STATE + """ WHERE l.episode_id=e.id) existing
     ) lines
 """ + READY + """
@@ -92,6 +100,7 @@ MEDIA_ERRORS = ("跨站播放或视频解码失败", "视频解码或跳转超�
 SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体", "媒体域名暂停验播")
 # 这些结论只对本来源当前这一集有效。目录修订入口后会立即重置该候选的退避。
 EPISODE_ERRORS = ("视频时长不符", "与已有来源重复，未找到可用的独立线路",
+                  "与已有线路共用来源或媒体主机",
                   "媒体地址已用于另一集或另一线路", "同集媒体地址重复",
                   "临时线路已过期或即将过期", "临时线路缺少有效的到期时间")
 
@@ -202,6 +211,7 @@ class Task:
     cfg: dict
     episode: dict
     rule: dict
+    avoid: str | None = None
 
 
 def pending(db, demand, rates=None):
@@ -231,21 +241,24 @@ def claim(db, eid, demand=False, rates=None):
         # 多个进程也只能给同集发一张租约。先锁分集，再用新快照检查其他来源的租约。
         if not db.execute("SELECT id FROM episode WHERE id=%s FOR UPDATE SKIP LOCKED", (eid,)).fetchone():
             return None
-        row = db.execute("""
-            SELECT c.id,c.revision,c.descriptor,b.provider,a.id,a.name,a.kind,
-                   s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds
+        lease = uuid4().hex
+        row = db.execute("""WITH chosen AS (
+            SELECT c.id,c.revision,c.descriptor,b.provider,a.id AS sid,a.name,a.kind,
+                   s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid
             """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND) + """
               AND c.episode_id=%s
-            ORDER BY coalesce(lines.refresh,false) DESC, coalesce(c.last_error=ANY(%s),false),
+            ORDER BY coalesce(lines.refresh,false) DESC, coalesce(lines.avoid='*',false),
+                coalesce(c.last_error=ANY(%s),false),
                 coalesce((%s::jsonb->>b.provider)::float8,0.5) DESC, c.attempts,
                 (c.descriptor->>'priority')::int, c.id
-            LIMIT 1 FOR UPDATE OF c SKIP LOCKED""", (eid, list(EPISODE_ERRORS), Jsonb(rates or {}))).fetchone()
+            LIMIT 1 FOR UPDATE OF c SKIP LOCKED
+        )
+        UPDATE source_candidate AS target SET lease_id=%s,lease_until=now()+interval '10 minutes'
+        FROM chosen WHERE target.id=chosen.id RETURNING chosen.*""",
+            (eid, list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
         if not row:
             return None
-        cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration = row
-        lease = uuid4().hex
-        db.execute("""UPDATE source_candidate SET lease_id=%s, lease_until=now()+interval '10 minutes'
-            WHERE id=%s""", (lease, cid))
+        cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration, avoid = row
         cfg = {"id": sid, "name": name, "kind": kind, "indexed_episode_id": eid,
                "series": {"slug": slug, "anilist_id": aid, "homepage": home},
                "target_lines": 2, "max_episode": int(key), "priority": desc.get("priority", 100),
@@ -256,20 +269,22 @@ def claim(db, eid, demand=False, rates=None):
             # 分类页提供站点名单，CDN 未知。只从已限定站点的播放器观察实际媒体请求。
             rule = {**rule, "useWebview": True}
             cfg["max_age_minutes"] = 1440
-        return Task(cid, revision, lease, provider, cfg, episode, rule)
+        return Task(cid, revision, lease, provider, cfg, episode, rule, avoid)
 
 
 class Occupied:
     """预检帮助 resolve 改试其他道路。发布时再在路径锁内检查，覆盖并发写入。"""
+    query = """
+        SELECT 1 FROM playback_line
+        WHERE split_part(split_part(manifest,'?',1),'#',1)=%s
+          AND (episode_id<>%s OR provider IS DISTINCT FROM %s) LIMIT 1"""
+
     def __init__(self, db, cfg):
         self.db = db
         self.cfg = cfg
 
     def __contains__(self, url):
-        return self.db.execute("""
-            SELECT 1 FROM playback_line
-            WHERE split_part(split_part(manifest,'?',1),'#',1)=%s
-              AND (episode_id<>%s OR provider IS DISTINCT FROM %s) LIMIT 1""",
+        return self.db.execute(self.query,
             (media_path(url), self.cfg["indexed_episode_id"], self.cfg["id"])).fetchone() is not None
 
 
@@ -290,7 +305,7 @@ def expiry(cfg, manifest):
 def finish(db, task, ep, evidence):
     cfg = task.cfg
     with db.transaction():
-        current = db.execute("SELECT 1 " + ELIGIBLE + """
+        current = db.execute("SELECT lines.avoid " + ELIGIBLE + """
             AND c.id=%s AND c.revision=%s AND c.lease_id=%s AND c.lease_until>now()
             AND c.source_id=%s AND c.episode_id=%s AND b.provider=%s
             FOR UPDATE OF a,e,c""", (task.id, task.revision, task.lease, cfg["id"],
@@ -300,24 +315,34 @@ def finish(db, task, ep, evidence):
                 WHERE id=%s AND lease_id=%s""", (task.id, task.lease))
             return False
         url = ep["lines"][0]["manifest"]
+        if current[0] and current[0] in ("*", urlsplit(url).hostname):
+            raise ValueError("与已有线路共用来源或媒体主机")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (media_path(url),))
-        if url in Occupied(db, cfg):
+        # 在取得路径锁后的新快照同时检查跨集冲突与本集旧名称。
+        eid, sid = cfg["indexed_episode_id"], cfg["id"]
+        occupied, name, enabled = db.execute("""WITH previous AS (
+            SELECT name,enabled FROM playback_line
+            WHERE episode_id=%s AND provider=%s AND manifest=%s FOR UPDATE
+        ) SELECT EXISTS (""" + Occupied.query + """),
+                 (SELECT name FROM previous),(SELECT enabled FROM previous)""",
+            (eid, sid, url, media_path(url), eid, sid)).fetchone()
+        if occupied:
             raise ValueError("媒体地址已用于另一集或另一线路")
         # 不同播放页可能解析到同一地址。发布按名称更新，只沿用本集本源该地址的旧名称。
-        previous = db.execute("""SELECT name,enabled FROM playback_line
-            WHERE episode_id=%s AND provider=%s AND manifest=%s FOR UPDATE""",
-            (cfg["indexed_episode_id"], cfg["id"], url)).fetchone()
-        if previous:
-            if not previous[1]:
+        if name is not None:
+            if not enabled:
                 raise ValueError("线路已暂停")
-            ep = {**ep, "lines": [{**ep["lines"][0], "name": previous[0]}, *ep["lines"][1:]]}
+            ep = {**ep, "lines": [{**ep["lines"][0], "name": name}, *ep["lines"][1:]]}
         expiry(cfg, url)
         if not worker.publish_verified(db, cfg, ep, evidence):
             raise ValueError("来源已暂停")
-        db.execute("""UPDATE source_candidate SET resolved_at=now(),attempts=0,last_error=NULL,
-            retry_at=now()+interval '2 minutes',lease_until=NULL,lease_id=NULL WHERE id=%s""", (task.id,))
-        db.execute("""UPDATE source_candidate SET requested_at=NULL
-            WHERE episode_id=%s AND requested_at IS NOT NULL""", (cfg["indexed_episode_id"],))
+        db.execute("""WITH done AS (
+            UPDATE source_candidate SET resolved_at=now(),attempts=0,last_error=NULL,requested_at=NULL,
+                retry_at=now()+interval '2 minutes',lease_until=NULL,lease_id=NULL WHERE id=%s
+            RETURNING id,episode_id
+        ) UPDATE source_candidate AS other SET requested_at=NULL FROM done
+            WHERE other.episode_id=done.episode_id AND other.id<>done.id AND other.requested_at IS NOT NULL""",
+            (task.id,))
     return True
 
 
@@ -346,8 +371,14 @@ def process(db, browser, task, health=None):
     report = []
     health = health or Health()
     expired = None
+    duplicate = False
+
     def allow_media(url):
-        nonlocal expired
+        nonlocal expired, duplicate
+        # 仅新备线避开本集已有媒体主机。换域的其他入口、旧线续期和其他集不受影响。
+        if task.avoid and task.avoid == urlsplit(url).hostname:
+            duplicate = True
+            return False
         # 在解码前复用发布时的签名有效期检查，过期链接不占解码次数，继续试其他入口。
         if "?" in url:
             cfg = {}
@@ -361,14 +392,19 @@ def process(db, browser, task, health=None):
         return health.allow_media(url)
 
     try:
+        if task.avoid == "*":
+            raise ValueError("与已有线路共用来源或媒体主机")
         ep, = webview.resolve(browser, task.cfg, task.rule, [health.prepare(task)], report,
                               Occupied(db, task.cfg), episode_number=task.episode["number"],
                               allow_media=allow_media)
         published = finish(db, task, ep, report[-1])
         result = "已发布" if published else "租约或分集状态已变更"
     except Exception as exc:
-        if expired and type(exc) is ValueError and str(exc) == "媒体域名暂停验播":
-            exc = expired
+        if type(exc) is ValueError and str(exc) == "媒体域名暂停验播":
+            if expired:
+                exc = expired
+            elif duplicate:
+                exc = ValueError("与已有线路共用来源或媒体主机")
         failed(db, task, exc)
         result = worker.reason(exc)
         published = False

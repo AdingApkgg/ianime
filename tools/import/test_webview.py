@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import socket
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import psycopg
 
@@ -26,8 +26,48 @@ ITEMS = [{"number": n, "title": str(n), "duration": 1561, "synopsis": "", "thumb
 
 
 class ProbeTest(unittest.TestCase):
+    @patch("webview.HLS_JS")
+    def test_probe_script_cache_only_in_hls_documents(self, script):
+        webview.hls_probe.cache_clear()
+        self.addCleanup(webview.hls_probe.cache_clear)
+        script.read_text.return_value = "window.Hls = 1;"
+        browser = Mock()
+        for hls in (False, True, True, False):
+            with webview.isolated(browser, probe=True, hls=hls):
+                guard = browser.new_context.return_value.route.call_args.args[1]
+                route = Mock()
+                route.request.url = webview.PROBE
+                route.request.resource_type = "document"
+                guard(route)
+                html = route.fulfill.call_args.kwargs["body"]
+                self.assertEqual("window.Hls" in html, hls)
+        script.read_text.assert_called_once()
+        self.assertEqual(browser.new_context.call_count, 4)
+        self.assertEqual(browser.new_context.return_value.close.call_count, 4)
+        for special in ("</ScRiPt><img>", "<!--"):
+            webview.hls_probe.cache_clear()
+            script.read_text.return_value = special
+            self.assertEqual(webview.hls_probe(), (webview.PROBE_HTML, special))
+
+    @patch("webview.isolated")
+    def test_decode_checks_both_timepoints_and_preserves_failures(self, isolated):
+        from contextlib import nullcontext
+        page = Mock()
+        isolated.side_effect = lambda *args, **kwargs: nullcontext(page)
+        first = {"height": 720, "duration": 1200, "time": .5, "frames": 9}
+        second = {**first, "time": 60.6, "frames": 18}
+        url = "https://media.invalid/title.mp4"
+        page.evaluate.side_effect = [None, first, None, second]
+        self.assertEqual(webview.decode(None, url, "MP4", 1200), second)
+        self.assertEqual([call.kwargs["arg"] for call in page.wait_for_function.call_args_list], [0, 60])
+        page.evaluate.side_effect = [None, first, None, None]
+        with self.assertRaisesRegex(ValueError, "视频解码失败"):
+            webview.decode(None, url, "MP4", 1200)
+        page.evaluate.side_effect = [None, {**first, "duration": 30}]
+        with self.assertRaisesRegex(ValueError, "视频时长不符"):
+            webview.decode(None, url, "MP4", 1200)
+
     def test_retry_only_network_change(self):
-        from unittest.mock import Mock
         for error, calls in ((webview.NetworkChanged(), 2), (webview.Blocked("HTTP 429"), 1),
                              (ValueError("视频时长不符"), 1)):
             attempt = Mock(side_effect=error)

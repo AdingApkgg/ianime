@@ -6,6 +6,7 @@ import { Hls } from "@videojs/hlsjs-video";
 import "@videojs/react/video/skin.css";
 import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
+import { nextLine, recordLine, switchOnError } from "../lib/line-health";
 
 type Props = {
   slug: string;
@@ -24,8 +25,8 @@ function sameFile(a: Line, b: Line) {
 }
 
 export default function Player({ slug, episode, lines, onEnd }: Props) {
-  const [selected, setSelected] = useState(0);
-  const [active, setActive] = useState(0);
+  const [selected, setSelected] = useState(() => nextLine(lines));
+  const [active, setActive] = useState(selected);
   const [attempt, setAttempt] = useState(0);
   const [sid, setSid] = useState(sessionId);
   const [error, setError] = useState(false);
@@ -38,6 +39,8 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   const playing = useRef(true);
   const ready = useRef(false);
   const ended = useRef(false);
+  const switching = useRef(false);
+  const choice = useRef(0);
   const tried = useRef(new Set<number>());
   const line = lines[selected];
   const stream = line.asset_key ? "/online/" + slug + "/" + episode.episode_key + "/" + line.id + "/" + sid + ".mp4" : "";
@@ -51,6 +54,8 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   }
 
   function restart(index: number, automatic = false) {
+    choice.current++;
+    switching.current = true;
     const player = video.current;
     if (player && ready.current && !ended.current) {
       muted.current = player.muted;
@@ -78,8 +83,11 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       return;
     }
     // 同版本只调整后续字节的来源，播放器、已缓冲内容和音轨都不重建。
+    const request = ++choice.current;
+    const player = video.current;
     const response = await fetch(stream + "?prefer=" + lines[index].id,
       {method: "POST", signal: AbortSignal.timeout(4000)}).catch(() => null);
+    if (choice.current !== request || player !== video.current) return;
     if (response?.ok) setActive(index);
     else restart(index);
   }
@@ -101,23 +109,36 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   useEffect(() => {
     const el = video.current;
     if (!el) return;
+    switching.current = false;
     let retired = false;
     let engine: Hls | null = null;
     let lastProgress = performance.now();
-    const progress = () => { lastProgress = performance.now(); };
+    const progress = () => { if (ready.current) lastProgress = performance.now(); };
+    const mp4 = line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src));
+    const supported = mp4 || Hls.isSupported() || !!el.canPlayType("application/vnd.apple.mpegurl");
     const fail = () => {
-      if (retired || ended.current) return;
+      if (retired || switching.current || ended.current || el !== video.current) return;
       retired = true;
+      switching.current = true;
+      choice.current++;
+      if (supported) recordLine(line, true);
+      engine?.stopLoad();
       // 字节流内部已尝试同文件镜像。异构线路只能按时间点恢复，逐条尝试一次。
-      lines.forEach((l,i) => { if (i === selected || sameFile(l, line)) tried.current.add(i); });
-      const next = lines.findIndex((_,i) => !tried.current.has(i));
-      if (next < 0) setError(true);
+      lines.forEach((l,i) => {
+        if (i === selected || sameFile(l, line) || (!stream && l.manifest === src)) tried.current.add(i);
+      });
+      const next = nextLine(lines, tried.current);
+      if (next < 0) {
+        flush();
+        el.pause();
+        setError(true);
+      }
       else restart(next, true);
     };
     const stalled = setInterval(() => {
       if (retired || ended.current) return;
       if (ready.current && el.paused) return progress();
-      const limit = !ready.current ? 20000 : stream ? 14000 : 9000;
+      const limit = !ready.current ? (mp4 ? 20000 : 8000) : stream ? 14000 : 9000;
       if (performance.now() - lastProgress > limit) fail();
     }, 1000);
     el.addEventListener("error", fail);
@@ -125,12 +146,17 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
     el.addEventListener("seeking", progress);
     el.addEventListener("playing", progress);
     window.addEventListener("pagehide", flush);
-    if (line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src))) {
+    if (mp4) {
       el.src = src;
     } else if (Hls.isSupported()) {
       // 与采集器的解码检查保持一致。部分浏览器声明原生支持 HLS，却无法播放跨域分片。
-      engine = new Hls();
-      engine.on(Hls.Events.ERROR, (_, data) => { if (data.fatal) fail(); });
+      // 清单请求遭到拒绝时可能只收到非致命网络错误。让本集的换线逻辑统一控制次数。
+      engine = new Hls({manifestLoadPolicy: {default: {
+        maxTimeToFirstByteMs: 4500, maxLoadTimeMs: 6000, timeoutRetry: null, errorRetry: null,
+      }}});
+      engine.on(Hls.Events.ERROR, (_, data) => {
+        if (switchOnError(data.fatal, data.details, ready.current)) fail();
+      });
       engine.attachMedia(el);
       engine.loadSource(src);
     } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
@@ -160,27 +186,34 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
             <Video ref={video} playsInline preload="auto" poster={episode.thumbnail}
               onLoadedMetadata={event => {
                 const el = event.currentTarget;
-                if (ready.current || el !== video.current) return;
+                if (switching.current || ready.current || el !== video.current) return;
                 if (seek.current > 0 && seek.current < el.duration) el.currentTime = seek.current;
                 ready.current = true;
                 el.muted = muted.current;
                 el.playbackRate = rate.current;
                 if (playing.current) void el.play().catch((e: DOMException) => {
-                  if (el !== video.current || e.name !== "NotAllowedError") return;
+                  if (switching.current || el !== video.current || e.name !== "NotAllowedError") return;
                   el.muted = true;
                   void el.play().catch(() => {});
                 });
               }}
-              onPlaying={() => { setError(false); ended.current = false; }}
+              onPlaying={event => {
+                if (switching.current || event.currentTarget !== video.current) return;
+                recordLine(line, false);
+                setError(false);
+                ended.current = false;
+              }}
               onPause={flush}
               onTimeUpdate={event => {
+                if (switching.current || event.currentTarget !== video.current) return;
                 const now = Math.floor(event.currentTarget.currentTime);
                 if (now !== lastWrite.current) {
                   lastWrite.current = now;
                   flush();
                 }
               }}
-              onEnded={() => {
+              onEnded={event => {
+                if (switching.current || event.currentTarget !== video.current || ended.current) return;
                 ended.current = true;
                 remember(slug, episode.episode_key, episode.duration_seconds, true);
                 onEnd();

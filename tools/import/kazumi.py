@@ -1,5 +1,6 @@
 """按 KazumiRules 声明的 XPath 和 API 规则检索日漫。"""
 from collections import defaultdict
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 from html import unescape
@@ -17,9 +18,11 @@ from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit
 from lxml import html
 import regex
 import requests
+from urllib3.exceptions import ProtocolError, ReadTimeoutError
 from public_net import public_url
 
 site_proxy = ContextVar("site_proxy", default=None)
+_catalog_session = ContextVar("catalog_session", default=None)
 REPO = "https://raw.githubusercontent.com/Predidit/KazumiRules/"
 MEDIA = re.compile(r"\.(?:mp4|m3u8)$", re.I)
 NUMBER = r"(?i)(?:第|EP(?:ISODE)?\.?)?(\d{1,5})(?:\.0+)?(?:集|话|話)?"
@@ -35,13 +38,42 @@ def allowed(link, hosts):
             and "\\" not in link and not any(c.isspace() for c in link))
 
 
+@contextmanager
+def catalog_session():
+    """每次目录扫描单独复用 CONNECT 和 TLS，不跨站、跨任务或带到播放请求。"""
+    with requests.Session() as session:
+        session.trust_env = False
+        token = _catalog_session.set(session)
+        try:
+            yield
+        finally:
+            _catalog_session.reset(token)
+
+
 def fetch(link, hosts, method="GET", *, proxy=None, **options):
     if method not in ("GET", "POST") or not allowed(link, hosts):
         raise ValueError("请求地址或方法未获来源配置允许")
     proxy = proxy or site_proxy.get()
     proxies = {"https": proxy} if proxy else None
-    with requests.request(method, link, stream=True, allow_redirects=False, timeout=(7, 12),
-                          proxies=proxies, **options) as response:
+    session = _catalog_session.get() if method == "GET" and proxy else None
+    if session is not None:
+        # 只重试一次传输故障。证书、HTTP 状态、内容校验失败保持原有停止策略。
+        for attempt in range(2):
+            try:
+                return _read(session.request, method, link, proxies, (10, 20), options)
+            except requests.exceptions.SSLError as exc:
+                if attempt or "UNEXPECTED_EOF_WHILE_READING" not in str(exc):
+                    raise
+            except (requests.Timeout, requests.ConnectionError, ProtocolError, ReadTimeoutError):
+                if attempt:
+                    raise
+            time.sleep(1.2)
+    return _read(requests.request, method, link, proxies, (7, 12), options)
+
+
+def _read(request, method, link, proxies, timeout, options):
+    with request(method, link, stream=True, allow_redirects=False, timeout=timeout,
+                 proxies=proxies, **options) as response:
         if response.status_code != 200:
             raise ValueError(f"来源 HTTP {response.status_code}")
         limit = 4 * 1024 * 1024

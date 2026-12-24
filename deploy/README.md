@@ -73,7 +73,11 @@ journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
 
 每轮结束五分钟后再次检查新页、补历史页和已绑定条目的分集变化。增量任务可单独执行 `python3 tools/import/source_index.py`。可选的 `--spool` 只用于受信任的离线回放，文件名为 `站点ID-页码.gz`，内容为 UTF-8 JSON 格式的 FeedPage，已提交页自动跳过。不要传入用户上传的内容。
 
+启用目录代理的站点按一次扫描复用 CONNECT 和 TLS 连接。连接及读取超时分别为 10 秒和 20 秒。断连、超时和 TLS 意外中断只重试一次，证书校验失败、HTTP 拒绝和重定向均不重试。使用 `--spool` 和 `--details 0` 离线回填已采到的 MacCMS 分页时，网络退避仍然有效，HTTP 拒绝和人工停用也不会解除。
+
 身份复核分三处。identity_links.json 按 Bangumi ID、旧映射、首播年和原名修正错季或漏填的 AniList ID，保留原始榜单。title_equivalents.json 核对已唯一映射的两侧完整原名和作品形式。provider_aliases.json 为同一对 ID、年份和标题补充站点译名，使用时还要校验年份。已有绑定一旦冲突会冻结解析，保留之前已验播的线路。
+
+已绑定的正片后面如果连续收录独立 OVA，可用 `原始ID:range:目标BangumiID` 配合 `parent_anilist`、`first`、`total` 和 `episodes`。先核对母条目开启状态、来源、标题、地区、年份和正片范围，再逐组检查完整编号，缺集或重号会隔离派生条目。各个分段必须互不重叠。逐话发行的剧场版可用单条目 `target_episode` 指定集号，站点重新合并时自动隔离。不同片长按 `duration_seconds` 逐集记录，例如[《鲁邦三世 PART4》日播正片](https://www.b-ch.com/titles/5440/001)每集约 23 分钟。
 
 分割放送可在 `provider_aliases.json` 的 `parts` 中记录核实过的提供方条目 ID、站点原始标题和集数。对核实过的合集，`total` 表示源站完整集数，`first` 指定本站第一集在合集里的位置。例如 [飙马野郎](https://jojo-portal.com/news/anime/598/) 的合并版第 2 至 12 集对应第二、三赛段。要求完整集序，任一集缺失或增加都会触发隔离。条目 ID 专用的标题不自动加入通用别名。
 

@@ -67,7 +67,7 @@ jobs:
           (cd tools/openapi && bun install --frozen-lockfile)
           cd apps/web
           bun install --frozen-lockfile
-          bun test tests/online.test.ts
+          bun test tests
           bun run client
           git diff --exit-code -- ../../packages/openapi.json app/lib/schema.d.ts
           bun run tsc --version

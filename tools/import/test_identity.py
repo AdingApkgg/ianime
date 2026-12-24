@@ -88,6 +88,34 @@ class IdentityTest(unittest.TestCase):
                 self.assertNotIn((bgm, aid), identity._EQUIVALENTS)
                 self.assertNotEqual(identity._LINKS.get(bgm, {}).get("anilist"), aid)
 
+    def test_verified_edition_requires_exact_format_and_episode_count(self):
+        for bgm, aid, year, fmt, total, other in (
+            (10419, 263, 2000, "TV", 75, 76),
+            (115661, 20906, 2015, "TV", 24, 26),
+            (46537, 7696, 1992, "MOVIE", 1, 2),
+            (404427, 155738, 2023, "MOVIE", 1, 3),
+            (216311, 98868, 2018, "OVA", 1, 2),
+            (502499, 178972, 2026, "MOVIE", 3, 1),
+        ):
+            with self.subTest(bangumi=bgm):
+                link = identity._LINKS[bgm]
+                raw = dict(ROW, id=bgm, slug=f"bgm-{bgm}", year=year, title=link["native"],
+                           native=link["native"], anilist=None if bgm == 502499 else aid)
+                media = dict(MEDIA, id=aid, title={"native":link["reference"]}, format=fmt,
+                             episodes=total, startDate={"year":2017 if bgm == 216311 else year})
+                row = identity.reviewed(raw)
+                record = identity.candidate(row, media)
+                self.assertEqual(record["max_episode"], total)
+                self.assertEqual(record["series"]["year"], year)
+                self.assertIsNone(identity.candidate(row, dict(media, episodes=other)))
+                self.assertIsNone(identity.candidate(row, dict(media, format="SPECIAL")))
+                self.assertIsNone(identity.candidate(row, dict(media, duration=None)))
+                self.assertIsNone(identity.candidate(row, dict(media, isAdult=True)))
+                self.assertIsNone(identity.candidate(row, dict(media, countryOfOrigin="CN")))
+                names = identity.index([record], [row])
+                self.assertIs(identity.match(names, row["title"], year), record)
+                self.assertIsNone(identity.match(names, row["title"]))
+
     def test_reviewed_release_dates_do_not_change_provider_year(self):
         for bgm, aid, year, release, episodes in (
             (593, 1257, 2003, 2002, 13),
@@ -100,6 +128,7 @@ class IdentityTest(unittest.TestCase):
             (111762, 13469, 2013, 2012, 1),
             (191302, 99938, 2018, 2017, 1),
             (208825, 107208, 2020, 2019, 1),
+            (216311, 98868, 2018, 2017, 1),
             (218963, 20760, 2013, 2012, 2),
             (233926, 100815, 2018, 2019, 6),
             (234349, 100855, 2017, 2018, 13),

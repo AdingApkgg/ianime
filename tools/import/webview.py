@@ -1,6 +1,6 @@
 """按需打开隔离的 Chromium，嗅探完成即销毁站点上下文。"""
 from contextlib import contextmanager
-from functools import wraps
+from functools import lru_cache, wraps
 from pathlib import Path
 import os
 import re
@@ -14,6 +14,7 @@ from public_net import ikun_segment, public_url
 
 HLS_JS = Path(__file__).resolve().parents[2] / "apps/web/node_modules/hls.js/dist/hls.min.js"
 PROBE = os.getenv("IANIME_PROBE_ORIGIN") or "https://ianime.invalid/"
+PROBE_HTML = "<video muted playsinline></video>"
 DENIED = (401, 403, 429, 503)
 
 
@@ -60,8 +61,19 @@ def browser_session(proxy):
             browser.close()
 
 
+@lru_cache(maxsize=1)
+def hls_probe():
+    # 只缓存随发布部署的本地脚本。媒体地址通过 evaluate 参数单独传入，绝不拼进 HTML。
+    script = HLS_JS.read_text(encoding="utf-8")
+    if re.search(r"</script|<!--", script, re.I):
+        # 未来版本若含 HTML 解析器的特殊序列，仍走独立脚本注入。
+        return PROBE_HTML, script
+    return PROBE_HTML + "<script>" + script + "\n</script>", None
+
+
 @contextmanager
-def isolated(browser, probe=False, hosts=None, *, ikun=False):
+def isolated(browser, probe=False, hosts=None, *, ikun=False, hls=False):
+    document = hls_probe()[0] if probe and hls else PROBE_HTML
     context = browser.new_context(accept_downloads=False, service_workers="block")
     try:
         page = context.new_page()
@@ -73,7 +85,7 @@ def isolated(browser, probe=False, hosts=None, *, ikun=False):
             req = route.request
             count += 1
             if probe and req.url == PROBE and req.resource_type == "document":
-                return route.fulfill(content_type="text/html", body="<video muted playsinline></video>")
+                return route.fulfill(content_type="text/html; charset=utf-8", body=document)
             segment = (probe and ikun and req.method in ("GET", "OPTIONS")
                        and req.resource_type in ("xhr", "fetch", "media") and ikun_segment(req.url))
             if (count > 220 or not (public_url(req.url) or segment) or req.method not in ("GET", "HEAD", "POST", "OPTIONS")
@@ -196,18 +208,18 @@ def decode(browser, link, kind, duration, hosts=None):
         raise ValueError("媒体域名未获允许")
     refused = []
     ikun = kind == "HLS" and urlsplit(link).hostname == "bfikuncdn.com"
-    with isolated(browser, probe=True, hosts=hosts, ikun=ikun) as page:
+    with isolated(browser, probe=True, hosts=hosts, ikun=ikun, hls=kind == "HLS") as page:
         changed = observe_network(page, hosts or [urlsplit(link).hostname])
         page.on("response", lambda r: refused.append(r.status) if r.status in DENIED else None)
         page.goto(PROBE)
-        if kind == "HLS":
-            page.add_script_tag(path=HLS_JS)
+        if kind == "HLS" and (script := hls_probe()[1]) is not None:
+            page.add_script_tag(content=script)
         page.evaluate("""([url, kind]) => {
             const v=document.querySelector('video');
             window.failed=false;
             v.onerror=()=>window.failed=true;
             if (kind==='HLS') {
-                const h=new Hls({enableWorker:false, maxBufferLength:6, maxMaxBufferLength:12,
+                const h=new Hls({enableWorker:false, maxBufferLength:2, maxMaxBufferLength:4, backBufferLength:0,
                     fragLoadingMaxRetry:0, manifestLoadingMaxRetry:0, levelLoadingMaxRetry:0});
                 h.on(Hls.Events.ERROR,(_,e)=>{if(e.fatal){window.failed=true;h.destroy()}});
                 h.loadSource(url);
@@ -226,12 +238,16 @@ def decode(browser, link, kind, duration, hosts=None):
                     return window.failed || (!v.paused && v.videoHeight && v.readyState>=2 &&
                         !v.seeking && v.currentTime>t+.4 && v.getVideoPlaybackQuality().totalVideoFrames>1)
                 }""", arg=target, timeout=14000)
-                if page.evaluate("window.failed"):
+                # 同一次页面调用读取失败状态和证据，首帧与跳转后仍分别检查。
+                state = page.evaluate("""()=>{
+                    const v=document.querySelector('video');
+                    return window.failed ? null : {height:v.videoHeight, duration:v.duration,
+                        time:v.currentTime, frames:v.getVideoPlaybackQuality().totalVideoFrames};
+                }""")
+                if state is None:
                     if changed:
                         raise NetworkChanged("播放连接网络切换")
                     raise ValueError("跨站播放或视频解码失败")
-                state = page.locator("video").evaluate("""v=>({height:v.videoHeight,
-                    duration:v.duration, time:v.currentTime, frames:v.getVideoPlaybackQuality().totalVideoFrames})""")
                 if not duration_matches(state["duration"], duration):
                     raise ValueError("视频时长不符")
         except Error:

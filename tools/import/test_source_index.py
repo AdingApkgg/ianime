@@ -118,6 +118,17 @@ class SourceIndexTest(unittest.TestCase):
             self.assertEqual(self.sql("SELECT status FROM provider_item WHERE provider=%s AND external_id=%s",
                                       key).fetchone(), ("conflict",))
 
+    def test_revisit_conflict_requires_exact_review_and_no_binding(self):
+        sync.save_page(self.db,"ci-feed",self.page(end=3),False)
+        self.sql("UPDATE provider_item SET status='conflict' WHERE provider='ci-feed'")
+        self.assertEqual(self.match(True),0)
+        pin = (1234567,990100,2025,"星之旅","星之旅",3)
+        with patch.dict(identity._PINS,{("ci-feed","9"):pin}):
+            self.assertEqual(self.match(),0)
+            self.assertEqual(self.match(True),1)
+            self.sql("UPDATE provider_item SET status='conflict' WHERE provider='ci-feed'")
+            self.assertEqual(self.match(True),0)
+
     def test_binding_and_replay(self):
         self.assertEqual(sync.save_page(self.db,"ci-feed",self.page(),False),(1,False))
         self.assertEqual(self.match(),1)
@@ -313,6 +324,19 @@ class SourceIndexTest(unittest.TestCase):
         self.assertEqual([(c.args[1], c.kwargs) for c in fetch.call_args_list],
                          [(1,{"hours":2}), (18,{}), (19,{})])
 
+    def test_local_pages_during_transport_pause_never_bypass_http_block(self):
+        args = SimpleNamespace(pages=1, spool="offline", rules=None, details=0, revisit_unmatched=True)
+        with patch("source_index.connect", return_value=nullcontext(self.db)), \
+             patch("source_index.public_network", return_value=nullcontext(("proxy", {}))), \
+             patch("source_index.scan", return_value=0) as scan:
+            for error in ("来源 HTTP 403", "来源 HTTP 429", "SSLError"):
+                self.sql("""UPDATE provider_cursor SET paused_until=now()+interval '1 hour',last_error=%s
+                    WHERE provider='ci-feed'""",(error,))
+                sync.collect(self.cfg, {}, {}, args)
+            scan.assert_called_once()
+            self.assertTrue(self.sql("""SELECT paused_until>now() FROM provider_cursor
+                                    WHERE provider='ci-feed'""").fetchone()[0])
+
     def test_collect_preserves_longer_resolver_pause(self):
         def fail(*args):
             self.sql("""UPDATE provider_cursor SET paused_until=now()+interval '2 hours',
@@ -429,3 +453,107 @@ class SourceIndexTest(unittest.TestCase):
             self.assertEqual(self.match(),0)
             self.assertFalse(self.sql("SELECT 1 FROM indexed_episode").fetchone())
             self.assertTrue(self.sql("SELECT 1 FROM source_binding WHERE provider='ci-feed'").fetchone())
+
+    def test_derived_range_replays_only_valid_parent_and_keeps_existing_bindings(self):
+        row = dict(id=2222, slug="ci-follow", position=2, title="星之旅 第二季", native="星の旅 第2期",
+                   year=2026, tags=[], synopsis="", poster="https://fixture.invalid/art", anilist=990200)
+        anime = dict(id=990200, title={"native":row["native"]}, startDate={"year":2026}, duration=23,
+                     countryOfOrigin="JP", isAdult=False, episodes=2, status="FINISHED")
+        sync.bootstrap(self.db, [row], {"990200":anime})
+        self.titles, self.index = sync.directory(self.db)
+        sync.save_page(self.db,"ci-feed",self.page(end=3),False)
+        self.assertEqual(self.match(), 1)
+        key = ("ci-feed", "9:range:2222")
+        pin = (2222,990200,2026,row["title"],"星之旅",2)
+        part = dict(name=pin[4], source_year=2025, parent_anilist=990100, first=4, total=5, episodes=2)
+
+        def active():
+            return self.sql("""SELECT b.external_id,b.anilist_id,e.sort_order,c.descriptor->'links'->0->>1
+                FROM source_binding b JOIN source_candidate c ON b.source_id=c.source_id
+                JOIN episode e ON e.id=c.episode_id WHERE b.provider='ci-feed' AND c.active
+                ORDER BY b.external_id,e.sort_order""").fetchall()
+
+        original = active()
+        derived = [(key[1],990200,n,f"https://cdn.invalid/{n+3}.m3u8") for n in (1,2)]
+        with patch.dict(identity._PARTS, {key:part}), patch.dict(identity._PINS, {key:pin}):
+            sync.save_page(self.db,"ci-feed",self.page("joined",end=5),True)
+            self.assertEqual(self.match(), 1)  # 先由原绑定复核变更，再派生。
+            self.assertEqual(active(), original)
+            self.assertEqual(self.match(), 1)
+            self.assertEqual(active(), original+derived)
+            self.assertEqual(self.match(), 0)
+            for change in (dict(parent_anilist=990300), dict(source_year=2024),
+                           dict(name="别的作品"), dict(first=3), dict(total=6)):
+                with patch.dict(part, change):
+                    self.assertEqual(self.match(revisit=True), 0)
+                    self.assertEqual(active(), original)
+                self.assertEqual(self.match(), 1)
+                self.assertEqual(active(), original+derived)
+            self.sql("UPDATE anime_source SET enabled=false WHERE id='ci-index-ci-feed'")
+            self.assertEqual(self.match(revisit=True), 0)
+            self.assertEqual(active(), original)
+            self.assertEqual(self.sql("""SELECT external_id,anilist_id FROM source_binding
+                WHERE provider='ci-feed' ORDER BY external_id""").fetchall(), [("9",990100),(key[1],990200)])
+            self.assertEqual(self.sql("SELECT next_page FROM provider_cursor WHERE provider='ci-feed'").fetchone(), (2,))
+
+
+class DerivedRangeTest(unittest.TestCase):
+    def test_reviewed_siblings_do_not_claim_the_same_parent_episodes(self):
+        spans = {}
+        for key, part in identity._PARTS.items():
+            pid, source = key
+            origin, sep, subject = source.partition(":range:")
+            if not sep:
+                continue
+            pin = identity._PINS[key]
+            self.assertEqual(subject, str(pin[0]))
+            self.assertNotEqual(part["parent_anilist"], pin[1])
+            self.assertGreater(part["first"], 1)
+            numbers = set(range(part["first"], part["first"] + pin[5]))
+            self.assertLessEqual(max(numbers), part["total"])
+            occupied = spans.setdefault((pid, origin), set())
+            self.assertFalse(occupied & numbers, key)
+            occupied.update(numbers)
+
+    def test_range_requires_complete_distinct_numbering_in_each_group(self):
+        urls = [f"第{n}集$https://cdn.invalid/{n}.m3u8" for n in range(1,6)]
+        item = feed.FeedItem("9","星之旅",2025,"日本","","a",
+                             dict(vod_play_from="hls",vod_play_url="#".join(urls)))
+        key = ("ci-feed","9:range:2222")
+        part = dict(name=item.title, source_year=2025, parent_anilist=990100, first=4, total=5, episodes=2)
+        pin = (2222,990200,2026,"星之旅 第二季",item.title,2)
+
+        def derive(parent=item, config=part):
+            return sync.range_item(parent, key[1], config, pin, 3)
+
+        child = derive()
+        pages = "#".join(urls).replace(".m3u8", ".html")
+        mixed = dict(vod_play_from="web$$$hls",vod_play_url=pages+"$$$"+"#".join(urls))
+        self.assertEqual(derive(replace(item,data=mixed)).source, key[1])
+        with self.assertRaises(ValueError):
+            derive(replace(item,data=dict(mixed,vod_play_url=mixed["vod_play_url"].replace("第2集","第1集",1))))
+        self.assertEqual(child.source, key[1])
+        self.assertEqual(child.revision, derive().revision)
+        self.assertNotEqual(child.revision, derive(replace(item,revision="b")).revision)
+        self.assertEqual(item.source, "9")
+        self.assertEqual(item.data["vod_play_url"], "#".join(urls))
+        cfg = dict(id="ci-feed",kind="maccms")
+        with patch.dict(identity._PARTS,{key:part}), patch.dict(identity._PINS,{key:pin}):
+            row = dict(_identity={"episodes":2}, max_episode=2)
+            self.assertEqual(sync.links_for(cfg, child, row, {}, new_binding=True),
+                             {1:[("hls","https://cdn.invalid/4.m3u8")],2:[("hls","https://cdn.invalid/5.m3u8")]})
+        for change in (dict(first=3), dict(first=5), dict(first=True), dict(total=4),
+                       dict(episodes=1), dict(parent_anilist=990200), dict(number_from=2), dict(target_episode=1)):
+            with self.assertRaises(ValueError):
+                derive(config=dict(part,**change))
+        with self.assertRaises(ValueError):
+            derive(replace(item,area="CN"))
+        for entries in (urls[:-1], urls+[urls[-1]], urls[:4]+[urls[0]],
+                        urls[:4]+["第6集$https://cdn.invalid/6.m3u8"],
+                        urls[:4]+["第5集$https://cdn.invalid/3.m3u8?token=other"],
+                        urls[:4]+["第5集$https://127.0.0.1/5.m3u8"]):
+            with self.assertRaises(ValueError):
+                derive(replace(item,data=dict(item.data,vod_play_url="#".join(entries))))
+        with self.assertRaises(ValueError):
+            derive(replace(item,data=dict(vod_play_from="a$$$b",vod_play_url="#".join(urls[:3])
+                                          +"$$$"+"#".join(urls[3:]))))

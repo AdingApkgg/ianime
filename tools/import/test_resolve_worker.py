@@ -140,7 +140,8 @@ class ResolveTest(unittest.TestCase):
             self.execute("""INSERT INTO source_binding(source_id,provider,external_id,anilist_id)
                 VALUES (%s,%s,'1',991123)""", (source, source))
             for number, eid in enumerate(self.ids, 1):
-                url = f"https://fixture.invalid/{source}/{number}.mp4?token=abc"
+                host = "fixture.invalid" if not priority else f"{source}.invalid"
+                url = f"https://{host}/{source}/{number}.mp4?token=abc"
                 desc = {"links": [["mp4", url]], "priority": priority, "rule": {}, "hosts": []}
                 self.execute("""INSERT INTO source_candidate(source_id,episode_id,revision,descriptor)
                     VALUES (%s,%s,'v1',%s)""", (source, eid, Jsonb(desc)))
@@ -155,7 +156,7 @@ class ResolveTest(unittest.TestCase):
         for eid, providers in ((first, ("ci-res-a", "ci-legacy")), (second, ("ci-res-a", "ci-res-b"))):
             for sid in providers:
                 self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
-                    VALUES (%s,%s,%s,1,%s,'MP4')""", (eid, sid, sid, f"https://fixture.invalid/{eid}/{sid}"))
+                    VALUES (%s,%s,%s,1,%s,'MP4')""", (eid, sid, sid, f"https://{sid}.invalid/{eid}/{sid}"))
 
         def check():
             batch = [eid for eid in resolver.pending(self.db, False) if eid in self.ids]
@@ -350,6 +351,57 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(self.decode.call_count, 1)
         self.assertEqual(self.execute("SELECT last_error FROM source_candidate WHERE id=%s",
                                      (task.id,)).fetchone(), ("临时线路已过期或即将过期",))
+
+    @patch("webview.sniff")
+    def test_second_line_skips_duplicate_hosts_before_probe_budget(self, sniff):
+        first, second = self.ids
+        self.assertTrue(resolver.process(self.db, None, resolver.claim(self.db, first)))
+        task = resolver.claim(self.db, first)
+        task.cfg["site_hosts"] = ["fixture.invalid"]
+        task.rule["useWebview"] = True
+        task.episode["links"] = [["播放器", "https://fixture.invalid/player"]]
+        other = "https://different.invalid/independent.m3u8"
+        sniff.return_value = {**{f"https://fixture.invalid/{n}.m3u8": "HLS" for n in range(4)}, other: "HLS"}
+        self.decode.reset_mock()
+        self.assertTrue(resolver.process(self.db, None, task))
+        self.decode.assert_called_once_with(None, other, "HLS", 1200, None)
+        self.assertTrue(resolver.process(self.db, None, resolver.claim(self.db, second)))
+        self.assertIsNone(resolver.claim(self.db, first))
+
+    def test_same_site_film_alias_never_spends_a_decode(self):
+        eid, other = self.ids
+        self.assertTrue(resolver.process(self.db, None, resolver.claim(self.db, eid)))
+        self.assertTrue(resolver.process(self.db, None, resolver.claim(self.db, other)))
+        self.execute("UPDATE anime_source SET rule_name='ci-res-a-film' WHERE id='ci-res-b'")
+        self.assertEqual(resolver.claim(self.db, other).provider, "ci-res-c")
+        self.execute("""UPDATE source_candidate SET retry_at=now()+interval '1 hour'
+            WHERE episode_id=%s AND source_id='ci-res-c'""", (eid,))
+        self.decode.reset_mock()
+        task = resolver.claim(self.db, eid)
+        self.assertFalse(resolver.process(self.db, None, task))
+        self.decode.assert_not_called()
+        self.assertEqual(self.execute("""SELECT last_error,retry_at>=now()+interval '1 hour'
+            FROM source_candidate WHERE id=%s""", (task.id,)).fetchone(),
+            ("与已有线路共用来源或媒体主机", True))
+        self.assertIsNone(resolver.claim(self.db, eid))
+
+    def test_host_rechecked_at_publish_and_previous_lines_remain_renewable(self):
+        first = self.ids[0]
+        task = resolver.claim(self.db, first)
+        self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+            VALUES (%s,'ci-res-b','旧线',1,'https://fixture.invalid/legacy.mp4','MP4')""", (first,))
+        self.assertFalse(resolver.process(self.db, None, task))
+        self.assertEqual(self.execute("SELECT name FROM playable_line WHERE episode_id=%s",
+                                      (first,)).fetchall(), [("旧线",)])
+        self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality,expires_at)
+            VALUES (%s,'ci-res-c','旧备线',2,'https://fixture.invalid/older.mp4','MP4',
+                    now()+interval '10 minutes')""", (first,))
+        renewal = resolver.claim(self.db, first)
+        self.assertEqual(renewal.provider, "ci-res-c")
+        renewal.episode["links"] = [["旧备线", "https://fixture.invalid/older.mp4"]]
+        self.assertTrue(resolver.process(self.db, None, renewal))
+        self.assertEqual(self.execute("SELECT count(*) FROM playable_line WHERE episode_id=%s",
+                                      (first,)).fetchone(), (2,))
 
     def test_signed_alias_and_cross_episode_reuse(self):
         first, second = self.ids

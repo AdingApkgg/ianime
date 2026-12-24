@@ -116,7 +116,8 @@ class Tunnel(BaseHTTPRequestHandler):
             self.end_headers()
             peers = [self.connection, upstream]
             try:
-                while ready := select.select(peers, [], [], 15)[0]:
+                # 保持隧道的空闲上限长于目录页的 20 秒读取超时。
+                while ready := select.select(peers, [], [], 25 if self.server.proxy_url else 15)[0]:
                     for src in ready:
                         chunk = src.recv(65536)
                         if not chunk:

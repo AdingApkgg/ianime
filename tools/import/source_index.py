@@ -1,6 +1,7 @@
 """日漫目录增量同步。抓取游标、持久绑定和分集入口可独立重放，不在此处启动播放器。"""
 import argparse
 from collections import defaultdict
+from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -243,7 +244,7 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
         # 只允许逐条复核的单话条目。上游每组必须恰好一条，不能把合集的第一话移作他用。
         target = part["target_episode"]
         s = row["series"]
-        if (cfg["kind"] != "maccms" or cfg.get("single") or not pinned
+        if (cfg["kind"] != "maccms" or not pinned
                 or type(target) is not int or not 1 <= target <= row["max_episode"]
                 or type(total) is not int or total != 1 or "first" in part or "number_from" in part
                 or part.get("episodes") != row["max_episode"] or row["_identity"].get("episodes") != row["max_episode"]
@@ -387,28 +388,83 @@ def isolate(db, pid, external_id):
             (pid,external_id))
 
 
+def range_item(item, source, part, pin, parent_end):
+    """只复用完整连续的播放表，保留原集号交给 links_for 按已核准的范围切分。"""
+    total, first, count = part.get("total"), part.get("first"), part.get("episodes")
+    if (item.area not in ("日本", "JP", "Japan") or not item.year
+            or part.get("parent_anilist") in (None, pin[1]) or pin[5] != count
+            or any(type(n) is not int or n <= 0 for n in (total, first, count, parent_end))
+            or first <= parent_end or first + count - 1 > total
+            or any(k in part for k in ("number_from", "target_episode", "special_label", "feature_label"))):
+        raise ValueError("派生分集区间无效或与母条目重叠")
+    # 不允许不同播放组互补缺口，也不允许忽略无法识别的标签后重新计数。
+    raw = feed._play_groups(item)
+    groups = feed.roads(item, total, reject_overflow=True)
+    if not groups:
+        raise ValueError("派生来源缺少可用播放组")
+    # MacCMS 常同时返回网页播放器和 HLS。两组的编号都要完整，只有直链参与验播。
+    for entries in raw.values():
+        numbers = [re.fullmatch(kazumi.NUMBER, entry.partition("$")[0].strip()) for entry in entries]
+        if (len(numbers) != total or not all(numbers)
+                or {int(m[1]) for m in numbers} != set(range(1,total+1))):
+            raise ValueError("派生来源的播放组编号不完整")
+    paths = {}
+    for name, entries in groups:
+        if len(raw[name]) != total or len(entries) != total:
+            raise ValueError("派生来源的播放组集数不符")
+        seen = set()
+        for label, url in entries:
+            number = int(re.fullmatch(kazumi.NUMBER, label)[1])
+            path = url.partition("?")[0]
+            if number in seen or paths.setdefault(path, number) != number:
+                raise ValueError("派生来源重复集号或跨集重复地址")
+            seen.add(number)
+    revision = feed._revision(source, item.revision, pin, first, total, part["parent_anilist"])
+    return feed.FeedItem(source, item.title, item.year, item.area, item.updated, revision, item.data)
+
+
 def index_specials(db, pid):
-    """保留原剧绑定。只从已复核的同站正片中派生有独立身份的单话。"""
+    """保留原剧绑定，从同站正片派生有独立身份的特别篇或连续分集。"""
+    valid_ranges = set()
     for (provider, source), part in identity._PARTS.items():
-        if provider != pid or "special_label" not in part:
+        ranged = ":range:" in source
+        if provider != pid or not (ranged or "special_label" in part):
             continue
         pin = identity._PINS[provider, source]
-        origin, _, subject = source.partition(":special:")
-        if not origin.isdecimal() or subject != str(pin[0]) or pin[5] != 1:
-            raise ValueError("特别篇来源标识无效")
-        parent = db.execute("""SELECT p.title,p.year,p.revision,p.payload,p.status,b.anilist_id,a.enabled
+        origin, _, subject = source.partition(":range:" if ranged else ":special:")
+        if not origin.isdecimal() or subject != str(pin[0]) or (not ranged and pin[5] != 1):
+            if ranged:
+                isolate(db, pid, source)
+                continue
+            raise ValueError("派生来源标识无效")
+        parent = db.execute("""SELECT p.title,p.year,p.revision,p.payload,p.status,b.anilist_id,a.enabled,
+                (SELECT max(e.sort_order) FROM source_candidate c JOIN episode e ON e.id=c.episode_id
+                 WHERE c.source_id=b.source_id)
             FROM provider_item p JOIN source_binding b USING(provider,external_id)
             JOIN anime_source a ON a.id=b.source_id
+            JOIN series s ON s.slug=a.slug AND s.anilist_id=b.anilist_id AND s.country_code='JP'
             WHERE p.provider=%s AND p.external_id=%s""", (pid,origin)).fetchone()
         if not parent or parent[4] in ("new","retry"):
+            if ranged:
+                isolate(db, pid, source)
             continue
         try:
-            name, year, revision, payload, status, aid, enabled = parent
+            name, year, revision, payload, status, aid, enabled, parent_end = parent
             if (name != part["name"] or year != part.get("source_year",pin[2]) or status != "bound"
-                    or aid != part["parent_anilist"] or not enabled):
+                    or aid != part.get("parent_anilist") or not enabled):
                 raise ValueError("正片身份或状态不符")
-            item = feed.FeedItem(origin, name, year, revision=revision, **payload)
-            special = feed.special_item(item, part["special_label"], source, name, year)
+            if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+                raise ValueError("母条目缺少播放表")
+            item = feed.FeedItem(origin, name, year, payload.get("area"), payload.get("updated", ""),
+                                 revision, payload["data"])
+            if ranged:
+                if not parent_end:
+                    raise ValueError("母条目尚未完成分集绑定")
+                base = identity._PARTS.get((pid, origin), {})
+                parent_end = base.get("first", 1) - 1 + max(base.get("episodes", 0), parent_end)
+                special = range_item(item, source, part, pin, parent_end)
+            else:
+                special = feed.special_item(item, part["special_label"], source, name, year)
         except ValueError:
             isolate(db, pid, source)
             continue
@@ -420,19 +476,26 @@ def index_specials(db, pid):
                 FROM source_binding b WHERE p.provider=%s AND p.external_id=%s AND p.status='conflict'
                 AND (b.provider,b.external_id)=(p.provider,p.external_id) AND b.anilist_id=%s""",
                 (pid, source, pin[1]))
+        if ranged:
+            valid_ranges.add(source)
+    return valid_ranges
 
 
 def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     pid = cfg["id"]
-    if cfg["kind"] == "maccms":
-        index_specials(db, pid)
+    reviewed = [key for provider, key in identity._PINS if provider == pid and key.isdecimal()] if revisit else []
+    valid_ranges = index_specials(db, pid) if cfg["kind"] == "maccms" else set()
     pending = db.execute("""SELECT p.external_id,p.title,p.year,p.revision,p.payload,b.anilist_id
         FROM provider_item p LEFT JOIN source_binding b USING(provider,external_id)
-        WHERE p.provider=%s AND p.status IN ('new','retry','unmatched')
-        AND (p.retry_at<=now() OR (%s AND p.status='unmatched' AND b.source_id IS NULL))
-        ORDER BY b.anilist_id IS NULL, p.retry_at, p.external_id""", (pid,revisit)).fetchall()
+        WHERE p.provider=%s AND (
+            (p.status IN ('new','retry','unmatched') AND p.retry_at<=now())
+            OR (%s AND p.status='unmatched' AND b.source_id IS NULL)
+            OR (p.status IN ('conflict','retry') AND b.source_id IS NULL AND p.external_id=ANY(%s)))
+        ORDER BY b.anilist_id IS NULL, p.retry_at, p.external_id""", (pid,revisit,reviewed)).fetchall()
     skipped, matched = [], []
     for source, title, year, revision, payload, aid in pending:
+        if ":range:" in source and source not in valid_ranges:
+            continue
         if (pid,source) in identity._PINS:
             row = identity.reviewed_part(index,pid,source,title,year,
                                          check_detail=cfg["kind"] == "html" and bool(cfg.get("detail_xpath")))
@@ -453,7 +516,9 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
                 continue
         else:
             row = identity.match(index, title, year, check_detail=bool(cfg.get("detail_xpath")))
-        if not row or (cfg.get("single") and row["_identity"].get("episodes") != 1):
+        # 剧场版分类内也有逐话上映的 OVA，仅允许精确到站点 ID 的单集映射。
+        if not row or (cfg.get("single") and row["_identity"].get("episodes") != 1
+                       and "target_episode" not in identity._PARTS.get((pid,source), {})):
             skipped.append(("unmatched",pid,source))
             continue
         matched.append((row,feed.FeedItem(source,title,year,revision=revision,**payload),aid is None))
@@ -514,17 +579,23 @@ def collect(cfg, titles, index, args):
         if not db.execute("SELECT pg_try_advisory_lock(1095649615,hashtext(%s))",(pid,)).fetchone()[0]:
             return
         db.execute("INSERT INTO provider_cursor(provider) VALUES (%s) ON CONFLICT DO NOTHING",(pid,))
-        if db.execute("SELECT paused_until>now() FROM provider_cursor WHERE provider=%s",(pid,)).fetchone()[0]:
+        paused, error = db.execute("SELECT paused_until>now(),last_error FROM provider_cursor WHERE provider=%s",
+                                   (pid,)).fetchone()
+        # 回放本地已成功采集的分页不访问上游。保留网络退避、手动停用与 HTTP 拒绝。
+        offline = args.spool and cfg["kind"] == "maccms" and args.details == 0
+        if paused and not (offline and error in ("ValueError", "JSONDecodeError", "SSLError",
+                                                "ReadTimeout", "ConnectTimeout", "ProxyError")):
             return
         token = kazumi.site_proxy.set(proxy)
         try:
-            changes = scan(db,cfg,args.pages,args.spool)
+            with kazumi.catalog_session() if feed_proxy(cfg) and not args.spool else nullcontext():
+                changes = scan(db,cfg,args.pages,args.spool)
             bound = reconcile(db,cfg,titles,index,args.rules,args.details,args.revisit_unmatched)
             print(pid,"changed",changes,"indexed",bound,flush=True)
         except Exception as exc:
             if isinstance(exc, psycopg.Error):
                 raise
-            msg = str(exc)[:30] if blocked(exc) else type(exc).__name__
+            msg = str(exc) if re.fullmatch(r"来源 HTTP [0-9]{3}", str(exc)) else type(exc).__name__
             db.execute("""UPDATE provider_cursor SET
                 last_error=CASE WHEN paused_until>now() AND NOT %s THEN last_error ELSE %s END,
                 paused_until=greatest(paused_until,now()+%s*interval '1 minute')

@@ -45,6 +45,32 @@ def page(*rows, current="1", count=3):
 
 
 class FeedTest(unittest.TestCase):
+    @patch("kazumi.time.sleep")
+    @patch("kazumi.requests.Session")
+    def test_catalog_reuses_one_proxy_tunnel_and_only_retries_transport(self, factory, sleep):
+        session = factory.return_value.__enter__.return_value
+        response = session.request.return_value
+        response.__enter__.return_value.status_code = 200
+        response.__enter__.return_value.raw.read.return_value = b"ok"
+        fetch = lambda: kazumi.fetch(CMS["endpoint"], CMS["site_hosts"], proxy="http://127.0.0.1:3128")
+        with kazumi.catalog_session():
+            session.request.side_effect = [kazumi.requests.Timeout(), response, response]
+            self.assertEqual((fetch(), fetch()), ("ok", "ok"))
+            self.assertEqual(session.request.call_count, 3)
+            self.assertFalse(session.trust_env)
+            self.assertEqual(session.request.call_args.kwargs["proxies"], {"https":"http://127.0.0.1:3128"})
+            self.assertFalse(session.request.call_args.kwargs["allow_redirects"])
+            sleep.assert_called_once()
+            session.request.side_effect = None
+            response.__enter__.return_value.status_code = 403
+            with self.assertRaisesRegex(ValueError, "HTTP 403"):
+                fetch()
+            session.request.side_effect = kazumi.requests.exceptions.SSLError("CERTIFICATE_VERIFY_FAILED")
+            with self.assertRaises(kazumi.requests.exceptions.SSLError):
+                fetch()
+            self.assertEqual(session.request.call_count, 5)
+        self.assertIsNone(kazumi._catalog_session.get())
+
     def test_japanese_series_and_film_categories_use_the_same_source(self):
         providers = {p["id"]: p for p in feed.load_providers()}
         for key, tv, film in (("jjzy", 30, 37), ("ryzy", 30, 47), ("maotai", 31, 20)):
