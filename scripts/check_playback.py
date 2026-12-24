@@ -7,6 +7,8 @@ from urllib.request import urlopen
 
 from playwright.sync_api import sync_playwright, expect
 
+import check_catalog
+
 OUT = Path(os.environ["EVIDENCE"])
 WEB = os.environ["WEB_URL"]
 SHOW = "/anime/sea-train"
@@ -148,6 +150,8 @@ if __name__ == "__main__":
             check(browser, False)
             check(browser, True)
             slow_and_offline(browser)
+            check_catalog.run(browser)
+            assert not browser.contexts
         finally:
             browser.close()
     (OUT / "playback.json").write_text(json.dumps(results, indent=2))

@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import time
 from urllib.request import urlopen
 
-from playwright.sync_api import expect, sync_playwright
+from playwright.sync_api import expect
 
 
 def check(page, site, slug):
@@ -43,7 +43,7 @@ def check(page, site, slug):
         assert not errors, errors
 
 
-def main():
+def run(browser):
     port = str(int(os.environ["PORT"])+1)
     site = "http://127.0.0.1:"+port
     slug = "sea-train"
@@ -70,22 +70,15 @@ def main():
                     time.sleep(.1)
             else:
                 raise TimeoutError("三榜测试服务未就绪")
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch(chromium_sandbox=True)
-                try:
-                    context = browser.new_context()
-                    try:
-                        check(context.new_page(), site, slug)
-                    finally:
-                        context.close()
-                    assert not browser.contexts
-                finally:
-                    browser.close()
+            # 和播放验收共用浏览器，独立上下文只允许本地测试站和上方拦截的样例海报。
+            context = browser.new_context(service_workers="block")
+            try:
+                context.route("**/*", lambda route: route.continue_()
+                              if route.request.url.startswith(site+"/") else route.abort())
+                check(context.new_page(), site, slug)
+            finally:
+                context.close()
             print("三榜、排期、选集、简介检索、可播详情通过桌面与移动端检查")
         finally:
             server.terminate()
             server.wait(timeout=8)
-
-
-if __name__ == "__main__":
-    main()
