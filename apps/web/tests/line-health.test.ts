@@ -124,6 +124,9 @@ test("已验证的其他入口先于同一网络均加载失败的两条备线",
   const second = line("play.hhuus.com", 42);
   const independent = line("hn.bfvvs.com", 43);
   expect(nextLine([first, second, independent])).toBe(2);
+  expect(nextLine([line("svip.jijiplay18.com", 44), first, independent])).toBe(2);
+  expect(nextLine([line("v.gsuus.com", 45), first, independent])).toBe(2);
+  expect(nextLine([line("svip.jijiplay19.com", 46), independent])).toBe(0);
   expect(nextLine([first, second])).toBe(0);
   recordLine(second, false);
   expect(nextLine([first, second, independent])).toBe(1);

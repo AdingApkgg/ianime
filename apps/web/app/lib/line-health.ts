@@ -8,6 +8,7 @@ let preferredHost = "";
 // 这些主机在部分网络下拒绝播放或无法加载。仅对精确主机降权，用户本机的播放结果优先。
 const backupHosts = new Set([
   "svip.jijiplay14.com", "ukzyvod3.ukubf5.com", "play.hhuus.com", "1080p.huyall.com",
+  "svip.jijiplay18.com", "v.gsuus.com",
 ]);
 const initialErrors = new Set([
   "manifestLoadError", "manifestLoadTimeOut", "manifestParsingError", "manifestIncompatibleCodecsError",

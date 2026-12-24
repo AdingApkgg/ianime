@@ -369,7 +369,7 @@ class ResolveTest(unittest.TestCase):
 
     def test_two_region_limited_lines_need_an_independent_backup(self):
         first, second = self.ids
-        for eid, hosts in zip(self.ids, (resolver.REGIONAL[:2], resolver.REGIONAL[2:])):
+        for eid, hosts in zip(self.ids, (resolver.REGIONAL[:2], resolver.REGIONAL[2:4])):
             for sid, host in zip(("ci-res-a", "ci-res-b"), hosts):
                 self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
                     VALUES (%s,%s,%s,1,%s,'HLS')""", (eid, sid, sid, f"https://{host}/{eid}.m3u8"))
@@ -382,7 +382,7 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(self.execute("SELECT count(*) FROM playback_line WHERE episode_id=%s", (first,)).fetchone()[0], 3)
         task = resolver.claim(self.db, second)
         task.episode["links"] = [[str(i), f"https://{host}/duplicate.mp4"]
-                                 for i, host in enumerate(resolver.REGIONAL[2:])]
+                                 for i, host in enumerate(resolver.REGIONAL[2:4])]
         self.assertFalse(resolver.process(self.db, None, task))
         self.assertEqual(self.decode.call_count, 1)
 
