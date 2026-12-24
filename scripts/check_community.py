@@ -101,6 +101,25 @@ def run(browser, site, mobile, temp):
         assert sync.value.ok
         p.screenshot(path=out/(name+"-account.jpg"),quality=78)
         print(name,"registered, guest merged",flush=True)
+        # 在登录态返回前，追番不能写入另一份访客记录。
+        held=[]
+        p.route("**/api/user/me", lambda r:held.append(r))
+        visit(p,base)
+        for _ in range(100):
+            if held:break
+            p.wait_for_timeout(50)
+        assert held
+        mark=p.locator(".anime-sheet button[aria-pressed]").first
+        print("before profile, enabled",mark.is_enabled(),flush=True)
+        if mark.is_enabled():
+            before=p.evaluate('localStorage.getItem("ianime:library:v1")')
+            mark.click()
+            print("visitor record changed",before!=p.evaluate('localStorage.getItem("ianime:library:v1")'),flush=True)
+        ok=mark.is_disabled()
+        held[0].continue_()
+        p.unroute("**/api/user/me")
+        assert ok
+        expect(button(p,"已追番")).to_be_enabled()
         visit(p,episode)
         p.wait_for_function("()=>{const v=document.querySelector('video');return v&&v.videoWidth>0&&v.currentTime>0.5}",timeout=26000)
         p.locator("video").evaluate("v=>{v.pause();v.currentTime=6}")

@@ -1,7 +1,7 @@
 import { Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, Check, ExternalLink, Play, ListVideo, ArrowDownUp } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import { Link } from "react-router";
-import { clock, resumeEpisode, toggle, useLibrary, watchPath, type Detail, type Episode, type Series } from "../lib/library";
+import { clock, resumeEpisode, toggle, useAccount, useLibrary, watchPath, type Detail, type Episode, type Series } from "../lib/library";
 import { statusLabels } from "../lib/library-filters";
 import { timeLabel, weekdays } from "../lib/schedule";
 import type { subject } from "../lib/popular.server";
@@ -25,8 +25,9 @@ export function airing(series: Series) {
 }
 
 export function Follow({ slug }: {slug: string}) {
+  const {ready}=useAccount();
   const followed = useLibrary().follows.includes(slug);
-  return <button className="secondary" onClick={() => toggle(slug)} aria-pressed={followed}>
+  return <button className="secondary" disabled={!ready} aria-busy={!ready} onClick={() => toggle(slug)} aria-pressed={followed}>
     {followed ? <BookmarkCheck size={18}/> : <Bookmark size={18}/>}
     {followed ? "已追番" : "追番"}
   </button>;

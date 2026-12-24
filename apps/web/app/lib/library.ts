@@ -38,7 +38,8 @@ function local() {
   } catch { /* 存储不可用时只保存在内存。 */ }
   return guest;
 }
-const readLibrary=()=>account.user?cloud:local();
+// 身份确认前不显示访客历史，也不允许把登录用户的操作写到访客库。
+const readLibrary=()=>!account.ready?empty:account.user?cloud:local();
 export function useLibrary(){return useSyncExternalStore(subscribe,readLibrary,()=>empty);}
 export class ApiError extends Error {constructor(message:string,public status:number){super(message);}}
 export async function communityRequest<T>(path:string,body?:object,token?:string):Promise<T> {
@@ -123,6 +124,7 @@ export async function authenticate(path:string,body:object) {
   return data.recovery;
 }
 function write(c:Change) {
+  if (!account.ready) return;
   const value=applyChange(readLibrary(),c);
   if (account.user) {
     cloud=value;changes.push(c);update({status:"同步中"});

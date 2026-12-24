@@ -3,7 +3,7 @@ import {Heart,Mic2} from "lucide-react";
 import {PageIntro,Pagination} from "../components/discovery";
 import {Posters} from "../components/posters";
 import {castIndex,castTitles,collection,card} from "../lib/popular.server";
-import {mark,useLibrary} from "../lib/library";
+import {mark,useAccount,useLibrary} from "../lib/library";
 import {paginate} from "../lib/library-filters";
 import type {Route} from "./+types/cast";
 
@@ -23,6 +23,7 @@ export async function loader({params,request}:Route.LoaderArgs) {
 }
 export const meta=({loaderData:data}:Route.MetaArgs)=>[{title:(data && "name" in data ? data.name+" · 参演番剧":"声优索引")+" · iAnime"}];
 export default function Cast({loaderData:data}:Route.ComponentProps) {
+  const {ready}=useAccount();
   const following=useLibrary().cast;
   const [params]=useSearchParams();
   const to=(n:number)=>{
@@ -33,7 +34,7 @@ export default function Cast({loaderData:data}:Route.ComponentProps) {
   const pages=<Pagination page={data.page} pages={data.pages} to={to}/>;
   if ("name" in data) return <div className="wrap discovery">
     <PageIntro parent={["/cast","声优"]} title={data.name} hint={"收录 "+data.count+" 部参演番剧，按首播年份排列。"}>
-      <button className="secondary" aria-pressed={following.includes(data.name)} onClick={()=>mark("cast",data.name)}>
+      <button className="secondary" disabled={!ready} aria-pressed={following.includes(data.name)} onClick={()=>mark("cast",data.name)}>
         <Heart size={17}/>{following.includes(data.name)?"已关注":"关注声优"}
       </button>
     </PageIntro>

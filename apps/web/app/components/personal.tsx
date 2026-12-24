@@ -9,6 +9,7 @@ import {historyPath} from "../lib/library-filters";
 type Card=ReturnType<typeof card>;
 
 export function EpisodeActions({slug,episode,lines,title}:{slug:string;episode:string;lines:Line[];title:string}) {
+  const {ready}=useAccount();
   const path=watchPath(slug,episode);
   const lib=useLibrary();
   const [copied,setCopied]=useState(false);
@@ -19,10 +20,10 @@ export function EpisodeActions({slug,episode,lines,title}:{slug:string;episode:s
     catch {setAddress(location.href);}
   }
   return <div className="episode-actions">
-    <button aria-pressed={favorite} onClick={()=>mark("favorites",path)}>
+    <button disabled={!ready} aria-pressed={favorite} onClick={()=>mark("favorites",path)}>
       <Bookmark size={16} fill={favorite?"currentColor":"none"}/>{favorite?"已收藏":"收藏本集"}
     </button>
-    <button aria-pressed={liked} onClick={()=>mark("likes",path)}>
+    <button disabled={!ready} aria-pressed={liked} onClick={()=>mark("likes",path)}>
       <ThumbsUp size={16}/>{liked?"已赞":"点赞"}
     </button>
     <button onClick={share}>{copied?<Check size={16}/>:<Share2 size={16}/>}{copied?"链接已复制":"分享"}</button>
