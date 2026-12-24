@@ -172,12 +172,21 @@ export default function Account() {
               try{await communityRequest("push-test",{});setFeedback("");await refreshAccount();}
               catch(e){setFeedback(e instanceof Error?e.message:"测试失败");}
             })}>30 秒后测试通知</button>}
+          {worker&&subscribed&&<button disabled={busy} className="secondary" onClick={()=>void run(async()=>{
+            try {
+              await worker.showNotification("iAnime · 本机测试",{
+                body:"此通知由本机发出，用于检查系统通知权限。",tag:"ianime-local",data:{url:"/account"},
+              });
+              setFeedback("已调用本机通知，请查看系统通知栏。这次检查不经过远程推送服务。");
+            }catch{setFeedback("本机通知未能显示，请检查浏览器和系统的通知权限。");}
+          })}>检查本机通知</button>}
           {!!unread&&<button className="secondary" onClick={()=>void run(async()=>{setMessages(await communityRequest("inbox",{}));await refreshAccount();})}>全部已读</button>}
         </div>
         {device==="unavailable"&&<p>浏览器暂不支持推送。iPhone 或 iPad 请将网站添加到主屏幕，从图标打开后再登录。</p>}
         {device==="missing"&&<p>本站保留了订阅，但浏览器的订阅或通知权限已失效。</p>}
         {device==="error"&&<p>推送组件加载失败，请刷新页面后重试。</p>}
         <p role="status">{feedback || (pushTest && testNotes[pushTest.state])}</p>
+        {pushTest?.state==="accepted"&&<p>一分钟后仍未收到？先检查本机通知。如本机通知正常，可关闭推送再重新开启，重建此设备的订阅。</p>}
         {messages.map(m=><Link className="message-row" data-unread={!!m.unread} key={m.id} to={m.url}>
           {m.title}<small>{new Date(m.created).toLocaleDateString("zh-CN")}</small></Link>)}
         {!messages.length&&<p>暂无消息</p>}
