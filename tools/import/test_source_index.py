@@ -29,6 +29,31 @@ class RoutingTest(unittest.TestCase):
 
 
 class SingleEpisodeTest(unittest.TestCase):
+    def test_reviewed_arc_keeps_original_positions_and_exact_final_label(self):
+        cfg = dict(id="ci-feed", kind="maccms")
+        row = dict(id=1, series=dict(title="星之旅", anilist_id=2, year=2025),
+                   max_episode=11, _identity={"episodes": 11})
+        key = ("ci-feed", "7")
+        item = feed.FeedItem("7", "星之旅：新篇", 2025, "日本", "", "a", dict(vod_play_from="a"))
+        part = dict(total=3, target_first=9, final_suffix=True)
+        def read(*labels):
+            item.data["vod_play_url"] = "#".join(
+                f"{label}$https://cdn.invalid/{n}.mp4" for n,label in enumerate(labels))
+            return sync.links_for(cfg,item,row,{},new_binding=True)
+        labels = ["第1集","第2集","第3集完结"]
+        self.assertEqual(set(read(*labels)), {1,2})
+        pin = (1,2,2025,"星之旅",item.title,11)
+        with patch.dict(identity._PARTS,{key:part}), patch.dict(identity._PINS,{key:pin}):
+            self.assertEqual(set(read(*labels)), {9,10,11})
+            for invalid in (labels[1:], labels+["第4集"], labels[:2]+["第3集完结篇"],
+                            ["第1集完结","第2集","第3集"]):
+                with self.assertRaises(sync.Conflict):
+                    read(*invalid)
+            for offset in (0,10,True):
+                part["target_first"]=offset
+                with self.assertRaises(sync.Conflict):
+                    read(*labels)
+
     def test_new_binding_checks_full_season_before_truncation(self):
         cfg = dict(id="ci-feed", kind="maccms")
         row = dict(max_episode=2, _identity={"episodes": 2})

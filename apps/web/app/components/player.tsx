@@ -224,7 +224,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       </I18nProvider>
       {error && <div className="failed" role="alert">
         <p>所有线路暂时不可用</p>
-        <button className="primary" onClick={() => restart(0)}><RotateCcw size={16}/>重试</button>
+        <button className="primary" onClick={() => restart(nextLine(lines))}><RotateCcw size={16}/>重试</button>
       </div>}
     </div>
     <div className="sources">

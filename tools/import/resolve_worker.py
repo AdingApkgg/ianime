@@ -76,6 +76,7 @@ BACKGROUND = """ AND c.requested_at IS NULL AND NOT EXISTS (
 BACKGROUND_BATCH = """
     WITH states AS (""" + LINE_STATE + """), lines AS (
         SELECT episode_id, count(DISTINCT owner) FILTER (WHERE live) AS total,
+            bool_and(host='svip.jijiplay14.com') FILTER (WHERE live) AS needs_backup,
             array_agg(sid) FILTER (WHERE NOT enabled OR (live AND NOT expiring)) AS skip_ids,
             array_agg(site) FILTER (WHERE NOT enabled OR (live AND NOT expiring)) AS skip_sites,
             array_agg(sid) FILTER (WHERE live AND expiring) AS refresh_ids,
@@ -83,6 +84,7 @@ BACKGROUND_BATCH = """
         FROM states GROUP BY episode_id
     ), pool AS (
         SELECT e.id,e.sort_order,d.position,c.attempts,b.provider,coalesce(lines.total,0) AS total,
+            coalesce(lines.needs_backup,false) AS needs_backup,
             coalesce(a.id=ANY(lines.refresh_ids) OR b.provider=ANY(lines.refresh_sites),false) AS refresh
         """ + CANDIDATES + """
         LEFT JOIN directory_title d ON d.slug=s.slug
@@ -92,7 +94,7 @@ BACKGROUND_BATCH = """
     )
     SELECT id FROM pool WHERE total<2 OR refresh
     GROUP BY id,sort_order,position,total
-    ORDER BY bool_or(refresh) DESC, min(attempts),
+    ORDER BY bool_or(refresh) DESC, min(attempts), bool_or(needs_backup) DESC,
         (sort_order-1)/4, max(coalesce((%s::jsonb->>provider)::float8,0.5))<0.25,
         sort_order,total,position NULLS LAST,id LIMIT 256
 """
@@ -175,6 +177,13 @@ class Health:
             failures = self.failures.get(host, {})
             return len(failures) < 3 or max(failures.values()) <= time.monotonic()-900
 
+    def paused_hosts(self):
+        # 在领取前避开已暂停的单条直链。多入口与动态页面仍逐条交给 resolve 判断。
+        with self.lock:
+            threshold = time.monotonic()-900
+            return self.excluded | {host for host, failures in self.failures.items()
+                                    if len(failures) >= 3 and max(failures.values()) > threshold}
+
     def record(self, task, report, published, result):
         with self.lock:
             # 越近的真实播放结果权重越大，避免历史大样本让刚恢复的站点长时间排在末尾。
@@ -236,26 +245,37 @@ def pending(db, demand, rates=None):
     return [row[0] for row in rows]
 
 
-def claim(db, eid, demand=False, rates=None):
+def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
     with db.transaction():
         # 多个进程也只能给同集发一张租约。先锁分集，再用新快照检查其他来源的租约。
         if not db.execute("SELECT id FROM episode WHERE id=%s FOR UPDATE SKIP LOCKED", (eid,)).fetchone():
             return None
         lease = uuid4().hex
+        # 同一个绑定已有多集时长偏差时优先试别站。可播记录能抵消惩罚，
+        # 单一候选、续期和后续重试仍有机会，不改变任何分集校验或发布条件。
         row = db.execute("""WITH chosen AS (
             SELECT c.id,c.revision,c.descriptor,b.provider,a.id AS sid,a.name,a.kind,
                    s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid
             """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND) + """
               AND c.episode_id=%s
             ORDER BY coalesce(lines.refresh,false) DESC, coalesce(lines.avoid='*',false),
+                CASE WHEN a.kind='maccms' AND jsonb_array_length(c.descriptor->'links')=1 THEN
+                    coalesce(lower(substring(c.descriptor#>>'{links,0,1}' FROM '^https://([^/:?#]+)'))
+                             =ANY(%s::text[]),false) ELSE false END,
                 coalesce(c.last_error=ANY(%s),false),
+                EXISTS (SELECT 1 FROM source_candidate bad
+                    WHERE bad.source_id=c.source_id AND bad.active AND bad.episode_id<>c.episode_id
+                    AND bad.last_error='视频时长不符' OFFSET 1)
+                AND NOT EXISTS (SELECT 1 FROM source_candidate good
+                    WHERE good.source_id=c.source_id AND good.active AND good.resolved_at IS NOT NULL
+                    AND good.last_error IS NULL),
                 coalesce((%s::jsonb->>b.provider)::float8,0.5) DESC, c.attempts,
                 (c.descriptor->>'priority')::int, c.id
             LIMIT 1 FOR UPDATE OF c SKIP LOCKED
         )
         UPDATE source_candidate AS target SET lease_id=%s,lease_until=now()+interval '10 minutes'
         FROM chosen WHERE target.id=chosen.id RETURNING chosen.*""",
-            (eid, list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
+            (eid, list(paused_hosts), list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
         if not row:
             return None
         cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration, avoid = row
@@ -439,7 +459,7 @@ class Queue:
                 eid = self.ids.popleft()
             # PostgreSQL 分集锁负责互斥，其他线程可同时领取不同分集。
             scores = rates if self.demand else self.health.background_rates(rates)
-            task = claim(db, eid, self.demand, scores)
+            task = claim(db, eid, self.demand, scores, paused_hosts=self.health.paused_hosts())
             if task:
                 return task
 

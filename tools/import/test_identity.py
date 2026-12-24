@@ -31,6 +31,8 @@ class IdentityTest(unittest.TestCase):
                 if "target_episode" in part:
                     self.assertEqual(part["total"], 1)
                     self.assertTrue(1 <= part["target_episode"] <= part["episodes"])
+                elif "target_first" in part:
+                    self.assertTrue(1 <= part["target_first"] <= part["episodes"]-part["total"]+1)
                 else:
                     self.assertLessEqual(part.get("first", 1) + part["episodes"] - 1,
                                          part.get("total", part["episodes"]))
@@ -115,6 +117,42 @@ class IdentityTest(unittest.TestCase):
                 names = identity.index([record], [row])
                 self.assertIs(identity.match(names, row["title"], year), record)
                 self.assertIsNone(identity.match(names, row["title"]))
+
+    def test_release_minutes_require_exact_identity_and_explicit_null(self):
+        for bgm, aid, native, fmt, total, aired, minutes in (
+            (208829, 202390, "ガールズ＆パンツァー 最終章 第5話", "MOVIE", 1, 1, 55),
+            (590553, 199594, "てつりょー！meet with 鉄道むすめ", "TV", 12, 11, 24),
+            (612608, 203275, "デモンズ・クレスト", "ONA", None, 8, 25),
+            (621073, 205896, "信者ゼロの女神サマと始める異世界攻略", "TV", None, 11, 24),
+        ):
+            with self.subTest(bangumi=bgm):
+                row = identity.reviewed(dict(ROW, id=bgm, slug=f"bgm-{bgm}", year=2026,
+                                             native=native, title=native, anilist=None if bgm == 208829 else aid))
+                media = dict(MEDIA, id=aid, format=fmt, title={"native": native}, startDate={"year": 2026},
+                             duration=None, episodes=total)
+                if fmt != "MOVIE":
+                    media.update(status="RELEASING", nextAiringEpisode={"episode": aired+1})
+                    self.assertIsNone(identity.candidate(row, dict(media, nextAiringEpisode=None)))
+                    self.assertIsNone(identity.candidate(row, dict(media, nextAiringEpisode={"episode": 1})))
+                else:
+                    self.assertIsNone(identity.candidate(row, dict(media, episodes=2)))
+                record = identity.candidate(row, media)
+                self.assertEqual(record["max_episode"], aired)
+                self.assertEqual(record["_identity"]["duration"], minutes)
+                self.assertTrue(record["_identity"]["_duration_source"].startswith("https://"))
+                self.assertIsNone(media["duration"])
+                self.assertNotIn("_duration_source", media)
+                updated = dict(media, duration=minutes+1)
+                self.assertIs(identity.candidate(row, updated)["_identity"], updated)
+                self.assertIsNone(identity.candidate(row, {k:v for k,v in media.items() if k != "duration"}))
+                for change in (dict(duration=0), dict(duration=""), dict(status="NOT_YET_RELEASED"),
+                               dict(countryOfOrigin="CN"), dict(isAdult=True), dict(isAdult=None),
+                               dict(format="SPECIAL"), dict(title={"native": native+" "})):
+                    self.assertIsNone(identity.candidate(row, dict(media, **change)))
+                self.assertIsNone(identity.candidate(dict(row, id=bgm+1), media))
+                self.assertIsNone(identity.candidate(dict(row, native=native+" "), media))
+                self.assertIsNone(identity.candidate(dict(row, anilist=aid+1), dict(media, id=aid+1)))
+                self.assertIsNone(identity.candidate(dict(row, year=2025), dict(media, startDate={"year": 2025})))
 
     def test_reviewed_release_dates_do_not_change_provider_year(self):
         for bgm, aid, year, release, episodes in (

@@ -77,6 +77,10 @@ journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
 
 身份复核分三处。identity_links.json 按 Bangumi ID、旧映射、首播年和原名修正错季或漏填的 AniList ID，保留原始榜单。title_equivalents.json 核对已唯一映射的两侧完整原名和作品形式。provider_aliases.json 为同一对 ID、年份和标题补充站点译名，使用时还要校验年份。已有绑定一旦冲突会冻结解析，保留之前已验播的线路。
 
+AniList 明确返回空时长时，只有双侧 ID、日文原名、首播年、类型都一致的条目可以使用 `identity._RELEASE_MINUTES` 中有发行方或影院出处的时长。保留原始响应，仍须通过日本产地、分级、已播集数和逐集解码校验。
+
+对于独立发行的篇章，`target_first` 指定其在站内的起始集号，`total` 是来源篇章完整集数。例如[《怪》的化猫篇从第 9 集开始](https://lineup.toei-anim.co.jp/ja/tv/ayakashi/episode/9/)，只填第 9–11 集。仅对指定来源 ID 使用 `final_suffix` 接受“第 N 集完结”，其中 N 必须等于核定总集数。[游戏王 ZEXAL II](https://www.tv-tokyo.co.jp/anime/yugioh-zexal/episodes/episodes07/) 从第 74 集起算，[THE BIG-O](https://www.sunrise-inc.co.jp/work/detail.php?cid=74) 取前 13 集，[1993 年 JOJO OVA](https://www.cdjournal.com/news/-/14438) 对应合集第 8–13 集。[为美好的世界献上祝福 OAD](https://animestore.docomo.ne.jp/animestore/CQ/notice-4351) 对应第一季第 11 集。
+
 已绑定的正片后面如果连续收录独立 OVA，可用 `原始ID:range:目标BangumiID` 配合 `parent_anilist`、`first`、`total` 和 `episodes`。先核对母条目开启状态、来源、标题、地区、年份和正片范围，再逐组检查完整编号，缺集或重号会隔离派生条目。各个分段必须互不重叠。逐话发行的剧场版可用单条目 `target_episode` 指定集号，站点重新合并时自动隔离。不同片长按 `duration_seconds` 逐集记录，例如[《鲁邦三世 PART4》日播正片](https://www.b-ch.com/titles/5440/001)每集约 23 分钟。
 
 分割放送可在 `provider_aliases.json` 的 `parts` 中记录核实过的提供方条目 ID、站点原始标题和集数。对核实过的合集，`total` 表示源站完整集数，`first` 指定本站第一集在合集里的位置。例如 [飙马野郎](https://jojo-portal.com/news/anime/598/) 的合并版第 2 至 12 集对应第二、三赛段。要求完整集序，任一集缺失或增加都会触发隔离。条目 ID 专用的标题不自动加入通用别名。
@@ -95,5 +99,6 @@ journalctl --user -u ianime-collect.service -u ianime-resolver.service -n 40
 - 解析器保留一个按需线程，默认另有两个后台线程。Arch 设置 `IANIME_WARM_THREADS=8`，对应的 systemd 资源上限见 [服务文件](ianime-resolver.service)。分集锁允许不同集并发，点播请求优先。后台轮转补齐缺集、第二条独立线路和临期链接。不同查询串、同一媒体路径不会计作两条线路。解码失败不覆盖旧线路，禁止访问或限流时单源退避。
 - 首次绑定时，如果站点的正片编号超出已核定集数，先隔离待复核。只有按站点 ID 和总集数确认的分段才能映射到指定范围，例如《排球少年》第四季前 13 集。已绑定的来源保持原有映射。
 - 后台每批先按集汇总可用线路，再选出 256 集。领单和发布时重新校验租约、来源、集数及线路。对同一来源并发降权，优先复用该绑定上次成功的入口名。每集仍独立解码，同一次验播中相同的媒体地址仅试一次，签名变化后重验。连续两次时长不符退避 6 小时，第三次起退避 24 小时，入口修订后重置。
+- 在同一绑定有两集以上时长异常且没有成功样本时，先试其他来源。静音验播页用两倍速，首帧及跳转后的解码、时间推进和片长均需通过。播放器保留用户播放速度。对部分网络拒绝的吉吉主机，后台优先给只有这一条线路的分集补线，前端优先本标签页已播成功的主机，仍可手动选择吉吉。官方频道外链按作品 ID、年份和 slug 单独展示，不计入站内验播。
 - 解析器按近期验播成功率调整站点顺序。同一媒体域名在 15 分钟内连续出现三个不同分集解码失败或超时，暂停尝试该域名 15 分钟。可用 IANIME_EXCLUDE_MEDIA_HOSTS 显式排除媒体域名，逗号分隔，设为空字符串清除默认排除项。IANIME_PROBE_ORIGIN 指定模拟播放页的公开站点根地址，包含结尾的斜杠，部署到其他域名时一并调整。
 - 核对覆盖时分别统计 indexed_episode、playable_episode 和 playable_line。分集候选数只能说明已找到入口。检查管理端下架状态、公开目录、实际视频播放进度和切换线路。升级可保留原版本目录和 PostgreSQL 备份。遇到问题先停止新采集器，回退 Web 时保留能识别新迁移的 API。切勿直接让旧 SQLx 二进制连接有未知迁移的库，或用旧备份覆盖新增数据。

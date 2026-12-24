@@ -227,6 +227,8 @@ def decode(browser, link, kind, duration, hosts=None):
             } else {
                 v.src=url;
             }
+            // 只对静音验播页加速。两处都要实际解码并推进，线上播放器速度不变。
+            v.defaultPlaybackRate = v.playbackRate = 2;
             v.play().catch(()=>window.failed=true);
         }""", [link, kind])
         try:

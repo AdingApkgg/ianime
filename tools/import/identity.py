@@ -47,6 +47,18 @@ _DURATIONS = {
     (i["id"], i["anilist"], i["year"], i["title"]): i["duration_seconds"]
     for i in _ALIASES if "duration_seconds" in i
 }
+# 发行方或放映影院标注的单集分钟数。只补 AniList 明确返回 null 的字段，
+# 两边的日文原名和年份必须逐字一致。分集特例仍单独按 _DURATIONS 处理。
+_RELEASE_MINUTES = {
+    (208829, 202390, 2026, "MOVIE", "ガールズ＆パンツァー 最終章 第5話"):
+        (55, "https://www.aeoncinema.com/cinema2/all/movie/1014649/"),
+    (590553, 199594, 2026, "TV", "てつりょー！meet with 鉄道むすめ"):
+        (24, "https://www.b-ch.com/titles/9967/"),
+    (612608, 203275, 2026, "ONA", "デモンズ・クレスト"):
+        (25, "https://www.primevideo.com/detail/0J35D20PPSSNACER7Z6BEAHQFW"),
+    (621073, 205896, 2026, "TV", "信者ゼロの女神サマと始める異世界攻略"):
+        (24, "https://www.b-ch.com/titles/9914/"),
+}
 _LINKS = {e["bangumi"]: e for e in json.loads(Path(__file__).with_name("identity_links.json").read_bytes())}
 
 
@@ -172,7 +184,6 @@ def candidate(row, item):
             or item["id"] != row["anilist"] or item.get("type", "ANIME") != "ANIME"
             or item.get("countryOfOrigin") != "JP" or item.get("isAdult") is not False
             or item.get("status") not in ("FINISHED", "RELEASING")
-            or not _positive(item.get("duration"))
             or not media_year or (item.get("startDate") or {}).get("year") != media_year):
         return None
     title = item.get("title") or {}
@@ -186,6 +197,12 @@ def candidate(row, item):
             return None
         total = min(total, upcoming-1) if _positive(total) else upcoming-1
     if not _positive(total):
+        return None
+    if "duration" in item and item["duration"] is None and row["native"] == native and row["year"] == media_year:
+        release = _RELEASE_MINUTES.get((row["id"], item["id"], media_year, item.get("format"), native))
+        if release:
+            item = dict(item, duration=release[0], _duration_source=release[1])
+    if not _positive(item.get("duration")):
         return None
     series = dict(slug=row["slug"], anilist_id=item["id"], title=row["title"],
                   native_title=native, year=row["year"], tags=["日漫", *row["tags"]],

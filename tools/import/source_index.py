@@ -240,6 +240,18 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
     start = part.get("first", 1)
     total = part.get("total", row["max_episode"])
     number_from = part.get("number_from", 1)
+    if "target_first" in part:
+        # 短篇单独收录时，只填入它在原版中的位置，不能扩成整季。
+        target_first = part["target_first"]
+        series = row["series"]
+        if (cfg["kind"] != "maccms" or not pinned or "first" in part or "target_episode" in part
+                or type(total) is not int or type(target_first) is not int
+                or not 1 <= total <= row["max_episode"] or not 1 <= target_first <= row["max_episode"]-total+1
+                or item.year != part.get("source_year", series["year"])
+                or row["_identity"].get("episodes") != row["max_episode"]
+                or identity._PINS[key] != (row["id"], series["anilist_id"], series["year"], series["title"],
+                                           item.title, row["max_episode"])):
+            raise Conflict("篇章区间与复核记录不符")
     if "target_episode" in part:
         # 只允许逐条复核的单话条目。上游每组必须恰好一条，不能把合集的第一话移作他用。
         target = part["target_episode"]
@@ -275,6 +287,7 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
                 limit = 999999
         # 首次绑定不能先截短合集再当作单季。保留已核定的范围映射与旧绑定。
         groups = feed.roads(item, limit, feature_label=part.get("feature_label"),
+                            final_number=total if pinned and part.get("final_suffix") else None,
                             reject_overflow=bool(new_binding and not pinned and row["_identity"].get("episodes")))
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
                    for name, group in groups for label, url in group)
@@ -288,6 +301,10 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
         if 1 <= number <= total and public_url(url) and (name, url) not in links[number]:
             links[number].append((name, url))
     if pinned:
+        if "target_first" in part:
+            if len(links) != total:
+                raise Conflict("独立篇章集数不符")
+            return {target_first+n-1: links[n] for n in range(1, total+1)}
         if "target_episode" in part:
             if set(links) != {1}:
                 raise Conflict("单话条目缺少唯一正片")

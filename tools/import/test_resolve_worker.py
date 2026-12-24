@@ -20,7 +20,7 @@ class HealthTest(unittest.TestCase):
         warm.health.rates = {"busy": .9, "idle": .8, "unhealthy": .2}
         warm.ids.append(1)
         demand.ids.append(2)
-        with patch("resolve_worker.claim", side_effect=lambda db, eid, demand, rates: rates):
+        with patch("resolve_worker.claim", side_effect=lambda db, eid, demand, rates, **kw: rates):
             with self.assertRaises(RuntimeError), warm.health.probing("busy"):
                 rates = warm.take(None)
                 self.assertLess(rates["busy"], rates["idle"])
@@ -46,7 +46,7 @@ class HealthTest(unittest.TestCase):
         queue.ids.extend((1, 2))
         both = Barrier(2)
 
-        def claim(db, eid, demand, rates):
+        def claim(db, eid, demand, rates, **kw):
             both.wait(timeout=2)
             return eid
 
@@ -328,6 +328,44 @@ class ResolveTest(unittest.TestCase):
         self.execute("UPDATE source_candidate SET retry_at=now() WHERE id=%s", (retry.id,))
         self.assertEqual(resolver.claim(self.db, first, rates=rates).provider, "ci-res-b")
         self.assertEqual(resolver.claim(self.db, second, rates=rates).provider, "ci-res-c")
+
+    def test_sole_region_limited_line_gets_backup_before_other_fresh_work(self):
+        first, second = self.ids
+        def pending():
+            return [eid for eid in resolver.pending(self.db, False) if eid in self.ids]
+        self.assertEqual(pending(), [first, second])
+        self.execute("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+            VALUES (%s,'ci-res-a','a',1,'https://svip.jijiplay14.com/test.m3u8','HLS')""", (second,))
+        self.assertEqual(pending(), [second, first])
+        self.execute("UPDATE source_candidate SET attempts=1 WHERE episode_id=%s", (second,))
+        self.assertEqual(pending(), [first, second])
+
+    def test_single_paused_direct_link_loses_to_live_alternative(self):
+        first, second = self.ids
+        rates = {"ci-res-a": .95, "ci-res-b": .65, "ci-res-c": .25}
+        paused = {"fixture.invalid"}
+        self.assertEqual(resolver.claim(self.db, first, rates=rates, paused_hosts=paused).provider, "ci-res-b")
+        self.execute("""UPDATE source_candidate SET descriptor=jsonb_set(descriptor,'{links}',
+            (descriptor->'links') || '[["backup","https://other.invalid/stream.m3u8"]]'::jsonb)
+            WHERE source_id='ci-res-a' AND episode_id=%s""", (second,))
+        self.assertEqual(resolver.claim(self.db, second, rates=rates, paused_hosts=paused).provider, "ci-res-a")
+
+    def test_duration_penalty_scoped_to_binding_and_requires_two_other_episodes(self):
+        first, second = self.ids
+        rates = {"ci-res-a": .95, "ci-res-b": .65, "ci-res-c": .25}
+        self.execute("""UPDATE source_candidate SET last_error='视频时长不符'
+            WHERE source_id='ci-res-a' AND episode_id=%s""", (second,))
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(resolver.claim(self.db, first, rates=rates).provider, "ci-res-a")
+        other, = self.execute("""INSERT INTO episode(series_id,episode_key,sort_order,label,title,synopsis,
+            thumbnail,duration_seconds,published)
+            VALUES (%s,'3',3,'3','3','简介','poster',1200,true) RETURNING id""", (self.series,)).fetchone()
+        self.execute("""INSERT INTO source_candidate(source_id,episode_id,revision,descriptor,last_error)
+            VALUES ('ci-res-a',%s,'v1','{}','视频时长不符')""", (other,))
+        with self.db.transaction(force_rollback=True):
+            self.assertEqual(resolver.claim(self.db, first, rates=rates).provider, "ci-res-b")
+        self.execute("UPDATE source_candidate SET active=false WHERE episode_id=%s AND source_id<>'ci-res-a'", (first,))
+        self.assertEqual(resolver.claim(self.db, first, rates=rates).provider, "ci-res-a")
 
     def test_requested_episode_cannot_be_taken_from_stale_background_batch(self):
         first = self.ids[0]

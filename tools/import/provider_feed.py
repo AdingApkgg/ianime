@@ -227,7 +227,7 @@ def special_item(item, label, source, title, year):
     return FeedItem(source, title, year, item.area, item.updated, revision, data)
 
 
-def roads(item, max_episode, *, feature_label=None, reject_overflow=False):
+def roads(item, max_episode, *, feature_label=None, reject_overflow=False, final_number=None):
     """只读 MacCMS 详情自带的正片直链。整季上限由已核对的作品身份提供。"""
     if type(max_episode) is not int or max_episode < 1:
         raise ValueError("无效的作品集数")
@@ -237,6 +237,9 @@ def roads(item, max_episode, *, feature_label=None, reject_overflow=False):
         for entry in entries:
             label, _, link = entry.partition("$")
             label = "".join(unicodedata.normalize("NFKC", label).split())
+            # 仅接受精确复核的末集号，不能把“完结篇”等独立条目当成正片。
+            if final_number and label == f"第{final_number}集完结":
+                label = f"第{final_number}集"
             if max_episode == 1 and len(entries) == 1:
                 if (_FEATURE.fullmatch(label) or (feature_label and label == feature_label)
                         or (_year(item.year) and label == f"剧场版{item.year}")):

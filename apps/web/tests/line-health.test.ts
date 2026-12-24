@@ -48,3 +48,30 @@ test("所有线路降权仍有兜底，每轮尝试有上限，字节镜像独�
     lines.forEach(item => recordLine(item, false));
   }
 });
+
+test("吉吉已知拒绝清单的主机仍可单独起播、手选或兜底", () => {
+  const jj = line("svip.jijiplay14.com", 10);
+  const backup = line("alternative.invalid", 11);
+  const lines = [jj, backup];
+  expect(nextLine(lines)).toBe(1);
+  expect(nextLine([jj])).toBe(0);
+  expect(nextLine(lines, new Set([1]))).toBe(0);
+  expect(nextLine([line("svip.jijiplay14.com.example.invalid", 12), backup])).toBe(0);
+  recordLine(jj, false);
+  expect(nextLine([backup, line("svip.jijiplay14.com", 13)])).toBe(1);
+  recordLine(jj, true);
+  expect(nextLine(lines)).toBe(1);
+  expect(nextLine(lines, new Set([0]))).toBe(1);
+  expect(nextLine(lines, new Set([0, 1]))).toBe(-1);
+});
+
+test("切集沿用上次播放成功的主机，失败仅影响本机，其他备线保持顺序", () => {
+  const lines = [line("one.invalid", 21), line("two.invalid", 22), line("three.invalid", 23)];
+  recordLine(line("two.invalid", 20), false);
+  expect(nextLine(lines)).toBe(1);
+  recordLine(lines[0], true);
+  expect(nextLine(lines)).toBe(1);
+  recordLine(lines[1], true);
+  expect(nextLine(lines)).toBe(2);
+  expect(nextLine(lines, new Set([1, 2]))).toBe(0);
+});
