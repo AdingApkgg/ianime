@@ -35,6 +35,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Verify account persistence in production Compose
+        env:
+          RELEASE: test
+          POSTGRES_PASSWORD: ci_placeholder
+          IANIME_ADMIN_TOKEN: ci_placeholder
+        run: |
+          docker compose -f deploy/compose.yaml config --format json | python3 -c '
+          import json, sys, pathlib
+          web = json.load(sys.stdin)["services"]["web"]
+          store = pathlib.Path(web["environment"]["IANIME_USERS"])
+          mounts = [v for v in web["volumes"] if v["target"] == str(store.parent)]
+          assert len(mounts) == 1 and not mounts[0].get("read_only") and web["read_only"]
+          assert mounts[0]["type"] == "bind" and pathlib.Path(mounts[0]["source"]) == pathlib.Path("deploy/users").resolve()'
       - uses: actions/setup-node@v7
         with:
           node-version: "24"

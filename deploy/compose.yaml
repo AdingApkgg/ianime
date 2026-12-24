@@ -50,6 +50,11 @@ services:
     volumes:
       - ./releases/${RELEASE:?}/web:/app:ro
       - ./releases/${RELEASE:?}/popular.json:/data/popular.json:ro
+      - type: bind
+        source: ./users
+        target: /state
+        bind:
+          create_host_path: false
     command: ["bun", "server.ts"]
     environment:
       NODE_ENV: production
