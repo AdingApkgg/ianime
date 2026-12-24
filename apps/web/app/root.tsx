@@ -1,19 +1,23 @@
+import {useEffect} from "react";
+import {bootstrap} from "./lib/library";
 import { Header, Footer } from "./components/site-nav";
 import { Links, Meta, Outlet, Scripts, ScrollRestoration, isRouteErrorResponse, useMatches } from "react-router";
 import type { Route } from "./+types/root";
 import "./style.css";
 import "./discovery.css";
+import "./community.css";
 
 export function Layout({ children }: { children: React.ReactNode }) {
   return <html lang="zh-CN"><head>
     <meta charSet="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="theme-color" content="#0c0d12" />
-    <link rel="icon" href="/mark.svg" /><Meta /><Links />
+    <link rel="manifest" href="/manifest.webmanifest"/><link rel="icon" href="/mark.svg" /><Meta /><Links />
   </head><body>{children}<ScrollRestoration /><Scripts /></body></html>;
 }
 
 export default function App() {
+  useEffect(bootstrap,[]);
   const data=useMatches().at(-1)?.loaderData;
   const offline=data && typeof data==="object" && "offline" in data && data.offline===true;
   return <><Header /><main>

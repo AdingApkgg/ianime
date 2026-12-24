@@ -1,0 +1,224 @@
+"""隔离验收独立账号、评论、推送显示和离线下载。禁止连接线上 API 或用户库。"""
+import json
+import os
+import secrets
+import subprocess
+import threading
+import time
+import zipfile
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from urllib.request import urlopen
+
+from playwright.sync_api import sync_playwright, expect
+
+out = Path(os.environ.get("EVIDENCE", "verification")).resolve()
+out.mkdir(parents=True, exist_ok=True)
+slug = "sea-train"
+base = "/anime/"+slug
+episode = base+"/1"
+admin = secrets.token_urlsafe()
+series = dict(slug=slug, title="海风列车", year=2026, tags=["日漫"], episode_count=2, total_episodes=2,
+              latest_episode=2, artwork="/mark.svg", synopsis="测试用静音短片")
+episodes = [dict(episode_key=str(i), label=f"第 {i} 集", title="海风列车", thumbnail="/mark.svg",
+                 synopsis="", duration_seconds=20) for i in (1, 2)]
+lines = [dict(id=i, manifest="/media/"+f, quality=q, name=f"线路 {i}")
+         for i, f, q in ((1, "index.m3u8", "HLS"), (2, "clip.mp4", "MP4"))]
+
+
+class Api(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        path = self.path
+        kind = "application/json"
+        if path.startswith("/media/") and Path(path).name in files:
+            file = media/Path(path).name
+            kind = {".mp4":"video/mp4",".ts":"video/mp2t",".m3u8":"application/vnd.apple.mpegurl"}[file.suffix]
+            data = file.read_bytes()
+        else:
+            if path == "/api/admin/stats" and self.headers.get("Authorization") == "Bearer "+admin:
+                value = {}
+            elif path == "/api/v1/series":
+                value = [series]
+            elif path.endswith("/indexed"):
+                value = []
+            elif path == "/api/v1/series/"+slug:
+                value = dict(series=series, episodes=episodes)
+            elif path.endswith("/lines"):
+                value = lines
+            else:
+                return self.send_error(404)
+            data = json.dumps(value).encode()
+        self.send_response(200)
+        self.send_header("Content-Type",kind)
+        self.send_header("Content-Length",str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+
+def run(browser, site, mobile, temp):
+    name = "mobile" if mobile else "desktop"
+    width, height = (390,844) if mobile else (1366,900)
+    ctx = browser.new_context(viewport={"width":width,"height":height}, is_mobile=mobile,
+                              has_touch=mobile, accept_downloads=True)
+    other = browser.new_context(viewport={"width":390 if not mobile else 1366,"height":860})
+    errors=[]
+    p=ctx.new_page()
+    p.on("pageerror",lambda e:errors.append(str(e)[:120]))
+    b=other.new_page()
+    b.on("pageerror",lambda e:errors.append(str(e)[:120]))
+    for page in (p,b):
+        page.set_default_timeout(12000)
+        page.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:undefined})")
+    password=secrets.token_urlsafe(22)
+    who="reader_"+name
+    def visit(page,path):
+        r=page.goto(site+path, wait_until="domcontentloaded",timeout=28000)
+        assert r.ok, path
+        page.wait_for_timeout(330)
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth"),path
+    def button(page,label):
+        return page.get_by_role("button",name=label,exact=True).first
+    def submit(page,action):
+        page.locator('.account-form [name="name"]').fill(who)
+        page.locator('.account-form [name="password"]').fill(password)
+        page.locator(".account-form .primary").click()
+        expect(page.locator("h1")).to_have_text(who)
+    try:
+        visit(p,base)
+        button(p,"追番").click()
+        visit(p,"/account")
+        p.screenshot(path=out/(name+"-signin.jpg"),quality=78)
+        button(p,"注册").click()
+        submit(p,"register")
+        assert len(p.get_by_label("恢复码",exact=True).input_value())>=40
+        button(p,"已保存").click()
+        with p.expect_response("**/api/user/sync") as sync:
+            button(p,"合并访客记录").click()
+        assert sync.value.ok
+        p.screenshot(path=out/(name+"-account.jpg"),quality=78)
+        print(name,"registered, guest merged",flush=True)
+        visit(p,episode)
+        p.wait_for_function("()=>{const v=document.querySelector('video');return v&&v.videoWidth>0&&v.currentTime>0.5}",timeout=26000)
+        p.locator("video").evaluate("v=>{v.pause();v.currentTime=6}")
+        button(p,"收藏本集").click()
+        button(p,"点赞").click()
+        p.get_by_label("本集评论").fill("测试评论 "+name)
+        button(p,"发表评论").click()
+        expect(p.locator(".comments article small")).to_have_text("待审核")
+        visit(b,episode)
+        expect(b.locator(".comments article").filter(has_text="测试评论 "+name)).to_have_count(0)
+        token={"Authorization":"Bearer "+admin,"Origin":site}
+        rows=ctx.request.get(site+"/api/user/moderation",headers=token).json()["items"]
+        row=next(r for r in rows if r["name"]==who)
+        assert ctx.request.post(site+"/api/user/moderation",headers=token,
+            data=dict(id=row["id"],state="public",updated=row["updated"])).ok
+        button(b,"刷新评论").click()
+        expect(b.locator(".comments article").filter(has_text="测试评论 "+name)).to_be_visible()
+        p.reload(wait_until="domcontentloaded")
+        button(p,"回复").first.click()
+        p.get_by_label("本集评论").fill("仅隔离环境可见")
+        button(p,"提交回复").click()
+        expect(p.locator(".comments article small").first).to_have_text("待审核")
+        p.locator(".comments").scroll_into_view_if_needed()
+        p.screenshot(path=out/(name+"-thread.jpg"),quality=78)
+        print(name,"moderation and replies",flush=True)
+        button(p,"下载").click()
+        with p.expect_download(timeout=25000) as task:
+            button(p,"下载离线包").click()
+        target=temp/(name+".zip")
+        task.value.save_as(target)
+        with zipfile.ZipFile(target) as z:
+            assert z.testzip() is None
+            index=z.read("index.m3u8").decode()
+            names=[k for k in index.splitlines() if not k.startswith("#") and k]
+            assert len(names)>2 and all(z.read(k)[0]==71 for k in names)
+            assert "http" not in index
+        p.get_by_label("下载线路").select_option("1")
+        with p.expect_download(timeout=15000) as direct:
+            p.get_by_role("link",name="下载 MP4").click()
+        direct.value.save_as(temp/(name+".mp4"))
+        assert (temp/(name+".mp4")).read_bytes()==(media/"clip.mp4").read_bytes()
+        print(name,"ZIP offline segments",len(names),"MP4 bytes match",flush=True)
+        visit(b,"/account")
+        submit(b,"login")
+        expect(b.locator(".account-stat b").first).to_have_text("1")
+        visit(b,"/library?tab=favorites")
+        expect(b.locator(".saved-episodes a")).to_have_attribute("href",episode)
+        visit(b,"/library?tab=likes")
+        expect(b.locator(".saved-episodes a")).to_have_attribute("href",episode)
+        visit(b,"/library?tab=history")
+        expect(b.locator(".watch-history a").first).to_have_attribute("href",episode)
+        visit(b,"/account")
+        button(b,"退出").click()
+        expect(b.locator(".account-form")).to_be_visible()
+        visit(b,"/library?tab=favorites")
+        expect(b.locator(".saved-episodes a")).to_have_count(0)
+        print(name,"second device sync, logout isolation",flush=True)
+        # 在无头测试上下文内交给 Chromium 分发合成的 PushEvent，不联系外部订阅者。
+        ctx.grant_permissions(["notifications"],origin=site)
+        visit(p,"/account")
+        cdp=ctx.new_cdp_session(p)
+        regs=[]
+        cdp.on("ServiceWorker.workerRegistrationUpdated",lambda e:regs.extend(e["registrations"]))
+        cdp.send("ServiceWorker.enable")
+        p.evaluate("""async()=>{await navigator.serviceWorker.register('/push-sw.js',{scope:'/push-subscription/'})}""")
+        p.wait_for_function("async()=>!!(await navigator.serviceWorker.getRegistration('/push-subscription/'))?.active")
+        rid=next(r["registrationId"] for r in regs if "/push-subscription/" in r["scopeURL"])
+        cdp.send("ServiceWorker.deliverPushMessage",dict(origin=site,registrationId=rid,
+            data=json.dumps({"title":"离线验收","url":episode,"id":1})))
+        p.wait_for_function("""async()=>{const reg=await navigator.serviceWorker.getRegistration('/push-subscription/');
+          const notes=await reg.getNotifications();return notes.some(n=>n.body==='离线验收')}""")
+        p.evaluate("""async()=>{const reg=await navigator.serviceWorker.getRegistration('/push-subscription/');
+          (await reg.getNotifications()).forEach(n=>n.close());await reg.unregister()}""")
+        cdp.detach()
+        assert not errors,errors
+        print(name,"simulated push and notification passed",flush=True)
+    finally:
+        ctx.close();other.close()
+        assert not ctx.pages and not other.pages
+
+
+if __name__=="__main__":
+    with TemporaryDirectory() as folder:
+        temp=Path(folder)
+        media=temp/"media"
+        media.mkdir()
+        subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-f","lavfi","-i","testsrc2=s=320x180:r=10:d=20",
+            "-an","-c:v","libx264","-threads","2","-g","20","-preset","ultrafast",str(media/"clip.mp4")],check=True,timeout=75)
+        subprocess.run(["ffmpeg","-nostdin","-loglevel","error","-i",str(media/"clip.mp4"),"-c","copy","-hls_time","2",
+            "-hls_playlist_type","vod",str(media/"index.m3u8")],check=True,timeout=40)
+        files={f.name for f in media.iterdir()}
+        mock=ThreadingHTTPServer(("127.0.0.1",0),Api)
+        threading.Thread(target=mock.serve_forever,daemon=True).start()
+        port=int(os.environ.get("COMMUNITY_TEST_PORT","34831"))
+        site=f"http://127.0.0.1:{port}"
+        env=dict(os.environ,HOST="127.0.0.1",PORT=str(port),IANIME_ORIGIN=site,
+                 API_ORIGIN=f"http://127.0.0.1:{mock.server_port}",IANIME_USERS=str(temp/"test.sqlite"),
+                 IANIME_POPULAR="",NODE_ENV="production",IANIME_CF="0")
+        proc=subprocess.Popen(["bun","server.ts"],cwd=os.environ.get("TEST_WEB","apps/web"),env=env)
+        try:
+            for _ in range(80):
+                if proc.poll() is not None:
+                    raise RuntimeError("测试服务退出")
+                try:
+                    with urlopen(site+"/mark.svg",timeout=2):
+                        break
+                except OSError:
+                    time.sleep(.15)
+            with sync_playwright() as pw:
+                browser=pw.chromium.launch(chromium_sandbox=bool(os.environ.get("TEST_CHROMIUM_SANDBOX")))
+                try:
+                    for mobile in (False,True):
+                        run(browser,site,mobile,temp)
+                finally:
+                    browser.close()
+                    assert not browser.is_connected()
+        finally:
+            proc.terminate()
+            proc.wait(timeout=15)
+            mock.shutdown()
+            mock.server_close()

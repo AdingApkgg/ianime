@@ -82,6 +82,7 @@ jobs:
         run: |
           cd "$RUNNER_TEMP/package/ianime"
           API_BIN=./ianime-api EVIDENCE="$GITHUB_WORKSPACE/verification" MEDIA_DIR="$GITHUB_WORKSPACE/media" bash scripts/smoke.sh
+          EVIDENCE="$GITHUB_WORKSPACE/verification" python3 "$GITHUB_WORKSPACE/scripts/check_community.py"
       - name: Save browser evidence
         if: always()
         uses: actions/upload-artifact@v7

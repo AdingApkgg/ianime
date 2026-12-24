@@ -1,3 +1,4 @@
+import { community } from "./community/index";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { online } from "./online";
 
@@ -12,12 +13,23 @@ const aliases:Record<string,string> = {
   "/anime/favorites":"/library?tab=favorites", "/anime/history":"/library?tab=history",
 };
 
+const host=process.env.HOST || "127.0.0.1";
+const port=Number(process.env.PORT || 3000);
+const origin=process.env.IANIME_ORIGIN||"http://"+host+":"+port;
+const state=process.env.IANIME_USERS || (host==="127.0.0.1" ? ":memory:" : "");
+const users=state ? community({path:state,origin,api}) : null;
+if (users && state!==":memory:") {
+  const scan=()=>void users.scan().catch(()=>console.warn("追番更新检查暂时不可用"));
+  setTimeout(scan,5000).unref();
+  setInterval(scan,120000).unref();
+  setInterval(()=>void users.drain().catch(()=>console.warn("推送队列暂时不可用")),15000).unref();
+}
 const server = Bun.serve({
   idleTimeout: 60,
-  maxRequestBodySize: 8192,
+  maxRequestBodySize: 65536,
   hostname: process.env.HOST || "127.0.0.1",
   port: Number(process.env.PORT || 3000),
-  async fetch(request) {
+  async fetch(request, server) {
     const { pathname, search } = new URL(request.url);
     const legacy=aliases[pathname] ?? (/^\/anime\/cast\/[^/]+$/.test(pathname)
       ? pathname.slice(6) : /^\/anime\/series\/[a-z0-9-]+$/.test(pathname)
@@ -31,6 +43,12 @@ const server = Bun.serve({
         "Content-Type":"application/speculationrules+json",
         "Cache-Control":"public, max-age=3600",
       }});
+    }
+    if (pathname.startsWith("/api/user/")) {
+      if (!users) return Response.json({error:"账号服务尚未启用"},{status:503});
+      const ip=(process.env.IANIME_CF==="1" && request.headers.get("cf-connecting-ip"))
+        || server.requestIP(request)?.address || "unknown";
+      return users.run(request,ip);
     }
     if (pathname.startsWith("/online/")) {
       return online(request, api).catch(() => new Response(null, {status:502}));

@@ -1,3 +1,4 @@
+import {Moderation} from "../components/comments";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
 import { Activity, ArrowRight, RefreshCw, ShieldCheck } from "lucide-react";
@@ -122,6 +123,7 @@ export default function Admin() {
         <button onClick={()=>{generation.current++;setFilter(initial);setBusy(false);setToken("");setData(null);setNotice("");}}>退出</button></div>
     </div>
     <p role="status">{notice}</p>
+    <Moderation token={token}/>
     <CollectionReport token={token} revision={revision} disabled={busy} onInspect={slug=>{
       search({...initial,q:slug});
       searchForm.current?.scrollIntoView({block:"start"});

@@ -54,6 +54,9 @@ services:
     environment:
       NODE_ENV: production
       HOST: "0.0.0.0"
+      IANIME_USERS: /state/accounts.sqlite
+      IANIME_ORIGIN: https://anime.saop.cc
+      IANIME_CF: "1"
       API_ORIGIN: http://api:8080
       IANIME_POPULAR: /data/popular.json
     healthcheck:

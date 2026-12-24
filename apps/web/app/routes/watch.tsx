@@ -1,3 +1,4 @@
+import {Comments} from "../components/comments";
 import {Crumbs} from "../components/discovery";
 import {EpisodeActions} from "../components/personal";
 import { lazy, Suspense, useEffect, useState } from "react";
@@ -7,7 +8,7 @@ import { EpisodePicker, Follow, Related, SeriesExtras, SeriesInfo } from "../com
 import { detail, lines, pending } from "../lib/api.server";
 import { subject } from "../lib/popular.server";
 import { officialVideos } from "../lib/official";
-import { adjacentEpisode, watchPath } from "../lib/library";
+import { adjacentEpisode, watchPath, useAccount } from "../lib/library";
 import type { Route } from "./+types/watch";
 
 const Player = lazy(() => import("../components/player"));
@@ -35,6 +36,7 @@ export const meta = ({loaderData}: Route.MetaArgs) => [
 
 export default function Watch({loaderData}: Route.ComponentProps) {
   const {series, episodes, index, sources, keys, row, official} = loaderData;
+  const {ready}=useAccount();
   const [mounted, setMounted] = useState(false);
   const [auto, setAuto] = useState(true);
   const navigate = useNavigate();
@@ -50,7 +52,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
     <div className="watch-grid">
       <section className="min-w-0">
         <Suspense fallback={poster}>
-          {mounted ? <Player key={watchPath(series.slug, ep.episode_key)}
+          {mounted && ready ? <Player key={watchPath(series.slug, ep.episode_key)}
             episode={ep} slug={series.slug} lines={sources}
             onEnd={() => { if (auto && nextPath) navigate(nextPath); }}
           /> : poster}
@@ -66,7 +68,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
           <h1>{ep.label} · {ep.title}</h1>
           <Follow slug={series.slug}/>
         </div>
-        <EpisodeActions key={ep.episode_key} slug={series.slug} episode={ep.episode_key}/>
+        <EpisodeActions lines={sources} title={series.title} key={watchPath(series.slug,ep.episode_key)} slug={series.slug} episode={ep.episode_key}/>
         {ep.synopsis && ep.synopsis!==series.synopsis && ep.synopsis!==row?.synopsis && <p>{ep.synopsis}</p>}
         {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
           {series.license_url && <a href={series.license_url}>原作许可</a>}
@@ -77,6 +79,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
         <EpisodePicker key={series.slug} slug={series.slug} episodes={episodes} current={ep.episode_key} pending={keys}/>
       </aside>
     </div>
+    <Comments episode={watchPath(series.slug,ep.episode_key)}/>
     <div className="watch-info">
       <SeriesInfo slug={series.slug} row={row} series={series} pending={keys.length} compact/>
       <Related row={row}/>

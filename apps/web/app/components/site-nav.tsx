@@ -1,3 +1,5 @@
+import {useAccount} from "../lib/library";
+import {UserRound} from "lucide-react";
 import {Dialog} from "@base-ui/react/dialog";
 import {ArrowUp, Bookmark, CalendarDays, CodeXml, Heart, History, House, Library, Menu, Mic, Search, Shapes, Trophy, X} from "lucide-react";
 import {useEffect, useState} from "react";
@@ -72,6 +74,7 @@ function SearchBox() {
 
 export function Header() {
   const {pathname,search}=useLocation();
+  const {user,unread}=useAccount();
   const tab=new URLSearchParams(search).get("tab");
   const active=pathname.startsWith("/cast/")?"/cast":pathname==="/library" && tab?pathname+"?tab="+tab:pathname;
   const [open,setOpen]=useState(false);
@@ -90,6 +93,10 @@ export function Header() {
     <nav aria-label="主导航">{nav}</nav>
     <div className="ml-auto flex items-center gap-2">
       <SearchBox/>
+      <Link className="tool account-link" to="/account" aria-label={user?"我的账号":"登录或注册"} title={user?.name??"登录或注册"}>
+        {user?<b>{user.name[0].toUpperCase()}</b>:<UserRound size={19}/>}
+        {!!unread&&<i aria-label="有新消息"/>}
+      </Link>
       <a href="https://github.com/AdingApkgg/ianime" className="tool" aria-label="GitHub 源码"><CodeXml size={20}/></a>
     </div>
   </div></header>;
