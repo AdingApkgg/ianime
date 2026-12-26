@@ -25,6 +25,18 @@ python3 tools/import/reviewed_repair.py "$PLAN" --apply "$NEW_PRIVATE_DIR"
 python3 tools/import/reviewed_repair.py "$NEW_PRIVATE_DIR/$OLD_ID.after.json" --rollback "$RECEIPT_SHA256"
 ```
 
+### 核验公开站外播放器
+
+站外线路只接受 [哔哩哔哩官方外链播放器](https://player.bilibili.com/) 和 `tools/import/embedded_players.json` 中逐篇核对的条目。播放器由对方托管，站内只保存公开页面、分集和验播信息。用户需要手动点播和选集。站内不提供这类线路的下载、自动续播或自动连播，可手动标记看完。
+
+在已导入正篇目录、安装 Chromium 和采集依赖的环境中运行。默认只核验章节标题、视频身份、时长、起播和两次跳转。写入前请确认这一版 Web 已包含同一份清单。补缺仅适用于仍未登记任何线路、保持默认片长且没有在途任务的分集。回执目录必须是新建的私有路径，保留命令输出的摘要。回滚会停用新增线路、恢复原片长，若已有其他变更则中止。
+
+```bash
+python3 tools/import/embedded.py
+python3 tools/import/embedded.py --apply "$NEW_PRIVATE_DIR"
+python3 tools/import/embedded.py --rollback "$NEW_PRIVATE_DIR/after.json" "$RECEIPT_SHA256"
+```
+
 ## 运行 GitHub Actions 交付包
 
 从 [Actions](https://github.com/AdingApkgg/ianime/actions/workflows/ci.yml) 下载成功的 main 构建产物 `ianime-linux-x64-<commit>`，解压外层归档。需要 Linux x86_64、Bun 1.4.5、Python 3.11+ 和独立的 PostgreSQL 17 或 18 数据库。包内包含 API、Web 生产依赖、采集脚本和示例配置，不含媒体文件。
