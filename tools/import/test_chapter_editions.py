@@ -1,5 +1,5 @@
 """经过复核的长篇发行版不得按数组顺序猜话号。"""
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -82,6 +82,33 @@ class EditionsTest(unittest.TestCase):
                          [99, 129, 241, 243, 257, 261, 269, 349])
         self.assertFalse({1, 12, 24, 32, 39, 43, 244, 245, 259, 260, 267, 268, 283, 322, 342, 348}
                          & {v.position for v in version.values()})
+
+    def test_append_only_series_does_not_guess_the_next_episode(self):
+        extended = {**self.links, 5: [("正片", "https://media.invalid/5.m3u8")]}
+        refs = {1: self.cut.reference(1)}
+        with self.assertRaises(ValueError):
+            self.cut.align(self.row, self.item, extended, refs)
+        cut = replace(self.cut, ongoing=True)
+        self.assertEqual(cut.align(self.row, self.item, extended, refs), {1: self.links[3]})
+        for bad in ({n:self.links[n] for n in (1,2,3)}, {**extended, 5:self.links[1]},
+                    {**extended, 3:self.links[2], 2:self.links[3]}, {**self.links, 6:extended[5]}):
+            with self.assertRaises(ValueError):
+                cut.align(self.row, self.item, bad, refs)
+
+    def test_split_and_cumulative_numbers_have_different_meanings(self):
+        for key in (("lzizy", "32475"), ("dytt", "/index.php/vod/detail/id/14379.html")):
+            cut = CUTS[key]
+            for n, pos, chapter in ((235,254,20341), (327,352,20433)):
+                self.assertEqual(cut.entries[n].position, pos)
+                self.assertEqual(cut.reference(n), dict(subject=899, chapter=chapter, ep=n, sort=n))
+        cut = CUTS["bfzy", "14902:range:2782"]
+        self.assertEqual(cut.reference(483), dict(subject=2782, chapter=674482, ep=483, sort=703))
+        derived = replace(self.cut, source_year=2001, cumulative=True)
+        self.assertFalse(derived.agrees(self.row, self.item.title, self.item.year))
+        self.assertTrue(derived.agrees(self.row, self.item.title, 2001))
+        with self.assertRaises(ValueError):
+            derived.align(self.row, SimpleNamespace(title=self.item.title, area="日本", year=2001),
+                          self.links, {1:self.cut.reference(1)})
 
     def test_same_cut_is_checked_for_both_stations(self):
         first = CUTS["chang", "123356"].entries

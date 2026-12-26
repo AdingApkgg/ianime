@@ -30,6 +30,9 @@ class Cut:
     total: int
     previous: int
     entries: dict
+    ongoing: bool = False
+    source_year: int | None = None
+    cumulative: bool = False
 
     def agrees(self, row, title, year):
         if not row:
@@ -37,13 +40,21 @@ class Cut:
         s, m = row["series"], row["_identity"]
         return ((row["id"], s["anilist_id"], s["year"], s["title"]) ==
                 (self.subject, self.anilist, self.year, self.title)
-                and title == self.source_title and year == self.year
+                and title == self.source_title and year == (self.source_year or self.year)
                 and m.get("id") == self.anilist and m.get("format") == "TV"
                 and m.get("isAdult") is False and m.get("countryOfOrigin") == "JP"
                 and row["max_episode"] >= max(self.entries))
 
     def reference(self, n):
-        return dict(subject=self.subject, chapter=self.entries[n].chapter, ep=n, sort=n)
+        entry = self.entries[n]
+        return dict(subject=self.subject, chapter=entry.chapter, ep=n,
+                    sort=entry.position if self.cumulative else n)
+
+    def group_size(self, size):
+        # 连载可在尾部追加。不能容忍删除、空缺或调换，只有逐话复核的入口可以入库。
+        if size != self.total and not (self.ongoing and self.total < size <= 10000):
+            raise ValueError("复核过的播放组已改变")
+        return size
 
     def previous_seconds(self, n):
         return self.entries[n].original or self.previous
@@ -51,9 +62,10 @@ class Cut:
     def align(self, row, item, links, refs):
         if not self.agrees(row, item.title, item.year) or item.area != "日本":
             raise ValueError("分集版本身份不符")
-        if (set(links) != set(range(1, self.total+1))
+        size = self.group_size(len(links))
+        if (set(links) != set(range(1, size+1))
                 or any(len(group) != 1 for group in links.values())
-                or len({group[0][1].partition("?")[0] for group in links.values()}) != self.total):
+                or len({group[0][1].partition("?")[0] for group in links.values()}) != size):
             raise ValueError("复核过的播放组已改变")
         result = {}
         for n, record in self.entries.items():
@@ -99,4 +111,16 @@ CUTS = {
                                _entries("chang-123356")),
     ("dytt", "/index.php/vod/detail/id/21060.html"):
         Cut(40388, 3006, 2002, "我们这一家", "我们这一家", 330, 1140, _entries("dytt-21060")),
+    # 柯南的海外拆分版。TV235 和 TV327 的片内标题、剧情及清单已单独核对。
+    # https://www.conanpedia.com/zh-hans/TV235 和 https://www.conanpedia.com/zh-hans/TV327
+    ("lzizy", "32475"):
+        Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南日语版", 1285, 1500,
+            _entries("lzizy-32475"), ongoing=True),
+    ("dytt", "/index.php/vod/detail/id/14379.html"):
+        Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
+            _entries("dytt-14379"), ongoing=True),
+    # 母条目仍然绑定前 220 集。派生项必须保留累计号，并与疾风传的季内号同时匹配。
+    ("bfzy", "14902:range:2782"):
+        Cut(2782, 1735, 2007, "火影忍者疾风传", "火影忍者", 720, 1380,
+            _entries("bfzy-14902-2782"), source_year=2002, cumulative=True),
 }

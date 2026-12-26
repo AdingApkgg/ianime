@@ -294,7 +294,10 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
     if key in CUTS:
         if cfg["kind"] != "maccms":
             raise ValueError("未复核的来源类型")
-        for name, group in complete_roads(item, CUTS[key].total):
+        cut = CUTS[key]
+        total = (cut.group_size(max(map(len, feed._play_groups(item).values()), default=0))
+                 if cut.ongoing else cut.total)
+        for name, group in complete_roads(item, total):
             for label, url in group:
                 links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((name, url))
         return links
