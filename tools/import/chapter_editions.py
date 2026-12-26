@@ -44,6 +44,8 @@ class Cut:
     source_year: int | None = None
     cumulative: bool = False
     pairs: dict = field(default_factory=dict)
+    # 公网验收确认两条已解码线路中有一条不能稳定跳播时，单独核实的热备。
+    backups: frozenset = frozenset()
 
     def agrees(self, row, title, year):
         if not row:
@@ -146,11 +148,14 @@ CUTS = {
                                _entries("chang-123356")),
     ("dytt", "/index.php/vod/detail/id/21060.html"):
         Cut(40388, 3006, 2002, "我们这一家", "我们这一家", 330, 1140, _entries("dytt-21060")),
-    # 柯南的海外拆分版。TV235 和 TV327 的片内标题、剧情及清单已单独核对。
+    # 柯南的海外拆分版。只收逐话核对过的片内标题和清单。
     # https://www.conanpedia.com/zh-hans/TV235 和 https://www.conanpedia.com/zh-hans/TV327
     ("lzizy", "32475"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南日语版", 1285, 1500,
             _entries("lzizy-32475"), ongoing=True),
+    ("bfzy", "23260"):
+        Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
+            _entries("bfzy-23260"), ongoing=True, backups=frozenset({235,327})),
     ("dytt", "/index.php/vod/detail/id/14379.html"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
             _entries("dytt-14379"), ongoing=True),

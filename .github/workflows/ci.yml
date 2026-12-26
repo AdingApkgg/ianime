@@ -94,7 +94,7 @@ jobs:
       - name: Test packaged API and Web with PostgreSQL and Chromium
         run: |
           cd "$RUNNER_TEMP/package/ianime"
-          (cd tools/import && python3 -I -c 'import sys; sys.path.insert(0, "."); import resolve_worker, source_index, online_sources, edition_playlists')
+          (cd tools/import && python3 -I -c 'import sys; sys.path.insert(0, "."); import resolve_worker, source_index, online_sources, edition_playlists, reviewed_repair')
           API_BIN=./ianime-api EVIDENCE="$GITHUB_WORKSPACE/verification" MEDIA_DIR="$GITHUB_WORKSPACE/media" bash scripts/smoke.sh
           EVIDENCE="$GITHUB_WORKSPACE/verification" python3 "$GITHUB_WORKSPACE/scripts/check_community.py"
       - name: Save browser evidence

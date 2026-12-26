@@ -57,6 +57,8 @@ REGIONAL = ("svip.jijiplay14.com", "ukzyvod3.ukubf5.com", "play.hhuus.com", "108
             "svip.jijiplay18.com", "v.gsuus.com")
 NEEDS_BACKUP = f"""bool_and(coalesce(host IN {REGIONAL},false))
                     FILTER (WHERE live)"""
+# 只对已逐话核实的备用入口放宽数量。排队、领取和提交使用同一条件。
+VERIFIED_BACKUP = """(c.descriptor->'verified_backup'='true'::jsonb AND c.descriptor ? 'edition')"""
 # 对单入口直链在排队和领取时都跳过冷却中的主机；多入口和 WebView 仍逐条检查。
 UNPAUSED = """
     AND NOT (a.kind='maccms' AND jsonb_array_length(c.descriptor->'links')=1
@@ -77,7 +79,8 @@ ELIGIBLE = CANDIDATES + """
     ) lines
 """ + READY + """
       AND NOT coalesce(lines.skip,false)
-      AND (lines.total<2 OR (lines.total=2 AND lines.needs_backup) OR lines.refresh)
+      AND (lines.total<2 OR (lines.total=2 AND (lines.needs_backup OR """ + VERIFIED_BACKUP + """))
+           OR lines.refresh)
 """
 FREE = """
     AND NOT EXISTS (SELECT 1 FROM source_candidate busy
@@ -99,7 +102,8 @@ BACKGROUND_BATCH = """
         FROM states GROUP BY episode_id
     ), pool AS (
         SELECT e.id,e.sort_order,d.position,c.attempts,b.provider,coalesce(lines.total,0) AS total,
-            coalesce(lines.needs_backup,false) AS needs_backup,
+            coalesce(lines.needs_backup,false) OR
+                coalesce(lines.total=2 AND """ + VERIFIED_BACKUP + """,false) AS needs_backup,
             coalesce(a.id=ANY(lines.refresh_ids) OR b.provider=ANY(lines.refresh_sites),false) AS refresh
         """ + CANDIDATES + """
         LEFT JOIN directory_title d ON d.slug=s.slug
@@ -285,7 +289,7 @@ def pending(db, demand, rates=None, *, paused_hosts=()):
     return [row[0] for row in rows]
 
 
-def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
+def claim(db, eid, demand=False, rates=None, *, paused_hosts=(), candidate_id=None):
     with db.transaction():
         # 多个进程也只能给同集发一张租约。先锁分集，再用新快照检查其他来源的租约。
         if not db.execute("SELECT id FROM episode WHERE id=%s FOR UPDATE SKIP LOCKED", (eid,)).fetchone():
@@ -298,7 +302,7 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
                    s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid,b.external_id,
                    c.last_error
             """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND + UNPAUSED) + """
-              AND c.episode_id=%s
+              AND c.episode_id=%s AND (%s::bigint IS NULL OR c.id=%s)
             ORDER BY coalesce(lines.refresh,false) DESC, coalesce(lines.avoid='*',false),
                 CASE WHEN a.kind='maccms' AND jsonb_array_length(c.descriptor->'links')=1 THEN
                     coalesce(lower(substring(c.descriptor#>>'{links,0,1}' FROM '^https://([^/:?#]+)'))
@@ -316,7 +320,7 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
         )
         UPDATE source_candidate AS target SET lease_id=%s,lease_until=now()+interval '10 minutes'
         FROM chosen WHERE target.id=chosen.id RETURNING chosen.*""",
-            (*(() if demand else (list(paused_hosts),)), eid,
+            (*(() if demand else (list(paused_hosts),)), eid, candidate_id, candidate_id,
              list(paused_hosts if demand else REGIONAL), list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
         if not row:
             return None

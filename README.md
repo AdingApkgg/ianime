@@ -10,6 +10,21 @@
 
 [生产部署说明](deploy/README.md) 包含榜单快照、增量同步、后台补线、按需解析和恢复步骤。每个站点独立维护分页进度，已绑定的站内条目按外部 ID 追更。可播分集直接播放，待解析分集由用户点选，解码通过后进入播放页。下文的季番采集器仍可独立使用。
 
+### 分集与旧线路复核
+
+用 [Bangumi 分集目录](https://github.com/bangumi/api/blob/master/open-api/v0.yaml) 的条目、章节 ID 和正篇集号核对站内分集。遇到跨季累计编号、海外拆分版或上下集，逐话核对片内标题和版本。只有核实过的位置、时长与入口摘要才能写进 `tools/import/chapter_editions.json`。来源顺序、入口或片长改变后暂停该条发布。
+
+旧线路修正需要独立保存的核对表。按 `tools/import/reviewed_repair.py` 的 `Review` 字段提供实际播出章节、目标章节、旧线 ID、清单摘要和两份标题截图摘要。先核对原始截图，命令只校验记录一致性和实际解码。表、数据库备份、回执均保存在私有目录。每条切换独立提交，部分失败时按日志与数据库状态核对，勿整批重放。
+
+```sh
+# 检查当前绑定和线路，不修改数据
+python3 tools/import/reviewed_repair.py "$PLAN"
+# 先验播，写修前快照，在同一事务中停用旧线并发布替代线
+python3 tools/import/reviewed_repair.py "$PLAN" --apply "$NEW_PRIVATE_DIR"
+# 仅当两条线路与切换回执逐字段一致时才恢复旧线
+python3 tools/import/reviewed_repair.py "$NEW_PRIVATE_DIR/$OLD_ID.after.json" --rollback "$RECEIPT_SHA256"
+```
+
 ## 运行 GitHub Actions 交付包
 
 从 [Actions](https://github.com/AdingApkgg/ianime/actions/workflows/ci.yml) 下载成功的 main 构建产物 `ianime-linux-x64-<commit>`，解压外层归档。需要 Linux x86_64、Bun 1.4.5、Python 3.11+ 和独立的 PostgreSQL 17 或 18 数据库。包内包含 API、Web 生产依赖、采集脚本和示例配置，不含媒体文件。

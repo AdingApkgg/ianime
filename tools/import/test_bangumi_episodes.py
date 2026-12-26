@@ -1,6 +1,9 @@
 """分集目录、跨季编号和上架前二次核验。使用 CI 的独立数据库。"""
 from datetime import date
+from dataclasses import replace
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +12,7 @@ import psycopg
 import bangumi_episodes as bgm
 import chapter_editions as editions
 import provider_feed as feed
+import reviewed_repair as repair
 import resolve_worker as resolver
 import source_index as index
 
@@ -80,6 +84,96 @@ class BindTest(unittest.TestCase):
 
     def bind(self):
         index.bind(self.db,self.cfg,self.item,self.row,self.links,dict(useWebview=True))
+
+    def test_reviewed_replacement_and_conditional_rollback(self):
+        slug = f"bgm-{SID}"
+        self.sql("UPDATE directory_title SET slug=%s WHERE subject_id=%s", (slug, SID))
+        self.row["series"]["slug"] = slug
+        cfg = next(p for p in feed.load_providers() if p["id"]=="lzizy")
+        self.sql("INSERT INTO provider_cursor(provider) VALUES ('lzizy')")
+        item = feed.FeedItem("987654321", CAT["title"], 2025, "日本", "", "v1")
+        index.save_page(self.db, "lzizy", feed.FeedPage([item],1,1,False,1), False)
+        bgm.store(self.db,self.row,[ep(1,sort=1),ep(2,sort=2)],"api")
+        links = {i:[("main", f"https://media.invalid/{i}.m3u8")] for i in (1,2,3)}
+        records = {i: editions.Entry(i+1, 8000000+i, 1440, 1440000, editions.digest(links[i+1]))
+                   for i in (1,2)}
+        cut = editions.Cut(SID, AID, 2025, item.title, item.title, 3, 1440, records)
+        with patch.dict(editions.CUTS, {("lzizy", item.source):cut}), patch("webview.decode") as decode, \
+                TemporaryDirectory() as tmp:
+            index.bind(self.db,cfg,item,self.row,links,{})
+            self.sql("""INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes)
+                        VALUES ('ci-old','maccms','旧线',%s,true,360)""",(slug,))
+            url = "https://previous.invalid/1.m3u8"
+            old = self.sql("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+                       SELECT episode_id,'ci-old','旧线',1,%s,'HLS' FROM bangumi_chapter WHERE id=8000001
+                       RETURNING id""",(url,)).fetchone()[0]
+            r = repair.Review(SID,1,8000001,old,"ci-old",repair.fingerprint(url),8000002,"a"*64,
+                              "lzizy",item.source,2,"b"*64)
+            live = lambda: [row[0] for row in self.sql("""SELECT id FROM playable_line WHERE episode_id IN
+                                                        (SELECT episode_id FROM bangumi_chapter WHERE id=8000001)""")]
+            folder=Path(tmp)
+            for bad in [replace(r,old_hash="c"*64),replace(r,position=1),replace(r,observed_chapter=8000001),
+                        replace(r,old_card=r.new_card),replace(r,observed_chapter=9999999)]:
+                with self.assertRaises(ValueError):
+                    repair.swap(self.db,None,bad,folder)
+            decode.assert_not_called()
+            decode.return_value=dict(height=720,duration=1450,time=60.8,frames=50)
+            with self.assertRaises(ValueError):
+                repair.swap(self.db,None,r,folder)
+            self.assertEqual(live(),[old])
+            decode.return_value["duration"]=1440
+            (folder/"failed").mkdir()
+            with patch("resolve_worker.finish",return_value=False), self.assertRaises(ValueError):
+                repair.swap(self.db,None,r,folder/"failed")
+            self.assertEqual(live(),[old])
+            new, sha=repair.swap(self.db,None,r,folder)
+            self.assertEqual(live(),[new])
+            path=folder/f"{old}.after.json"
+            with self.assertRaises(ValueError):
+                repair.rollback(self.db,path,"c"*64)
+            self.sql("UPDATE playback_line SET priority=priority+1 WHERE id=%s",(old,))
+            with self.assertRaises(ValueError):
+                repair.rollback(self.db,path,sha)
+            self.assertEqual(live(),[new])
+            self.sql("UPDATE playback_line SET priority=priority-1 WHERE id=%s",(old,))
+            repair.rollback(self.db,path,sha)
+            self.assertEqual(live(),[old])
+            with self.assertRaises(ValueError):
+                repair.rollback(self.db,path,sha)
+
+    def test_backup_requires_an_individually_reviewed_cut(self):
+        slug = f"bgm-{SID}"
+        self.sql("UPDATE directory_title SET slug=%s WHERE subject_id=%s", (slug, SID))
+        self.row["series"]["slug"] = slug
+        cfg = next(p for p in feed.load_providers() if p["id"]=="bfzy")
+        self.sql("INSERT INTO provider_cursor(provider) VALUES ('bfzy')")
+        item = feed.FeedItem("987654321", CAT["title"], 2025, "日本", "", "v1")
+        index.save_page(self.db,"bfzy",feed.FeedPage([item],1,1,False,1),False)
+        bgm.store(self.db,self.row,[ep(1,sort=1),ep(2,sort=2)],"api")
+        links = {i:[("main",f"https://third.invalid/{i}.m3u8")] for i in (1,2)}
+        records = {i: editions.Entry(i,8000000+i,1440,1440000,editions.digest(links[i])) for i in links}
+        cut = editions.Cut(SID,AID,2025,item.title,item.title,2,1440,records,backups=frozenset({2}))
+        with patch.dict(editions.CUTS,{("bfzy",item.source):cut}), patch("webview.decode") as decode:
+            index.bind(self.db,cfg,item,self.row,links,{})
+            for provider in ("ci-fast","ci-slow"):
+                self.sql("""INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes)
+                            VALUES (%s,'maccms',%s,%s,true,360)""",(provider,provider,slug))
+                self.sql("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+                     SELECT episode_id,%s,%s,1,'https://'||%s||'.invalid/'||id||'.m3u8','HLS'
+                     FROM bangumi_chapter WHERE subject_id=%s""",(provider,provider,provider,SID))
+            one,two = [r[0] for r in self.sql(
+                "SELECT episode_id FROM bangumi_chapter WHERE subject_id=%s ORDER BY ep",(SID,))]
+            pending = resolver.pending(self.db,False)
+            self.assertNotIn(one,pending)
+            self.assertIn(two,pending)
+            self.assertIsNone(resolver.claim(self.db,one))
+            self.assertIsNone(resolver.claim(self.db,two,candidate_id=-1))
+            task = resolver.claim(self.db,two)
+            decode.return_value = dict(height=720,duration=1440,frames=75)
+            self.assertTrue(resolver.process(self.db,None,task))
+            self.assertNotIn(two,resolver.pending(self.db,False))
+            self.assertEqual(self.sql("SELECT count(*) FROM playable_line WHERE episode_id=%s",
+                                      (two,)).fetchone()[0],3)
 
     def test_link_only_by_approved_chapter_until_publish(self):
         with self.assertRaises(ValueError):

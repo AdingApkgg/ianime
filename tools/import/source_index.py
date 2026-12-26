@@ -507,6 +507,8 @@ def bind(db, cfg, item, row, links, rule):
                 if key in CUTS:
                     # 每条独立修订。未改动的分集不重排，不用整部的时间戳重置退避。
                     desc["edition"] = asdict(CUTS[key].entries[n])
+                    if n in CUTS[key].backups:
+                        desc["verified_backup"] = True
             revision = hashlib.sha256(json.dumps(desc,sort_keys=True).encode()).hexdigest()
             batch.append(dict(num=n,descriptor=desc,revision=revision))
         db.execute("""INSERT INTO source_candidate(source_id,episode_id,revision,descriptor)
