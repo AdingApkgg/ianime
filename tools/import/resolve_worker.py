@@ -14,6 +14,7 @@ from uuid import uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 
+import episode_match
 import kazumi
 from public_net import public_network, unresolved_hosts
 import webview
@@ -113,7 +114,7 @@ BACKGROUND_BATCH = """
 MEDIA_ERRORS = ("跨站播放或视频解码失败", "视频解码或跳转超时")
 SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体")
 # 这些结论只对本来源当前这一集有效。目录修订入口后会立即重置该候选的退避。
-EPISODE_ERRORS = ("视频时长不符", "与已有来源重复，未找到可用的独立线路",
+EPISODE_ERRORS = ("视频时长不符", "分集编号待复核", "与已有来源重复，未找到可用的独立线路",
                   "与已有线路共用来源或媒体主机",
                   "媒体地址已用于另一集或另一线路", "同集媒体地址重复",
                   "临时线路已过期或即将过期", "临时线路缺少有效的到期时间")
@@ -272,7 +273,7 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
         # 单一候选、续期和后续重试仍有机会，不改变任何分集校验或发布条件。
         row = db.execute("""WITH chosen AS (
             SELECT c.id,c.revision,c.descriptor,b.provider,a.id AS sid,a.name,a.kind,
-                   s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid
+                   s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid,b.external_id
             """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND + UNPAUSED) + """
               AND c.episode_id=%s
             ORDER BY coalesce(lines.refresh,false) DESC, coalesce(lines.avoid='*',false),
@@ -296,8 +297,9 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
              list(paused_hosts if demand else REGIONAL), list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
         if not row:
             return None
-        cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration, avoid = row
+        cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration, avoid, external = row
         cfg = {"id": sid, "name": name, "kind": kind, "indexed_episode_id": eid,
+               "binding": (provider,external),
                "series": {"slug": slug, "anilist_id": aid, "homepage": home},
                "target_lines": 2, "max_episode": int(key), "priority": desc.get("priority", 100),
                "site_hosts": desc.get("hosts", [])}
@@ -388,6 +390,8 @@ def failed(db, task, exc):
     message = worker.reason(exc)
     blocked = isinstance(exc, webview.Blocked) or re.fullmatch(r"来源 HTTP (401|403|429|503)", message)
     minimum = 60 if blocked or message in EPISODE_ERRORS else 0
+    if message == "分集编号待复核":
+        minimum = 7*24*60
     with db.transaction():
         if blocked:
             db.execute("""UPDATE provider_cursor SET paused_until=greatest(paused_until,now()+interval '1 hour'),
@@ -430,6 +434,7 @@ def process(db, browser, task, health=None):
         return health.allow_media(url)
 
     try:
+        episode_match.check_episode(task.cfg, task.episode)
         if task.avoid == "*":
             raise ValueError("与已有线路共用来源或媒体主机")
         ep, = webview.resolve(browser, task.cfg, task.rule, [health.prepare(task)], report,
@@ -447,7 +452,13 @@ def process(db, browser, task, health=None):
         result = worker.reason(exc)
         published = False
     health.record(task, report, published, result)
-    print(task.cfg["id"], task.episode["number"], result, flush=True)
+    fields = ()
+    if result == "视频时长不符" and report:
+        trace = report[-1]
+        sample = webview.duration_sample(trace.get("actual_s"), trace.get("expected_s"))
+        if sample and trace.get("error") == result and trace.get("episode") == task.episode["number"]:
+            fields = (f"actual_s={sample[0]:.3f}", f"expected_s={sample[1]:.3f}")
+    print(task.cfg["id"], task.episode["number"], result, *fields, flush=True)
     return published
 
 

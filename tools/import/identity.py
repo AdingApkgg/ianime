@@ -47,6 +47,67 @@ _DURATIONS = {
     (i["id"], i["anilist"], i["year"], i["title"]): i["duration_seconds"]
     for i in _ALIASES if "duration_seconds" in i
 }
+# 日本发行目录的正片参考时长，分钟精度。只修订同一完结版本的旧默认值。
+# 键含 Bangumi、AniList、首播年、站内标题、总话数、原默认分钟数。
+# 分篇、合卷、SP 都不能通过变更这里的参考时长来改编集号。
+_TV_MINUTES = {
+    (1515, 1486, 1996, "玩偶游戏", 102, 22):
+        ([25]*102, "https://www.video.unext.jp/title/SID0027055"),
+    (1972, 3837, 1988, "魔神英雄传", 45, 20):
+        ([25]*44+[24], "https://www.b-ch.com/titles/149/"),
+    (1973, 4807, 1990, "魔神英雄传2", 46, 20):
+        ([25]*45+[24], "https://www.b-ch.com/titles/1999/"),
+    (1974, 3432, 1997, "超魔神英雄传", 51, 20):
+        ([24]*51, "https://www.b-ch.com/titles/2000/"),
+    (37183, 2257, 1981, "太阳之牙达格拉姆", 75, 23):
+        ([25]*75, "https://www.b-ch.com/titles/151/"),
+    (36359, 1425, 1977, "鲁邦三世 第二期", 155, 25):
+        ([24]*155, "https://www.tms-e.co.jp/screening/pdf/screening_lineup.pdf#page=6"),
+    (4025, 3312, 1997, "阿拉蕾", 74, 25):
+        ([24]*74, "https://navicon.jp/title92310/"),
+    (2481, 1459, 1992, "宇宙骑士BLADE", 49, 25):
+        ([22]*49, "https://animestore.docomo.ne.jp/animestore/ci_pc?partId=11144001&workId=11144"),
+    (13607, 1678, 2001, "人造人009", 51, 25):
+        ([24]*51, "https://animestore.docomo.ne.jp/animestore/ci_pc?partId=23232013&workId=23232"),
+    (1849, 516, 2004, "Keroro军曹", 358, 23):
+        ([24]*358, "https://animestore.docomo.ne.jp/animestore/ci_pc?partId=20210046&workId=20210"),
+    (2166, 3545, 1996, "乌龙派出所", 344, 26):
+        ([25]*344, "https://bgm.tv/subject/2166/ep"),
+}
+# https://www.b-ch.com/titles/5693/ 第二话和末话较长。
+_ONA_MINUTES = {
+    (917, 4177, 2008, "亡念之扎姆德", 26, 24): [25, 26]+[25]*23+[28],
+}
+
+# https://bgm.tv/subject/5694/ep 与 https://www.b-ch.com/titles/1106/
+# AniList 统计了下半季拆开的前后篇。站内采用完整的 26 话发行版。
+TUTU_RELEASE = (5694, 721, 2002, "萩萩公主")
+
+
+def episode_seconds(row):
+    """用于新入库与旧默认值复核。来源返回的片长不能反向充当自己的验收标准。"""
+    s, m = row["series"], row["_identity"]
+    key = (row["id"], s["anilist_id"], s["year"], s["title"])
+    if key in _DURATIONS:
+        return _DURATIONS[key]
+    if (m.get("status") != "FINISHED" or m.get("isAdult") is not False
+            or m.get("countryOfOrigin") != "JP"
+            or m.get("id") != s["anilist_id"] or (m.get("startDate") or {}).get("year") != s["year"]):
+        return None
+    if key == TUTU_RELEASE and row.get("full_acts") and row["max_episode"] == 26:
+        return [1436]*25+[1440]
+    if m.get("episodes") != row["max_episode"]:
+        return None
+    version = (*key, row["max_episode"], m["duration"])
+    if m.get("format") == "ONA" and version in _ONA_MINUTES:
+        return [v*60 for v in _ONA_MINUTES[version]]
+    if m.get("format") != "TV":
+        return None
+    reviewed = _TV_MINUTES.get(version)
+    if reviewed:
+        return [v*60 for v in reviewed[0]]
+
+
 # 发行方或放映影院标注的单集分钟数。只补 AniList 明确返回 null 的字段，
 # 两边的日文原名和年份必须逐字一致。分集特例仍单独按 _DURATIONS 处理。
 _RELEASE_MINUTES = {
@@ -204,6 +265,11 @@ def candidate(row, item):
             item = dict(item, duration=release[0], _duration_source=release[1])
     if not _positive(item.get("duration")):
         return None
+    full_acts = ((row["id"],item["id"],row["year"],row["title"]) == TUTU_RELEASE
+                 and item.get("status") == "FINISHED" and item.get("format") == "TV"
+                 and native == "プリンセスチュチュ" and (total,item["duration"]) == (38,16))
+    if full_acts:
+        total = 26
     series = dict(slug=row["slug"], anilist_id=item["id"], title=row["title"],
                   native_title=native, year=row["year"], tags=["日漫", *row["tags"]],
                   synopsis=row["synopsis"] or native, credit="Bangumi · "+str(row["id"]),
@@ -215,6 +281,7 @@ def candidate(row, item):
                  and link["anilist"] == item["id"] else [])
     reviewed = _PROVIDER_ALIASES.get((row["id"],item["id"],row["year"],row["title"]), [])
     return {"series": series, "aliases": _names([*aliases,*reviewed]), "max_episode": total, "_identity": item,
+            "full_acts": full_acts,
             "_reviewed": {_key(alias) for alias in reviewed},
             "_native": row["native"], "_confirmed": _names([*confirmed, title.get("romaji"), title.get("english")]),
             "id": row["id"], "position": row.get("position")}

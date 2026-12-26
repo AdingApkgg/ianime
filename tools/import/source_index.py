@@ -17,6 +17,7 @@ import time
 import psycopg
 from psycopg.types.json import Jsonb
 
+import episode_match
 import identity
 import kazumi
 import provider_feed as feed
@@ -282,6 +283,31 @@ def reviewed_sequence(cfg, item, row, part):
 def links_for(cfg, item, row, rule, *, new_binding=False):
     links = defaultdict(list)
     key = (cfg["id"], item.source)
+    if (row.get("id"), *key) in episode_match.SPLIT:
+        raise ValueError("拆条版待复核")
+    edition = episode_match.EDITIONS.get(key)
+    if edition:
+        if cfg["kind"] != "maccms" or not edition.matches(item, row):
+            raise ValueError("分集版本身份不符")
+        for name, entries in complete_roads(item, edition.source_total):
+            for label, url in entries:
+                links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((name, url))
+        return edition.reviewed_links(links)
+    if row.get("full_acts"):
+        # 完整话和前后篇编号不兼容，不能先截到 26 条再比较。
+        if (cfg["kind"] != "maccms" or item.area not in ("日本", "JP", "Japan")
+                or item.year != 2002 or item.title != "萩萩公主"
+                or key not in {("lzizy","83292"), ("modu","2661"), ("ryzy","10048"), ("uku","32896")}
+                or row["max_episode"] != 26 or row["id"] != identity.TUTU_RELEASE[0]):
+            raise Conflict("未复核的前后篇版本")
+        try:
+            groups = complete_roads(item, 26)
+        except ValueError as exc:
+            raise Conflict("完整话播放组不符") from exc
+        for name, entries in groups:
+            for label, url in entries:
+                links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((name, url))
+        return links
     pinned = key in identity._PINS
     part = identity._PARTS.get(key, {})
     if "missing_tail" in part or "volume_labels" in part:
@@ -320,7 +346,7 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
             entries = feed.html_links(cfg,item,row)
         else:
             opts = {**cfg, **row, "source":item.source}
-            if new_binding and not pinned and row["_identity"].get("episodes"):
+            if new_binding and not pinned:
                 opts["max_episode"] = 99999
             entries = kazumi.episode_links(opts, rule, item.source)
     else:
@@ -337,13 +363,12 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
         # 首次绑定不能先截短合集再当作单季。保留已核定的范围映射与旧绑定。
         groups = feed.roads(item, limit, feature_label=part.get("feature_label"),
                             final_number=total if pinned and part.get("final_suffix") else None,
-                            reject_overflow=bool(new_binding and not pinned and row["_identity"].get("episodes")))
+                            reject_overflow=new_binding and not pinned)
         entries = ((int(re.fullmatch(kazumi.NUMBER, label)[1]), name, url)
                    for name, group in groups for label, url in group)
     for number, name, url in entries:
         number -= number_from - 1
-        if (new_binding and not pinned and row["_identity"].get("episodes")
-                and number > row["_identity"]["episodes"]):
+        if new_binding and not pinned and number > (row["_identity"].get("episodes") or total):
             raise Conflict("来源集数超过已核定集数")
         if pinned and not 1 <= number <= total:
             raise Conflict("来源已合并分季")
@@ -412,11 +437,13 @@ def bind(db, cfg, item, row, links, rule):
         if not series:
             raise Conflict("现有番剧身份冲突")
         numbers = sorted(links)
-        durations = identity._DURATIONS.get((row["id"], aid, s["year"], s["title"]))
+        durations = identity.episode_seconds(row)
         if durations is not None and (len(durations) != row["max_episode"]
                                      or not all(type(v) is int and v > 0 for v in durations)):
             raise Conflict("复核时长与分集不符")
         seconds = [durations[n-1] if durations else row["_identity"]["duration"]*60 for n in numbers]
+        if key in episode_match.EDITIONS:
+            seconds = [episode_match.EDITIONS[key].seconds]*len(numbers)
         db.execute("""INSERT INTO episode(series_id,episode_key,sort_order,label,title,synopsis,thumbnail,
             duration_seconds,published) SELECT %s,n::text,n,'第 '||n||' 集',%s::text||' 第 '||n||' 集',
             '',%s,duration,true FROM unnest(%s::int[],%s::int[]) AS ep(n,duration) ON CONFLICT DO NOTHING""",
@@ -439,8 +466,8 @@ def bind(db, cfg, item, row, links, rule):
         db.execute("""UPDATE provider_item SET status='bound',error=NULL WHERE provider=%s AND external_id=%s""",
                    (pid,item.source))
 
-def recheck_duration(db, subject):
-    """只纠正指定作品尚无线路的默认片长。已发布、人工调整和验播中的集数保留。"""
+def recheck_duration(db, subject, *, compatible_single=False):
+    """默认只纠正无线路的默认片长。可另行复核有一条兼容线路且其他站点时长不符的集数。"""
     with db.transaction():
         info = db.execute("SELECT catalog,media FROM directory_title WHERE subject_id=%s FOR SHARE",
                           (subject,)).fetchone()
@@ -448,15 +475,15 @@ def recheck_duration(db, subject):
         if not row or row["id"] != subject:
             raise ValueError("作品身份未核定")
         s = row["series"]
-        seconds = identity._DURATIONS.get((subject,s["anilist_id"],s["year"],s["title"]))
+        seconds = identity.episode_seconds(row)
         if (not seconds or len(seconds) != row["max_episode"]
                 or not all(type(v) is int and v > 0 for v in seconds)):
             raise ValueError("没有完整的分集时长复核记录")
         default = row["_identity"]["duration"]*60
         locked = db.execute("""SELECT e.id FROM episode e JOIN series s ON s.id=e.series_id
-            WHERE s.slug=%s AND s.anilist_id=%s AND s.country_code='JP' AND s.year=%s
+            WHERE s.slug=%s AND s.anilist_id=%s AND s.country_code='JP' AND s.year=%s AND s.title=%s AND s.published
             AND e.duration_seconds=%s AND e.episode_key=e.sort_order::text AND e.published
-            ORDER BY e.id FOR UPDATE OF e""", (s["slug"],s["anilist_id"],s["year"],default)).fetchall()
+            ORDER BY e.id FOR UPDATE OF e""", (s["slug"],s["anilist_id"],s["year"],s["title"],default)).fetchall()
         # 先锁分集，再用新快照检查并发领取与发布。只重新排队因片长被拒的候选。
         changed = db.execute("""UPDATE episode e SET duration_seconds=d.seconds
             FROM unnest(%s::int[]) WITH ORDINALITY AS d(seconds,n)
@@ -466,7 +493,60 @@ def recheck_duration(db, subject):
             RETURNING e.id""", (seconds,[i for i, in locked])).fetchall()
         db.execute("""UPDATE source_candidate SET attempts=0,last_error=NULL,retry_at=now()
             WHERE episode_id=ANY(%s) AND active AND last_error='视频时长不符'""", ([i for i, in changed],))
-        return len(changed)
+        if not compatible_single:
+            return len(changed)
+
+        from webview import duration_matches
+        # 计入下架和过期的历史行，确保本集只有一条线路。锁住证据、开关和待复验候选，
+        # 遇到正在更新的数据则跳过。站点别名、同站电影分类不能作为独立备选。
+        singles = db.execute("""SELECT e.id,e.sort_order,c.id,
+                (SELECT jsonb_agg(probe) FROM jsonb_array_elements(
+                    CASE WHEN jsonb_typeof(a.playback_probe)='array' THEN a.playback_probe ELSE '[]' END
+                ) AS probes(probe) WHERE probe->>'episode'=e.episode_key)
+            FROM episode e JOIN series s ON s.id=e.series_id
+            JOIN playback_line l ON l.episode_id=e.id AND l.enabled AND l.available
+            JOIN anime_source a ON a.id=l.provider AND a.slug=s.slug AND a.enabled
+            JOIN source_binding b ON b.source_id=a.id AND b.anilist_id=s.anilist_id
+            JOIN source_candidate c ON c.episode_id=e.id AND c.active AND c.last_error='视频时长不符'
+            JOIN anime_source alt ON alt.id=c.source_id AND alt.slug=s.slug AND alt.enabled
+            JOIN source_binding ab ON ab.source_id=alt.id AND ab.anilist_id=s.anilist_id
+            WHERE e.id=ANY(%s) AND e.duration_seconds=%s AND e.sort_order BETWEEN 1 AND %s
+              AND s.slug=%s AND s.anilist_id=%s AND s.year=%s AND s.title=%s AND s.country_code='JP'
+              AND s.source_id IS NOT NULL AND s.published
+              AND regexp_replace(lower(b.provider),'-film$','')<>regexp_replace(lower(ab.provider),'-film$','')
+              AND regexp_replace(lower(coalesce(a.rule_name,b.provider)),'-film$','')
+                  <>regexp_replace(lower(coalesce(alt.rule_name,ab.provider)),'-film$','')
+              AND NOT EXISTS (SELECT FROM playback_line x WHERE x.episode_id=e.id AND x.id<>l.id)
+              AND NOT EXISTS (SELECT FROM source_candidate WHERE episode_id=e.id AND lease_until>now())
+            ORDER BY e.id,c.id FOR SHARE OF s,l,a,b,alt,ab SKIP LOCKED FOR UPDATE OF c SKIP LOCKED""",
+            ([i for i, in locked],default,len(seconds),s["slug"],s["anilist_id"],s["year"],s["title"]))
+        compatible = defaultdict(list)
+        for eid, n, cid, probes in singles:
+            if seconds[n-1] == default or not probes or len(probes) != 1:
+                continue
+            probe = probes[0]
+            if (type(probe.get("episode")) is int and probe["episode"] == n
+                    and type(probe.get("height")) is int and probe["height"] > 0
+                    and type(probe.get("frames")) is int and probe["frames"] >= 2
+                    and type(probe.get("duration")) in (int, float)
+                    and duration_matches(probe["duration"], default)
+                    and duration_matches(probe["duration"], seconds[n-1])):
+                compatible[eid].append(cid)
+        if not compatible:
+            return len(changed)
+        # 只重排已锁定的其他站候选。临期线路在真正更新时再核一次。
+        retried = db.execute("""WITH corrected AS (
+            UPDATE episode e SET duration_seconds=d.seconds
+            FROM unnest(%s::int[]) WITH ORDINALITY AS d(seconds,n)
+            WHERE e.id=ANY(%s) AND e.sort_order=d.n
+              AND EXISTS (SELECT FROM playback_line l WHERE l.episode_id=e.id
+                          AND (l.expires_at IS NULL OR l.expires_at>clock_timestamp()))
+            RETURNING e.id)
+            UPDATE source_candidate c SET attempts=0,last_error=NULL,retry_at=now()
+            FROM corrected WHERE c.episode_id=corrected.id AND c.id=ANY(%s)
+            RETURNING c.episode_id""", (seconds,list(compatible),
+                [cid for ids in compatible.values() for cid in ids])).fetchall()
+        return len(changed) + len(set(retried))
 
 
 def blocked(error):
@@ -722,10 +802,14 @@ def main():
                         help="仅在更新身份映射时提前复查未绑定条目，保留失败退避和已有绑定")
     parser.add_argument("--recheck-duration", type=int, metavar="BANGUMI_ID",
                         help="只校正指定作品尚未发布线路的默认片长，然后退出")
+    parser.add_argument("--compatible-single", action="store_true",
+                        help="配合 --recheck-duration，另校正有兼容单线且其他站点时长不符的集数")
     args = parser.parse_args()
+    if args.compatible_single and args.recheck_duration is None:
+        parser.error("--compatible-single 需要同时指定 --recheck-duration")
     if args.recheck_duration is not None:
         with connect() as db:
-            print("corrected", recheck_duration(db,args.recheck_duration))
+            print("corrected", recheck_duration(db,args.recheck_duration,compatible_single=args.compatible_single))
         return
     if bool(args.catalog) != bool(args.media):
         parser.error("初始化时需提供榜单和身份快照")

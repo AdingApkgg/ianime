@@ -206,6 +206,12 @@ def duration_matches(actual, expected):
                 abs(actual - expected) <= max(45, expected * .08))
 
 
+def duration_sample(actual, expected):
+    """仅供诊断。按毫秒记录一天内的正数，不转换字符串、布尔值或非有限值。"""
+    if all(type(v) in (int, float) and .001 <= v <= 86400 for v in (actual, expected)):
+        return round(actual, 3), round(expected, 3)
+
+
 @retry_network_change
 def decode(browser, link, kind, duration, hosts=None):
     """在全新站点来源下检验 CORS、首帧、时长与跳转后的时间推进。"""
@@ -255,7 +261,10 @@ def decode(browser, link, kind, duration, hosts=None):
                         raise NetworkChanged("播放连接网络切换")
                     raise ValueError("跨站播放或视频解码失败")
                 if not duration_matches(state["duration"], duration):
-                    raise ValueError("视频时长不符")
+                    # 调度和退避依赖原异常类型和文本。保留数值供当前验播使用。
+                    error = ValueError("视频时长不符")
+                    error.duration_sample = duration_sample(state["duration"], duration)
+                    raise error
         except Error:
             if changed:
                 raise NetworkChanged("播放连接网络切换") from None
@@ -346,12 +355,13 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     candidates[media] = media_type(media)
             trace["error"] = "未发现公开媒体"
             checked = 0
+            sample = None
             for url, kind in candidates.items():
                 if checked >= 3:
                     break
                 if url in decode_errors:
                     if not checked:
-                        trace["error"] = decode_errors[url]
+                        trace["error"], sample = decode_errors[url]
                     continue
                 if allow_media and not allow_media(url):
                     if not checked:
@@ -374,8 +384,9 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     raise
                 except ValueError as exc:
                     trace["error"] = str(exc)
+                    sample = getattr(exc, "duration_sample", None)
                     if episode_number is not None:
-                        decode_errors[url] = str(exc)
+                        decode_errors[url] = (str(exc), sample)
                     if allow_media:
                         # 只记录主机名，避免报告带入播放地址中的临时签名。
                         trace.setdefault("failed_media", []).append((urlsplit(url).hostname, str(exc)))
@@ -388,6 +399,8 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                 results.append({**ep, "lines": [line]})
                 break
             if "error" in trace:
+                if trace["error"] == "视频时长不符" and sample:
+                    trace["actual_s"], trace["expected_s"] = sample
                 break
         if len(results) == len(required):
             return results

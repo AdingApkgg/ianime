@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 import psycopg
 
+import episode_match
 import identity
 import provider_feed as feed
 import public_net
@@ -15,6 +16,13 @@ import source_index as sync
 
 
 class RoutingTest(unittest.TestCase):
+    def test_compatible_single_requires_an_explicit_subject(self):
+        with patch("sys.argv", ["source_index.py", "--compatible-single"]), patch("sys.stderr"), \
+             patch("source_index.connect") as connect, self.assertRaises(SystemExit) as error:
+            sync.main()
+        self.assertEqual(error.exception.code, 2)
+        connect.assert_not_called()
+
     @patch.dict(os.environ, IANIME_FEED_PROXY="http://127.0.0.1:20171", IANIME_FEED_PROXY_FOR="suoni, modu")
     def test_only_named_catalogs_use_feed_proxy(self):
         for pid in ("suoni", "modu-film"):
@@ -29,6 +37,53 @@ class RoutingTest(unittest.TestCase):
 
 
 class SingleEpisodeTest(unittest.TestCase):
+    def test_shuffled_short_episodes_require_reviewed_title_and_same_link(self):
+        cfg = dict(id="lzizy", kind="maccms")
+        row = dict(id=37460, max_episode=1787,
+                   series=dict(year=1979, anilist_id=2471, title="哆啦A梦 大山版", slug="bgm-37460"),
+                   _identity=dict(countryOfOrigin="JP", isAdult=False, duration=11, format="TV_SHORT"))
+        item = feed.FeedItem("64563", "哆啦A梦大山版", 1979, "日本", "", "a", {})
+        links = [("m", "https://cdn.invalid/309.mp4")]
+        task = dict(id="bgm-37460-lzizy", binding=("lzizy","64563"), series=row["series"])
+        early = episode_match.EDITIONS[task["binding"]]
+        self.assertEqual(early.episodes[382][0], 309)
+        self.assertNotIn(6, early.episodes)
+        fixture = replace(early,episodes={382:(309,episode_match.digest(links))})
+        with patch.dict(episode_match.EDITIONS,{task["binding"]:fixture}), \
+             patch.object(sync,"complete_roads",return_value=[("m",[("309",links[0][1])])]) as roads:
+            self.assertEqual(sync.links_for(cfg,item,row,{}), {382:links})
+            roads.assert_called_once_with(item,1699)
+            episode = dict(number=382,links=links,duration=387)
+            episode_match.check_episode(task,episode)
+            for change in (dict(number=309),dict(duration=660),dict(links=[("m","https://cdn.invalid/310.mp4")])):
+                with self.assertRaisesRegex(ValueError,"编号待复核"):
+                    episode_match.check_episode(task,dict(episode,**change))
+            roads.return_value = [("m",[("309","https://cdn.invalid/310.mp4")])]
+            with self.assertRaises(ValueError):
+                sync.links_for(cfg,item,row,{})
+            with self.assertRaises(ValueError):
+                sync.links_for(cfg,replace(item,area="美国"),row,{})
+
+    def test_reviewed_positions_are_unique_within_the_same_cut(self):
+        for edition in episode_match.EDITIONS.values():
+            self.assertEqual(len({v[0] for v in edition.episodes.values()}), len(edition.episodes))
+            self.assertEqual(len({v[1] for v in edition.episodes.values()}), len(edition.episodes))
+            for n, (pos, digest) in edition.episodes.items():
+                self.assertTrue(1 <= n <= edition.total and 1 <= pos <= edition.source_total)
+                self.assertRegex(digest, r"^[a-f0-9]{64}$")
+        family = episode_match.EDITIONS[("chang","123356")]
+        self.assertEqual(family.episodes[102][0],100)
+        self.assertEqual(family.episodes[167][0],168)
+        with self.assertRaisesRegex(ValueError,"编号待复核"):
+            episode_match.check_episode(dict(binding=("other","7"), series=dict(slug="bgm-40388")),
+                                        dict(number=167,duration=1140))
+
+    def test_unreviewed_segments_cannot_publish_from_previous_index(self):
+        cfg = dict(id="bgm-24823-lzizy", binding=("lzizy","32084"), series=dict(slug="bgm-24823"))
+        with self.assertRaisesRegex(ValueError, "编号待复核"):
+            episode_match.check_episode(cfg, {})
+        episode_match.check_episode(dict(cfg,binding=("lzizy","other")), {})
+
     def test_reviewed_arc_keeps_original_positions_and_exact_final_label(self):
         cfg = dict(id="ci-feed", kind="maccms")
         row = dict(id=1, series=dict(title="星之旅", anilist_id=2, year=2025),
@@ -63,6 +118,9 @@ class SingleEpisodeTest(unittest.TestCase):
         with self.assertRaises(feed.DetailConflict):
             sync.links_for(cfg, item, row, {}, new_binding=True)
         self.assertEqual(set(sync.links_for(cfg, item, row, {})), {1, 2})
+        row["_identity"]["episodes"] = None
+        with self.assertRaises(feed.DetailConflict):
+            sync.links_for(cfg, item, row, {}, new_binding=True)
         row["_identity"]["episodes"] = 12
         self.assertEqual(set(sync.links_for(cfg, item, row, {}, new_binding=True)), {1, 2})
         with patch("kazumi.episode_links", return_value=[(3,"a","https://cdn.invalid/3.mp4")]):
@@ -436,6 +494,70 @@ class SourceIndexTest(unittest.TestCase):
                 ORDER BY e.sort_order""",(ids,)).fetchall(),[(1380,0,None),(1380,0,None),(1320,0,None)])
             self.sql("UPDATE episode SET duration_seconds=1200 WHERE id=%s",(ids[2],))
             self.assertEqual(sync.recheck_duration(self.db,1234567),0)
+
+    def test_compatible_single_needs_proof_and_a_different_station(self):
+        sync.save_page(self.db, "ci-feed", self.page(), False)
+        self.assertEqual(self.match(), 1)
+        for pid in ("ci-extra", "ci-copy"):
+            self.sql("INSERT INTO provider_cursor(provider) VALUES (%s)", (pid,))
+            page = self.page()
+            page.items[0].data["vod_play_url"] = f"第1集$https://{pid}.invalid/1.m3u8"
+            sync.save_page(self.db, pid, page, False)
+            self.assertEqual(sync.reconcile(self.db, dict(self.cfg,id=pid,rule=pid),
+                                            self.titles,self.index,None,0), 1)
+        eid, = self.sql("""SELECT e.id FROM episode e JOIN series s ON s.id=e.series_id
+            WHERE s.slug='ci-index' AND e.episode_key='1'""").fetchone()
+        self.sql("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+            VALUES (%s,'ci-index-ci-feed','a',1,'https://cdn.invalid/1.m3u8','HLS')""", (eid,))
+        self.sql("UPDATE anime_source SET rule_name='ci-feed-film' WHERE id='ci-index-ci-copy'")
+        self.sql("""UPDATE source_candidate SET attempts=2,last_error='视频时长不符',
+            retry_at=now()+interval '1 day' WHERE episode_id=%s AND source_id<>'ci-index-ci-feed'""", (eid,))
+        probe = dict(episode=1, mode="direct", height=720, frames=2, duration=1360.5)
+
+        def evidence(samples):
+            self.sql("UPDATE anime_source SET playback_probe=%s WHERE id='ci-index-ci-feed'",
+                     (sync.Jsonb(samples),))
+
+        def check():
+            return sync.recheck_duration(self.db,1234567,compatible_single=True)
+
+        with patch.dict(identity._DURATIONS, {(1234567,990100,2025,"星之旅"):[1300,1310,1320]}):
+            for change in (dict(episode=2),dict(episode=True),dict(height=0),dict(frames=1),
+                           dict(duration=1230),dict(duration=1450),dict(duration="1360")):
+                evidence([{**probe, **change}])
+                self.assertEqual(check(), 0, change)
+            for invalid in ([], probe, [probe, probe], [None]):
+                evidence(invalid)
+                self.assertEqual(check(), 0)
+            evidence([probe])
+            self.assertEqual(sync.recheck_duration(self.db,1234567), 0)
+            for sql in (
+                "UPDATE playback_line SET enabled=false WHERE episode_id=%s",
+                "UPDATE playback_line SET available=false WHERE episode_id=%s",
+                "UPDATE playback_line SET expires_at=now() WHERE episode_id=%s",
+                """INSERT INTO playback_line(episode_id,name,priority,manifest,quality,enabled)
+                   VALUES (%s,'old',2,'https://old.invalid/1.m3u8','HLS',false)""",
+                "UPDATE episode SET duration_seconds=1379 WHERE id=%s",
+                "UPDATE source_candidate SET lease_until=now()+interval '10 minutes' WHERE episode_id=%s",
+                "UPDATE source_candidate SET active=false WHERE episode_id=%s AND source_id='ci-index-ci-extra'",
+                "UPDATE source_candidate SET last_error='视频解码或跳转超时' WHERE episode_id=%s",
+                "UPDATE anime_source SET enabled=false WHERE id='ci-index-ci-extra'",
+                "UPDATE anime_source SET slug='another' WHERE id='ci-index-ci-feed'",
+                "UPDATE source_binding SET anilist_id=900000 WHERE provider='ci-feed'",
+                "UPDATE source_binding SET anilist_id=900000 WHERE provider='ci-extra'",
+            ):
+                with self.db.transaction(force_rollback=True):
+                    self.sql(sql, (eid,) if "%s" in sql else ())
+                    self.assertEqual(check(), 0, sql)
+            line = self.sql("SELECT * FROM playback_line WHERE episode_id=%s", (eid,)).fetchone()
+            self.assertEqual(check(), 1)
+            self.assertEqual(check(), 0)
+            self.assertEqual(self.sql("SELECT * FROM playback_line WHERE episode_id=%s", (eid,)).fetchone(), line)
+            self.assertEqual(self.sql("SELECT duration_seconds FROM episode WHERE id=%s", (eid,)).fetchone(), (1300,))
+            self.assertEqual(self.sql("""SELECT b.provider,c.attempts,c.last_error,c.retry_at<=now()
+                FROM source_candidate c JOIN source_binding b USING(source_id)
+                WHERE c.episode_id=%s ORDER BY b.provider""", (eid,)).fetchall(),
+                [("ci-copy",2,"视频时长不符",False),("ci-extra",0,None,True),("ci-feed",0,None,True)])
 
     def test_individual_oad_bindings_keep_one_provider_and_one_target_each(self):
         pins = {}

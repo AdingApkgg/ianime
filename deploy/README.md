@@ -85,6 +85,10 @@ AniList 明确返回空时长时，只有双侧 ID、日文原名、首播年、
 
 已入库的作品补充 `duration_seconds` 后，可按 Bangumi ID 单独执行 `python3 tools/import/source_index.py --recheck-duration 2108`。例如[《重金属摇滚双面人》发行资料](https://studio4c.shop-pro.jp/?pid=9116560)标注全 12 话，每话约 14 分钟。该命令只更正尚无播放线路、没有验播租约且仍使用原始默认片长的集数，重新排队时长不符的候选，不放宽验播误差。
 
+单线路复核需显式加 `--compatible-single`。仅当已有线路唯一、有效，且该集有唯一解码记录、实测片长同时符合新旧标准时，才校正默认片长并重排其他站点因时长不符被拒的候选。已下架、过期、有其他历史线路或正在验播的集数跳过。工作进程会在最后一次失败确为时长不符时记录 `actual_s` 和 `expected_s`，不记录签名地址。
+
+拆条与重排需要单独核实来源版本。按放送目录、发行目录、片内标题比对后，在 `episode_match.json` 按 Bangumi 作品和话号记录来源序号及该组入口的 SHA-256。大山版只登记逐条核过的早期短篇。[《我们这一家》发行目录](https://zh.wikipedia.org/wiki/我們這一家動畫集數列表)与 [Bangumi 目录](https://bgm.tv/subject/40388/ep)的集序多次变化，按两段标题比对并抽验片内标题。每次入库会先核完整播放组及入口摘要，验播前再核绑定、话号和时长。未登记、入口变更或属于未复核拆条版的候选不能发线。存量错序候选须先备份，再按原始目录重建，不能在旧序号上反复套偏移量。
+
 《游戏王 ZEXAL II》按 [Video Market 日本发行目录](https://www.videomarket.jp/title/167199)每话约 24 分钟校验，包含[总第 84 话](https://www.videomarket.jp/title/167199/A167199011999H01)和[总第 146 话](https://www.videomarket.jp/title/167199/A167199073999H01)。站内对应 Bangumi 48670、AniList 15489，其他季和作品不受影响。
 
 对于独立发行的篇章，`target_first` 指定其在站内的起始集号，`total` 是来源篇章完整集数。例如[《怪》的化猫篇从第 9 集开始](https://lineup.toei-anim.co.jp/ja/tv/ayakashi/episode/9/)，只填第 9–11 集。仅对指定来源 ID 使用 `final_suffix` 接受“第 N 集完结”，其中 N 必须等于核定总集数。[游戏王 ZEXAL II](https://www.tv-tokyo.co.jp/anime/yugioh-zexal/episodes/episodes07/) 从第 74 集起算，[THE BIG-O](https://www.sunrise-inc.co.jp/work/detail.php?cid=74) 取前 13 集，[1993 年 JOJO OVA](https://www.cdjournal.com/news/-/14438) 对应合集第 8–13 集。[为美好的世界献上祝福 OAD](https://animestore.docomo.ne.jp/animestore/CQ/notice-4351) 对应第一季第 11 集。

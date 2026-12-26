@@ -18,6 +18,43 @@ MAPPING = dict(lang="ja", title=ROW["native"], sites=[
 
 
 class IdentityTest(unittest.TestCase):
+    def test_full_acts_are_checked_against_each_complete_playlist(self):
+        import provider_feed as feed
+        import source_index as sync
+        native = "プリンセスチュチュ"
+        catalog = dict(ROW, id=5694, anilist=721, year=2002, title="萩萩公主", native=native)
+        media = dict(MEDIA, id=721, title={"native": native}, format="TV", duration=16,
+                     startDate={"year":2002}, episodes=38)
+        row = identity.candidate(catalog, media)
+        self.assertEqual((row["max_episode"], row["_identity"]["episodes"]), (26,38))
+        self.assertEqual(identity.episode_seconds(row), [1436]*25+[1440])
+        cfg = dict(id="modu",kind="maccms")
+        def listing(count, source="2661"):
+            urls = "#".join(f"第{n}集$https://cdn.invalid/{n}.m3u8" for n in range(1,count+1))
+            return feed.FeedItem(source,"萩萩公主",2002,"日本","","v1",
+                                 {"vod_play_from":"hls","vod_play_url":urls})
+        self.assertEqual(sorted(sync.links_for(cfg,listing(26),row,None)),list(range(1,27)))
+        for item in (listing(25),listing(38),listing(26,"999")):
+            with self.assertRaises(sync.Conflict):
+                sync.links_for(cfg,item,row,None)
+
+    def test_reviewed_episode_durations_require_the_exact_finished_edition(self):
+        for (bgm, aid, year, title, count, old), (minutes, url) in identity._TV_MINUTES.items():
+            self.assertEqual(len(minutes), count)
+            self.assertTrue(url.startswith("https://"))
+            self.assertTrue(all(type(n) is int and n > 0 for n in minutes))
+            media = dict(id=aid, countryOfOrigin="JP", isAdult=False, startDate={"year":year},
+                         episodes=count, format="TV", status="FINISHED", duration=old)
+            row = dict(id=bgm, series=dict(anilist_id=aid, year=year, title=title),
+                       _identity=media, max_episode=count)
+            self.assertEqual(identity.episode_seconds(row), [n*60 for n in minutes])
+            for change in (dict(id=0), dict(episodes=count+1), dict(format="TV_SHORT"),
+                           dict(status="RELEASING"), dict(countryOfOrigin="CN"), dict(isAdult=True),
+                           dict(startDate={"year":year+1}), dict(duration=old+1)):
+                self.assertIsNone(identity.episode_seconds(dict(row, _identity={**media, **change})))
+            self.assertIsNone(identity.episode_seconds(dict(row, max_episode=count-1)))
+            self.assertIsNone(identity.episode_seconds(dict(row, id=0)))
+
     def test_reviewed_source_ids_are_unique_and_episode_targets_fit(self):
         entries = json.loads(Path(identity.__file__).with_name("provider_aliases.json").read_bytes())
         keys = [(i["id"], i["anilist"], i["year"], i["title"]) for i in entries]

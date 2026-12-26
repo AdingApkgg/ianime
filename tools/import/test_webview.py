@@ -64,8 +64,39 @@ class ProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "视频解码失败"):
             webview.decode(None, url, "MP4", 1200)
         page.evaluate.side_effect = [None, {**first, "duration": 30}]
-        with self.assertRaisesRegex(ValueError, "视频时长不符"):
+        with self.assertRaisesRegex(ValueError, "^视频时长不符$") as caught:
             webview.decode(None, url, "MP4", 1200)
+        self.assertIs(type(caught.exception), ValueError)
+        self.assertEqual(worker.reason(caught.exception), "视频时长不符")
+        self.assertEqual(caught.exception.duration_sample, (30, 1200))
+        page.on.side_effect = lambda event, callback: callback(Mock(status=403)) if event == "response" else None
+        page.evaluate.side_effect = [None, {**first, "duration": 30}]
+        with self.assertRaisesRegex(webview.Blocked, "HTTP 403"):
+            webview.decode(None, url, "MP4", 1200)
+
+    def test_duration_samples_only_contain_bounded_numbers(self):
+        self.assertEqual(webview.duration_sample(385.12389, 660), (385.124, 660))
+        for bad in (0, -1, .00001, 86401, 10**500, float("inf"), float("-inf"), float("nan"),
+                    True, None, "123", "https://example.invalid/?token=secret", {}):
+            self.assertIsNone(webview.duration_sample(bad, 660))
+            self.assertIsNone(webview.duration_sample(385, bad))
+
+    @patch("webview.isolated")
+    @patch("webview.sniff")
+    def test_cached_mismatch_uses_the_measurement_for_its_own_media(self, sniff, isolated):
+        first = "https://cdn.invalid/a.mp4?token=secret"
+        second = "https://cdn.invalid/b.mp4"
+        sniff.side_effect = [{first: "MP4", second: "MP4"}, {first: "MP4"}]
+        page = isolated.return_value.__enter__.return_value
+        page.evaluate.side_effect = [None, {"duration": 385.12389}, None, {"duration": 765.4}]
+        report = []
+        with self.assertRaisesRegex(ValueError, "^视频时长不符$"):
+            webview.resolve(None, CFG, RULE, ITEMS[:1], report, episode_number=1)
+        self.assertEqual(isolated.call_count, 2)
+        self.assertEqual([(r["actual_s"], r["expected_s"]) for r in report],
+                         [(765.4, 1561), (385.124, 1561)])
+        self.assertNotIn("cdn.invalid", json.dumps(report))
+        self.assertNotIn("secret", json.dumps(report))
 
     def test_retry_only_network_change(self):
         for error, calls in ((webview.NetworkChanged(), 2), (webview.Blocked("HTTP 429"), 1),

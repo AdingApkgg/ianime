@@ -16,6 +16,27 @@ import webview
 
 
 class HealthTest(unittest.TestCase):
+    @patch("builtins.print")
+    @patch("resolve_worker.failed")
+    @patch("webview.isolated")
+    def test_only_final_mismatch_logs_safe_seconds(self, isolated, failed, log):
+        task = SimpleNamespace(cfg={"id": "test", "indexed_episode_id": 1}, provider="test",
+                               episode={"number": 7, "duration": 660, "links": [
+                                   ["道路", "https://fixture.invalid/clip.mp4?token=secret"]]},
+                               rule={}, avoid=None)
+        db = Mock()
+        db.execute.return_value.fetchone.return_value = None
+        page = isolated.return_value.__enter__.return_value
+        for state, reason, fields in (
+                ({"duration": 385.12389}, "视频时长不符", ("actual_s=385.124", "expected_s=660.000")),
+                ({"duration": float("inf")}, "视频时长不符", ()),
+                (None, "跨站播放或视频解码失败", ())):
+            page.evaluate.side_effect = [None, state]
+            self.assertFalse(resolver.process(db, None, task))
+            self.assertEqual(resolver.worker.reason(failed.call_args.args[-1]), reason)
+            log.assert_called_once_with("test", 7, reason, *fields, flush=True)
+            log.reset_mock()
+
     @patch.dict(public_net._unresolved, {}, clear=True)
     @patch("time.monotonic", return_value=1000)
     @patch("socket.getaddrinfo")
