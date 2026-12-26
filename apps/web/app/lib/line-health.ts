@@ -15,6 +15,13 @@ const initialErrors = new Set([
   "levelLoadError", "levelLoadTimeOut", "levelParsingError", "levelEmptyError",
 ]);
 
+// 有备线时仍快速切走。手选和最后一次机会允许冷清单及首个分片各自完成。
+export function hlsBudgets(manual: boolean, another: boolean) {
+  return manual || !another
+    ? {firstByte: 22000, manifest: 24000, startup: 34000, stall: 18000}
+    : {firstByte: 4500, manifest: 6000, startup: 8000, stall: 9000};
+}
+
 const playbackLoads = new Set(["manifestLoadError", "levelLoadError", "fragLoadError", "keyLoadError", "audioTrackLoadError"]);
 type LoadError = {
   response?: {code?: number} | null;

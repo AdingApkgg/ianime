@@ -110,6 +110,37 @@ def check(browser, mobile):
         context.close()
 
 
+def cold_manifest(browser, manual):
+    """第二路在旧的 4.5 秒截止后才发回清单，手动切换和最后可用线路均应播出。"""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        requests = []
+
+        def delayed(route):
+            requests.append(1)
+            response = route.fetch()
+            time.sleep(5.5)
+            route.fulfill(response=response)
+
+        page.route("**/1/b/index.m3u8", delayed)
+        if not manual:
+            page.route("**/1/a/index.m3u8", lambda r: r.fulfill(status=403))
+        page.goto(WEB + SHOW + "/1", wait_until="domcontentloaded")
+        second = page.get_by_role("button", name="线路 2")
+        before = .5
+        if manual:
+            playing(page, 720)
+            page.locator("video").evaluate("v => v.currentTime=8")
+            before = playing(page, 720, 8)
+            second.click()
+        after = playing(page, 480, before - .25)
+        assert after - before < 5 and len(requests) == 1
+        expect(second).to_have_attribute("aria-pressed", "true")
+    finally:
+        context.close()
+
+
 def slow_and_offline(browser):
     context = browser.new_context()
     page = context.new_page()
@@ -157,6 +188,8 @@ if __name__ == "__main__":
             check(browser, False)
             check(browser, True)
             slow_and_offline(browser)
+            cold_manifest(browser, True)
+            cold_manifest(browser, False)
             check_catalog.run(browser)
             assert not browser.contexts
         finally:

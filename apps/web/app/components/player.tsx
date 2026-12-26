@@ -6,7 +6,7 @@ import { Hls } from "@videojs/hlsjs-video";
 import "@videojs/react/video/skin.css";
 import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
-import { nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
+import { hlsBudgets, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
 
 type Props = {
   slug: string;
@@ -40,6 +40,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   const ready = useRef(false);
   const ended = useRef(false);
   const switching = useRef(false);
+  const manual = useRef(false);
   const choice = useRef(0);
   const tried = useRef(new Set<number>());
   const line = lines[selected];
@@ -67,6 +68,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       seek.current = 0;
       playing.current = true;
     }
+    manual.current = !automatic;
     if (!automatic) tried.current.clear();
     ready.current = false;
     ended.current = false;
@@ -124,6 +126,8 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       progress();
     };
     const mp4 = line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src));
+    const budget = hlsBudgets(manual.current, lines.some((item, i) =>
+      !tried.current.has(i) && i !== selected && item.manifest !== src));
     const supported = mp4 || Hls.isSupported() || !!el.canPlayType("application/vnd.apple.mpegurl");
     const fail = () => {
       if (retired || switching.current || ended.current || el !== video.current) return;
@@ -148,7 +152,8 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
     const stalled = setInterval(() => {
       if (retired || ended.current) return;
       if (ready.current && el.paused) return progress();
-      const limit = !ready.current ? (mp4 ? 20000 : 8000) : stream ? 14000 : 9000;
+      const limit = !ready.current ? (mp4 ? 20000 : budget.startup)
+        : stream ? 14000 : mp4 ? 9000 : budget.stall;
       if (performance.now() - lastProgress > limit) fail();
     }, 1000);
     el.addEventListener("error", fail);
@@ -163,8 +168,11 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       // 清单请求遭到拒绝时可能只收到非致命网络错误。让本集的换线逻辑统一控制次数。
       const defaults = Hls.DefaultConfig;
       engine = new Hls({
+        // 续播和换线从目标分片开始，避免先请求片头再丢弃。
+        startPosition: seek.current > 0 && seek.current < episode.duration_seconds ? seek.current : -1,
         manifestLoadPolicy: {default: {
-          maxTimeToFirstByteMs: 4500, maxLoadTimeMs: 6000, timeoutRetry: null, errorRetry: null,
+          maxTimeToFirstByteMs: budget.firstByte, maxLoadTimeMs: budget.manifest,
+          timeoutRetry: null, errorRetry: null,
         }},
         playlistLoadPolicy: withoutForbiddenRetry(defaults.playlistLoadPolicy),
         fragLoadPolicy: withoutForbiddenRetry(defaults.fragLoadPolicy),

@@ -1,10 +1,20 @@
 import { expect, test, spyOn } from "bun:test";
-import { nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../app/lib/line-health";
+import { hlsBudgets, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../app/lib/line-health";
 import type { Line } from "../app/lib/library";
 
 function line(host: string, id: number): Line {
   return {id, name: host, quality: "HLS", manifest: `https://${host}/${id}.m3u8?token=private`};
 }
+
+test("有备线时保留快速切换，手选和最后一条线路给冷清单留足时间", () => {
+  expect(hlsBudgets(false, true)).toEqual({firstByte:4500, manifest:6000, startup:8000, stall:9000});
+  for (const budget of [hlsBudgets(true, true), hlsBudgets(false, false), hlsBudgets(true, false)]) {
+    expect(budget.firstByte).toBeGreaterThan(16500);
+    expect(budget.manifest).toBeGreaterThanOrEqual(budget.firstByte);
+    expect(budget.startup).toBeGreaterThan(budget.manifest);
+    expect(budget.stall).toBeLessThan(budget.startup);
+  }
+});
 
 test("清单失败立即换线，播放中的普通分片错误交给 HLS 恢复", () => {
   for (const detail of ["manifestLoadError", "manifestLoadTimeOut", "manifestParsingError", "levelLoadError"]) {

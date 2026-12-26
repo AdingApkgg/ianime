@@ -149,10 +149,10 @@ class Health:
 
     @contextmanager
     def probing(self, provider, links=(), *, demand=False):
-        # 魔都的单入口长篇集中在同一主机。已有两集并行解码时，后台优先领别站。
+        # 魔都和电影天堂的长篇集中在同一主机。已有两集并行解码时，后台优先领别站。
         # 只影响下次领单，不占着租约等限流，也不阻断用户点播。
         host = None
-        if provider == "modu" and len(links) == 1:
+        if provider in {"modu", "dytt"} and len(links) == 1:
             host = (urlsplit(links[0][1]).hostname or "").rstrip(".")
         with self.lock:
             # 多个线程可能在上一批查询结果中同时领到同一主机，入场时再原子检查。
@@ -328,9 +328,10 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
                "target_lines": 2, "max_episode": int(key), "priority": desc.get("priority", 100),
                "site_hosts": desc.get("hosts", [])}
         episode = {"number": int(key), "title": title, "duration": duration, "links": desc["links"]}
-        # 仅给后台单入口直链的网络重试多留时间，不占用点播、首次探测或多组轮询的预算。
-        if (not demand and kind == "maccms" and len(desc["links"]) == 1 and last_error in MEDIA_ERRORS
-                and provider in {"dytt", "modu", "lzizy", "ryzy", "chang"}):
+        # 电影天堂的冷分片首轮也可能超过 14 秒。点播与多组轮询仍使用短预算。
+        cold = provider == "dytt" and last_error is None
+        retry = last_error in MEDIA_ERRORS and provider in {"dytt", "modu", "lzizy", "ryzy", "chang"}
+        if not demand and kind == "maccms" and len(desc["links"]) == 1 and (cold or retry):
             cfg["slow_retry"] = True
         if "chapter" in desc:
             cfg["chapter"] = desc["chapter"]

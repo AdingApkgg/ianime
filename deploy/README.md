@@ -60,6 +60,24 @@ python3 tools/import/chart_index.py snapshot/catalog.json snapshot/media.json
 
 ### 采集来源
 
+[TvTFun 公开目录对照](tvtfun-review.md) 记录了按 Bangumi 章节 ID 核对累计话号与季内号的方法，以及同一线路挂多条资源时的去重样本。
+
+#### Bangumi 分集与在线源
+
+运行 `source_index.py` 时，采集器自动维护 `bangumi_schedule`、`bangumi_chapter` 和 `bangumi_retry`。每轮默认刷新至多 6 部，连载优先。已有完整分页快照时，在已初始化的版本目录执行以下命令。两个目录分别存放按作品 ID 分组的 `<subject_id>.json.gz` 数组，API 目录可省略。先核归档的发布摘要，API 快照需包含该作品所有分页。
+
+```sh
+python3 tools/import/source_index.py --chapter-archive /path/to/archive --chapter-api /path/to/official
+```
+
+保留 `sort`（累计号）、`ep`（季内号）、章节 ID、类型、放送日期与来源位置。仅把唯一、已播的正篇关联到原有站内分集，SP 和重号分别留作参考与复核。归档缺少季内号时，只对从 1 开始且与完整季总数一致的目录同号关联。更新失败保留上一次完整目录。已绑定的条目保留站内 ID、评论与播放进度。
+
+AGE 和电影天堂各自维护增量游标。AGE 只解析公开、未受限的播放组，同时检查日文原名、作品类型、所选线路和页面话号。电影天堂只取日本动画详情中的 `dyttm3u8` 组。两者都要通过章节、上游去重、跨域、实际片长、首帧和跳转解码检查。用户手动选线及最后一条 HLS 线路为冷清单预留较长时间，自动首选仍可快速切走。
+
+重复播出、拆条或错序的长篇使用 `chapter_editions.json` 逐话记录。数组依次为来源位置、Bangumi 章节 ID、当前发行版参考秒数、实测毫秒数、播放组 SHA-256、可选的原自动片长。目录、入口摘要或实测时长不符时暂停该候选。未登记的片段不得按位置顺推。可参考[电视台水田版分集表](https://www.tv-asahi.co.jp/doraemon/story/bk/?y=2009)。
+
+#### 来源更新
+
 - 生产启用 providers.json 的站点目录。附加的电影分类与主分类共用来源标识约束。MacCMS 校验日本地区、年份和分类，HTML 规则按配置的详情路径解析。可在版本目录放置已审核的 DM84.json、WYDM.json 规则快照。未提供时从 KazumiRules 索引读取。
 - 暴风、360、索尼、无尽、魔都、iKun、U酷、鸭鸭、厂长、牛牛、闪电、[吉吉](https://jjzy.tv/help_new/)、[如意](https://ryzy.tv/help/)和[茅台](https://caiji.maotaizy.cc/api.php/provide/vod/?ac=list)分别维护目录游标。极速、次元城和樱花动漫（yhdmyy）试采时没有通过播放抽检，配置保留为 `enabled: false`，不参与生产采集。HTML 来源使用 detail_xpath 时还要核对日本地区、标题、年份和播放页所属的作品 ID。
 - 遇到个别目录 TLS 握手失败时，可在宿主机 `.env` 设置 `IANIME_FEED_PROXY` 为本机已有的 HTTP CONNECT 代理地址，并设 `IANIME_FEED_PROXY_FOR=suoni,modu,ikunzy,ryzy,maotai`。默认为空。名单包含同站电影分类，作用范围限目录请求。只把已核对的公网 IP 交给回环代理，仍校验原域名证书。播放页和媒体请求使用原有路径。

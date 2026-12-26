@@ -48,6 +48,18 @@ class HealthTest(unittest.TestCase):
             self.assertNotIn("shared.invalid",health.paused_hosts(background=True))
         self.assertFalse(health.busy_media)
 
+    def test_slow_movie_host_has_two_background_slots(self):
+        health = resolver.Health()
+        links = [["dyttm3u8", "https://edge.invalid/1.m3u8"]]
+        with health.probing("dytt",links) as a, health.probing("dytt",links) as b:
+            self.assertTrue(a and b)
+            self.assertIn("edge.invalid", health.paused_hosts(background=True))
+            with health.probing("dytt",links) as third:
+                self.assertFalse(third)
+            with health.probing("dytt",links,demand=True) as demand:
+                self.assertTrue(demand)
+        self.assertFalse(health.busy_media)
+
     @patch("builtins.print")
     @patch("resolve_worker.failed")
     @patch("webview.isolated")

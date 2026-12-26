@@ -138,7 +138,9 @@ class BindTest(unittest.TestCase):
             one, two = [r[0] for r in self.sql("""SELECT episode_id FROM source_candidate
                 WHERE source_id=%s ORDER BY (descriptor#>>'{chapter,ep}')::int""", (slug+"-dytt",))]
             self.sql("UPDATE episode SET duration_seconds=1440 WHERE id=ANY(%s)", ([one, two],))
-            self.sql("UPDATE source_candidate SET last_error='视频解码或跳转超时' WHERE episode_id=%s", (one,))
+            self.assertTrue(resolver.claim(self.db, one).cfg["slow_retry"])
+            self.sql("""UPDATE source_candidate SET lease_id=NULL,lease_until=NULL,
+                        last_error='视频解码或跳转超时' WHERE episode_id=%s""", (one,))
             task = resolver.claim(self.db, one)
             self.assertTrue(task.cfg["slow_retry"])
             self.assertEqual(task.cfg["source_numbers"], {"m3u8": 2})

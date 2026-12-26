@@ -95,6 +95,11 @@ def check_episode(cfg, episode):
     slug, binding = series.get("slug"), cfg.get("binding")
     if binding in CUTS:
         return CUTS[binding].check(cfg, episode)
+    # 一部作品可以只有新复核目录。其他候选不得借该目录的片长绕过发行版核对。
+    for cut in CUTS.values():
+        if slug == f"bgm-{cut.subject}" and (record := cut.entries.get(episode.get("number"))):
+            if episode["duration"] == record.seconds:
+                raise ValueError("分集编号待复核")
     if any(slug == f"bgm-{subject}" and binding == (site, external)
            for subject, site, external in SPLIT):
         raise ValueError("分集编号待复核")
@@ -108,10 +113,7 @@ def check_episode(cfg, episode):
     for key, edition in EDITIONS.items():
         if binding != key:
             # 特定版本的时长不能让其他未经核实的候选借用。
-            if slug == f"bgm-{edition.subject}" and (episode["duration"] == edition.seconds
-                    or any(cut.subject == edition.subject and episode.get("number") in cut.entries
-                           and episode["duration"] == cut.entries[episode["number"]].seconds
-                           for cut in CUTS.values())):
+            if slug == f"bgm-{edition.subject}" and episode["duration"] == edition.seconds:
                 raise ValueError("分集编号待复核")
             continue
         pair = edition.episodes.get(episode["number"])

@@ -68,10 +68,20 @@ class EditionsTest(unittest.TestCase):
                 self.assertRegex(v.signature, r"^[0-9a-f]{64}$")
                 self.assertTrue(webview.duration_matches(v.measured_ms/1000, v.seconds))
 
+    def test_cut_only_duration_cannot_be_borrowed_by_another_station(self):
+        with patch.dict(CUTS, {self.cfg["binding"]: self.cut}):
+            other = dict(self.cfg, binding=("other", "101"))
+            with self.assertRaisesRegex(ValueError, "编号待复核"):
+                episode_match.check_episode(other, dict(self.ep, duration=1080))
+            episode_match.check_episode(other, dict(self.ep, number=2, duration=1080))
+
     def test_no_specials_or_date_sorting(self):
         version = CUTS["lzizy", "64564"].entries
         self.assertEqual([version[n].position for n in (1, 10, 11, 23, 24, 70)], [2, 11, 13, 26, 27, 79])
-        self.assertFalse({1, 12, 24, 32, 39, 43} & {v.position for v in version.values()})
+        self.assertEqual([version[n].position for n in (83, 104, 200, 202, 211, 214, 221, 294)],
+                         [99, 129, 241, 243, 257, 261, 269, 349])
+        self.assertFalse({1, 12, 24, 32, 39, 43, 244, 245, 259, 260, 267, 268, 283, 322, 342, 348}
+                         & {v.position for v in version.values()})
 
     def test_same_cut_is_checked_for_both_stations(self):
         first = CUTS["chang", "123356"].entries
@@ -86,6 +96,8 @@ class EditionsTest(unittest.TestCase):
             self.assertNotEqual(v.signature, other.signature)
             self.assertEqual(other.measured_ms - v.measured_ms, 19066)
         self.assertEqual((second[102].position, second[167].position), (100, 168))
+        self.assertEqual([second[n].position for n in (297, 298, 311, 312)],
+                         [298, 297, 312, 311])
         with self.assertRaisesRegex(ValueError, "编号待复核"):
             episode_match.check_episode(dict(binding=("other", "1"), series=dict(slug="bgm-40388")),
                                         dict(number=190, duration=first[190].seconds))
