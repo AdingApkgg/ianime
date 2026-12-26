@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from chapter_editions import CUTS, Cut, Entry, digest
+from chapter_editions import CUTS, Cut, Entry, Pair, digest
 import episode_match
 import online_sources
 import webview
@@ -80,8 +80,29 @@ class EditionsTest(unittest.TestCase):
         self.assertEqual([version[n].position for n in (1, 10, 11, 23, 24, 70)], [2, 11, 13, 26, 27, 79])
         self.assertEqual([version[n].position for n in (83, 104, 200, 202, 211, 214, 221, 294)],
                          [99, 129, 241, 243, 257, 261, 269, 349])
-        self.assertFalse({1, 12, 24, 32, 39, 43, 244, 245, 259, 260, 267, 268, 283, 322, 342, 348}
+        self.assertFalse({1, 12, 24, 32, 39, 43, 244, 245, 260, 268, 283, 322, 342, 348}
                          & {v.position for v in version.values()})
+        self.assertEqual([version[n].position for n in (72, 125, 213, 220)], [82, 153, 259, 267])
+        self.assertNotIn(56, version)
+        for n, pair in CUTS["lzizy", "64564"].pairs.items():
+            self.assertEqual(version[n].signature, digest([("lzm3u8", pair.playlist())]))
+            self.assertNotIn(version[n].signature, [sig for _, _, sig in pair.sources])
+
+    def test_both_parts_and_final_program_are_pinned(self):
+        pair = Pair(tuple((p, 500000, digest(self.links[p])) for p in (3,4)), "c"*64)
+        complete = [("正片", pair.playlist())]
+        record = replace(self.entry, signature=digest(complete))
+        cut = replace(self.cut, pairs={1: pair}, entries={1: record})
+        refs = {1: cut.reference(1)}
+        self.assertEqual(cut.align(self.row, self.item, self.links, refs), {1: complete})
+        for p in (3,4):
+            links = {**self.links, p: [("正片", "https://media.invalid/other.m3u8")]}
+            with self.assertRaises(ValueError):
+                cut.align(self.row, self.item, links, refs)
+        with self.assertRaises(ValueError):
+            replace(cut, pairs={1: replace(pair, checksum="d"*64)}).align(self.row,self.item,self.links,refs)
+        with self.assertRaises(ValueError):
+            cut.check(dict(self.cfg, edition=asdict(record)), self.ep)
 
     def test_append_only_series_does_not_guess_the_next_episode(self):
         extended = {**self.links, 5: [("正片", "https://media.invalid/5.m3u8")]}

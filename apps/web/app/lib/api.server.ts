@@ -1,5 +1,6 @@
 import createClient from "openapi-fetch";
 import type { paths } from "./schema";
+import { editionLines } from "./edition.server";
 
 const api = createClient<paths>({
   baseUrl: process.env.API_ORIGIN || "http://127.0.0.1:8080",
@@ -30,7 +31,7 @@ export async function detail(slug: string) {
   return read(await api.GET("/api/v1/series/{slug}", {params: {path: {slug}}}));
 }
 export async function lines(slug: string, key: string) {
-  return read(await api.GET("/api/v1/series/{slug}/episodes/{key}/lines", {
+  return editionLines(slug, key, read(await api.GET("/api/v1/series/{slug}/episodes/{key}/lines", {
     params: {path: {slug, key}},
-  }));
+  })));
 }

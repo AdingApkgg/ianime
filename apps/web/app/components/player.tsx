@@ -7,6 +7,7 @@ import "@videojs/react/video/skin.css";
 import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
 import { hlsBudgets, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
+import { insertion, programTime, sourceTime, type Insertion } from "../lib/program-time";
 
 type Props = {
   slug: string;
@@ -33,6 +34,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   const [position] = useState(() => resumeAt(slug, episode.episode_key));
   const video = useRef<HTMLVideoElement>(null);
   const seek = useRef(position);
+  const offset = useRef<Insertion | undefined>(undefined);
   const lastWrite = useRef(-1);
   const muted = useRef(false);
   const rate = useRef(1);
@@ -50,8 +52,8 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   function flush() {
     const player = video.current;
     if (!player || ended.current || !ready.current || player.currentTime <= 0) return;
-    seek.current = player.currentTime;
-    remember(slug, episode.episode_key, player.currentTime, false);
+    seek.current = programTime(player.currentTime, offset.current);
+    remember(slug, episode.episode_key, seek.current, false);
   }
 
   function restart(index: number, automatic = false) {
@@ -111,6 +113,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   useEffect(() => {
     const el = video.current;
     if (!el) return;
+    offset.current = undefined;
     switching.current = false;
     let retired = false;
     let engine: Hls | null = null;
@@ -120,7 +123,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       if (retired || switching.current || !ready.current || el !== video.current) return;
       // 拖动后下一片可能立刻被拒绝，此时还没有下一次 timeupdate。
       if (Number.isFinite(el.currentTime)) {
-        seek.current = el.currentTime;
+        seek.current = programTime(el.currentTime, offset.current);
         if(el.paused)flush();
       }
       progress();
@@ -181,6 +184,10 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       engine.on(Hls.Events.ERROR, (_, data) => {
         if (switchOnError(data.fatal, data.details, ready.current, data)) fail();
       });
+      engine.on(Hls.Events.LEVEL_LOADED, (_, data) => {
+        if (!retired && el === video.current && !data.details.live)
+          offset.current = insertion(slug, src, data.details.fragments);
+      });
       engine.attachMedia(el);
       engine.loadSource(src);
     } else if (el.canPlayType("application/vnd.apple.mpegurl")) {
@@ -195,7 +202,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       el.removeEventListener("seeking", seeking);
       el.removeEventListener("playing", progress);
       if (!ended.current && ready.current && el.currentTime > 0)
-        remember(slug, episode.episode_key, el.currentTime, false);
+        remember(slug, episode.episode_key, programTime(el.currentTime, offset.current), false);
       engine?.destroy();
       el.removeAttribute("src");
       el.load();
@@ -211,7 +218,8 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
               onLoadedMetadata={event => {
                 const el = event.currentTarget;
                 if (switching.current || ready.current || el !== video.current) return;
-                if (seek.current > 0 && seek.current < el.duration) el.currentTime = seek.current;
+                const target = sourceTime(seek.current, offset.current);
+                if (target > 0 && target < el.duration) el.currentTime = target;
                 ready.current = true;
                 el.muted = muted.current;
                 el.playbackRate = rate.current;

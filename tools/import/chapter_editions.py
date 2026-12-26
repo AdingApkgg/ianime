@@ -1,5 +1,5 @@
 """长篇发行版的逐话复核记录。每项锁定来源位置、正篇 ID、播放组和已核实的时间线。"""
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
@@ -21,6 +21,16 @@ class Entry:
 
 
 @dataclass(frozen=True)
+class Pair:
+    # 前后半话的来源位置、实测毫秒数、入口摘要。两段及最终清单分别校验。
+    sources: tuple
+    checksum: str
+
+    def playlist(self):
+        return f"https://anime.saop.cc/media/editions/{self.checksum}.m3u8"
+
+
+@dataclass(frozen=True)
 class Cut:
     subject: int
     anilist: int
@@ -33,6 +43,7 @@ class Cut:
     ongoing: bool = False
     source_year: int | None = None
     cumulative: bool = False
+    pairs: dict = field(default_factory=dict)
 
     def agrees(self, row, title, year):
         if not row:
@@ -68,8 +79,21 @@ class Cut:
                 or len({group[0][1].partition("?")[0] for group in links.values()}) != size):
             raise ValueError("复核过的播放组已改变")
         result = {}
+        used = set()
         for n, record in self.entries.items():
             group = links[record.position]
+            positions = [record.position]
+            if pair := self.pairs.get(n):
+                positions = [p for p, _, _ in pair.sources]
+                if (len(positions) != 2 or positions[0] != record.position
+                        or positions[0] >= positions[1]
+                        or any(digest(links.get(p)) != expected for p, _, expected in pair.sources)):
+                    raise ValueError("拆分话的入口已变更")
+                # 绝不能将前半话作为整话发给播放器。合并清单也要经过正式解码验播。
+                group = [(group[0][0], pair.playlist())]
+            if used.intersection(positions):
+                raise ValueError("拆分话与已收录分集重复")
+            used.update(positions)
             if refs.get(n) != self.reference(n) or digest(group) != record.signature:
                 raise ValueError("复核过的分集入口已变更")
             result[n] = group
@@ -101,12 +125,23 @@ def _entries(name):
     return {int(n): Entry(*v) for n, v in _rows[name].items()}
 
 
+# 这两次放送的前后篇在来源中各占两个位置。
+_doraemon = {
+    213: Pair(((259, 713996, "260b7c390d0ee59bd1782c2762f9078daa76f0b668d6ee5ef398a6350fc619cd"),
+               (260, 713126, "47fa86b08deb57db0dd35ca3b258e16f8d0e4fd8b69557186355a9907a81cc27")),
+              "0bc5a1bd491ac5c7e94c95850c9d86422c2bf391c25113834e3a04ec1e01fdfe"),
+    220: Pair(((267, 713853, "9e4bcf6863b2bbc275101813b8da9e47ec9ed9df2cc5e534d1021661ee00a41c"),
+               (268, 701820, "ae839b725903a714eba95bfecde006dabe2954b8782fbf932ab008eb6c8e186f")),
+              "427c6d6e697cc2d1b4533e98b63b19ded45c7ff57ec41a84fc4323863bb53afb"),
+}
+
+
 # 放送版与短篇的原始位置不可互换。这里只列能按片内标题或已复核发行目录确认的正篇。
 # https://bgm.tv/subject/18692/ep 和 https://www.tv-asahi.co.jp/doraemon/story/
 # https://bgm.tv/subject/40388/ep 和 https://atashi5.net/story05.html
 CUTS = {
     ("lzizy", "64564"): Cut(18692, 8687, 2005, "哆啦A梦", "多啦A梦新番水田版", 759, 1500,
-                              _entries("lzizy-64564")),
+                              _entries("lzizy-64564"), pairs=_doraemon),
     ("chang", "123356"): Cut(40388, 3006, 2002, "我们这一家", "我们这一家", 330, 1140,
                                _entries("chang-123356")),
     ("dytt", "/index.php/vod/detail/id/21060.html"):

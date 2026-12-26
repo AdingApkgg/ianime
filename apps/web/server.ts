@@ -1,6 +1,7 @@
 import { community } from "./community/index";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { online } from "./online";
+import { editionLines, editionPath } from "./app/lib/edition.server";
 
 const path = "./build/server/index.js";
 const build = await import(path) as ServerBuild;
@@ -53,6 +54,14 @@ const server = Bun.serve({
     if (pathname.startsWith("/online/")) {
       return online(request, api).catch(() => new Response(null, {status:502}));
     }
+    if (pathname.startsWith("/media/editions/")) {
+      if (!["GET", "HEAD"].includes(request.method)) return new Response(null, {status:405});
+      if (search || !editionPath.test(pathname) || !files.has(pathname.slice(1)))
+        return new Response(null, {status:404});
+      return new Response(Bun.file("./build/client" + pathname), {headers:{
+        "Content-Type":"application/vnd.apple.mpegurl", "Cache-Control":"private, no-store",
+      }});
+    }
     if (pathname.startsWith("/media/") || pathname.startsWith("/api/")) {
       const admin = pathname === "/api/admin/control" || pathname === "/api/admin/overview" ||
         pathname === "/api/admin/stats";
@@ -74,9 +83,16 @@ const server = Bun.serve({
       if (write) headers.set("content-type","application/json");
       const range = request.headers.get("range");
       if (range) headers.set("range", range);
-      return fetch(api + pathname + search, { method: request.method, headers, redirect: "manual",
+      const response = await fetch(api + pathname + search, { method: request.method, headers, redirect: "manual",
         body: write ? await request.text() : undefined })
         .catch(() => new Response(null, { status: 502 }));
+      const episode = /^\/api\/v1\/series\/(bgm-18692)\/episodes\/([1-9]\d*)\/lines$/.exec(pathname);
+      if (!episode || !response.ok || request.method !== "GET") return response;
+      try {
+        return Response.json(editionLines(episode[1], episode[2], await response.json()), {
+          headers: {"Cache-Control":"private, no-store"},
+        });
+      } catch { return new Response(null, {status:502}); }
     }
     if (files.has(pathname.slice(1))) {
       return new Response(Bun.file("./build/client" + pathname), {
