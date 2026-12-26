@@ -126,6 +126,16 @@ class BindTest(unittest.TestCase):
             with patch("resolve_worker.finish",return_value=False), self.assertRaises(ValueError):
                 repair.swap(self.db,None,r,folder/"failed")
             self.assertEqual(live(),[old])
+            self.sql("UPDATE anime_source SET kind='kazumi',rule_indexed=false WHERE id=%s",(slug+"-lzizy",))
+            with self.assertRaises(ValueError):
+                repair.inspect(self.db,r)
+            self.sql("UPDATE anime_source SET rule_indexed=true WHERE id=%s",(slug+"-lzizy",))
+            self.sql("""UPDATE source_candidate SET descriptor=jsonb_set(descriptor,'{rule}','{"useWebview":true}')
+                     WHERE source_id=%s""",(slug+"-lzizy",))
+            with self.assertRaises(ValueError):
+                repair.inspect(self.db,r)
+            self.sql("""UPDATE source_candidate SET descriptor=jsonb_set(descriptor,'{rule}','{}')
+                     WHERE source_id=%s""",(slug+"-lzizy",))
             new, sha=repair.swap(self.db,None,r,folder)
             self.assertEqual(live(),[new])
             path=folder/f"{old}.after.json"

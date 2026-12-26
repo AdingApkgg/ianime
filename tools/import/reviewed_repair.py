@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
 from chapter_editions import CUTS, digest
+import provider_feed
 from public_net import public_url
 import resolve_worker as resolver
 import source_index
@@ -68,12 +69,17 @@ def receipt(path, record):
 
 def inspect(db, review, lock=False):
     cut, entry = review.entry()
+    # 旧库存有复用 Kazumi 来源 ID 的 MacCMS 绑定。只接受现行目录的固定直链，
+    # 不能把历史规则或播放页当成直链，亦不改写旧来源的类型。
+    provider = next((p for p in provider_feed.load_providers() if p["id"] == review.provider), None)
+    require(provider and provider["kind"] == "maccms", "不支持规则播放页切换")
     row = db.execute("""SELECT e.id, c.id, c.revision, c.descriptor, a.id, to_jsonb(l)
         FROM playback_line l JOIN episode e ON e.id=l.episode_id
         JOIN series s ON s.id=e.series_id AND s.published AND s.country_code='JP'
         JOIN anime_source old ON old.id=l.provider AND old.slug=s.slug AND old.enabled
         JOIN source_candidate c ON c.episode_id=e.id AND c.active
-        JOIN anime_source a ON a.id=c.source_id AND a.enabled AND a.slug=s.slug AND a.kind='maccms'
+        JOIN anime_source a ON a.id=c.source_id AND a.enabled AND a.slug=s.slug AND a.rule_name=%s
+                 AND (a.kind='maccms' OR (a.kind='kazumi' AND a.rule_indexed))
         JOIN source_binding b ON b.source_id=a.id AND b.anilist_id=s.anilist_id
         JOIN provider_cursor p ON p.provider=b.provider
         JOIN provider_item i ON i.provider=b.provider AND i.external_id=b.external_id AND i.status='bound'
@@ -83,12 +89,13 @@ def inspect(db, review, lock=False):
           AND l.asset_key IS NULL AND l.quality='HLS' AND e.published AND e.sort_order=%s
           AND s.slug=%s AND s.anilist_id=%s AND b.provider=%s AND b.external_id=%s
           AND e.duration_seconds=%s AND (p.paused_until IS NULL OR p.paused_until<=now())
+          AND c.descriptor->'rule'='{}'::jsonb
           AND c.retry_at<=now() AND c.lease_id IS NULL AND c.requested_at IS NULL
           AND NOT EXISTS (SELECT 1 FROM playback_line another WHERE another.episode_id=e.id AND another.provider=a.id)
           AND NOT EXISTS (SELECT 1 FROM source_candidate other WHERE other.episode_id=e.id
                           AND (other.lease_until>now() OR other.requested_at IS NOT NULL))"""
         + (" FOR UPDATE OF e,l,c,a,old FOR SHARE OF b,i,wrong" if lock else ""),
-        (cut.subject, review.observed_chapter, review.old_id, review.old_provider,
+        (provider["rule"], cut.subject, review.observed_chapter, review.old_id, review.old_provider,
          review.number, f"bgm-{cut.subject}", cut.anilist, review.provider, review.external, entry.seconds)).fetchone()
     require(row, "旧线路、分集、来源状态或任务租约已改变")
     eid, cid, revision, desc, sid, old = row
