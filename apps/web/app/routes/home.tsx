@@ -1,7 +1,7 @@
 import { PersonalRows } from "../components/personal";
 import { libraryOptions } from "../lib/library-filters";
 import { Link } from "react-router";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowDownUp, CalendarDays, ChevronRight, Clapperboard, Flame, Play, Trophy } from "lucide-react";
 import type { Route } from "./+types/home";
 import { detail } from "../lib/api.server";
@@ -72,12 +72,14 @@ function Season({season,seasonal}:Pick<HomeData,"season"|"seasonal">) {
 }
 
 function QuickEpisodes({feature:f}:{feature:Feature}) {
-  const [reverse,setReverse] = useState(false);
+  // 首屏链接可直接跳转，排序须等待客户端接管，防止慢网下首击被吞掉。
+  const [reverse,setReverse] = useState<boolean|null>(null);
+  useEffect(()=>setReverse(false),[]);
   const library = useLibrary();
   if (!f.episodesList.length) return null;
   const keys = reverse ? [...f.episodesList].reverse() : f.episodesList;
   return <div className="quick-episodes">
-    <button className="sort" onClick={()=>setReverse(!reverse)}>
+    <button className="sort" disabled={reverse===null} onClick={()=>setReverse(!reverse)}>
       <ArrowDownUp size={15}/>{reverse ? "倒序":"正序"}
     </button>
     <div className="quick-list">
