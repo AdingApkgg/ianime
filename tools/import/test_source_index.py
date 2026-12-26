@@ -13,6 +13,7 @@ import identity
 import provider_feed as feed
 import public_net
 import source_index as sync
+from chapter_editions import Cut, Entry, digest
 
 
 class RoutingTest(unittest.TestCase):
@@ -211,6 +212,28 @@ class SourceIndexTest(unittest.TestCase):
             self.assertEqual(self.match(True),1)
             self.sql("UPDATE provider_item SET status='conflict' WHERE provider='ci-feed'")
             self.assertEqual(self.match(True),0)
+
+    def test_measured_track_only_revises_one_candidate(self):
+        page = self.page(end=3)
+        sync.save_page(self.db,"ci-feed",page,False)
+        self.assertEqual(self.match(),1)
+        self.sql("UPDATE source_candidate SET attempts=4 WHERE source_id='ci-index-ci-feed'")
+        row = self.titles[990100]
+        item = page.items[0]
+        links = sync.links_for(self.cfg,item,row,{})
+        entry = Entry(2,92001,1380,1216000,digest(links[2]))
+        cut = Cut(1234567,990100,2025,"星之旅","星之旅",3,1380,{2:entry})
+        with patch.dict(sync.TRACKS,{("ci-feed","9"):cut}), \
+             patch.dict(row["_identity"],format="TV"), \
+             patch.object(sync.chapters,"references",return_value={2:cut.reference(2)}):
+            sync.bind(self.db,self.cfg,item,row,links,{})
+            result = self.sql("""SELECT e.sort_order,e.duration_seconds,c.attempts,
+                       c.descriptor#>>'{chapter,chapter}', c.descriptor#>>'{edition,measured_ms}'
+                  FROM source_candidate c JOIN episode e ON e.id=c.episode_id
+                 WHERE c.source_id='ci-index-ci-feed' ORDER BY e.sort_order""").fetchall()
+            self.assertEqual(result,[(1,1380,4,None,None),(2,1380,0,'92001','1216000'),(3,1380,4,None,None)])
+            with self.assertRaises(ValueError):
+                sync.bind(self.db,self.cfg,item,row,{**links,2:links[3],3:links[2]}, {})
 
     def test_binding_and_replay(self):
         self.assertEqual(sync.save_page(self.db,"ci-feed",self.page(),False),(1,False))

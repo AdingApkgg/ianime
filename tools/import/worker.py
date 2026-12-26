@@ -18,6 +18,7 @@ import season
 from public_net import public_network
 import webview
 from archive_source import check_stream, maccms, resolve
+from chapter_editions import probe_seconds
 
 
 _paused_until = {}
@@ -236,7 +237,7 @@ def publish_verified(db, cfg, ep, evidence):
     sid, number = cfg["id"], ep["number"]
     if (number != evidence["episode"] or number < 1 or number > cfg["max_episode"]
             or evidence["height"] <= 0 or evidence["frames"] < 2
-            or not webview.duration_matches(evidence["duration"], ep["duration"])):
+            or not webview.duration_matches(evidence["duration"], probe_seconds(cfg, ep, evidence))):
         raise ValueError("分集解码记录无效")
     with db.transaction():
         enabled, previous = db.execute(

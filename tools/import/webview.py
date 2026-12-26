@@ -11,6 +11,7 @@ from playwright.sync_api import Error, sync_playwright
 
 import kazumi
 import online_sources
+from chapter_editions import probe_seconds
 from public_net import SEGMENT_TARGETS, media_segment, public_network, public_url
 
 HLS_JS = Path(__file__).resolve().parents[2] / "apps/web/node_modules/hls.js/dist/hls.min.js"
@@ -398,7 +399,7 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     continue
                 try:
                     options = {"slow_retry": True} if cfg.get("slow_retry") and kind == "HLS" else {}
-                    state = decode(browser, url, kind, ep["duration"], hosts, **options)
+                    state = decode(browser, url, kind, probe_seconds(cfg, ep), hosts, **options)
                 except Blocked:
                     raise
                 except ValueError as exc:

@@ -18,7 +18,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
-from chapter_editions import CUTS
+from chapter_editions import CUTS, TRACKS
 import episode_match
 import identity
 import kazumi
@@ -425,7 +425,13 @@ def bind(db, cfg, item, row, links, rule):
         key = (pid,item.source)
         strict = online_sources.strict(key)
         indexed = strict or db.execute("SELECT to_regclass('bangumi_chapter') IS NOT NULL").fetchone()[0]
-        refs = chapters.references(db,row) if strict else {}
+        tracks = TRACKS.get(key)
+        refs = chapters.references(db,row) if strict or tracks else {}
+        if tracks:
+            # 按标准话号补充原有线路的验播依据。不能用这条路径进行集号转换。
+            subset = tracks.align(row, item, links, refs)
+            if strict or any(links.get(n) != group for n, group in subset.items()):
+                raise ValueError("分集版本身份不符")
         if strict:
             labels = {(name,url):n for n,group in links.items() for name,url in group}
             entries = ((n,name,url) for n,group in links.items() for name,url in group)
@@ -500,6 +506,10 @@ def bind(db, cfg, item, row, links, rule):
         for n in numbers:
             desc = dict(links=links[n], hosts=cfg["site_hosts"], priority=cfg["priority"],
                         rule={k: rule[k] for k in ("baseURL","useWebview") if k in rule})
+            if tracks and n in tracks.entries:
+                desc.update(chapter=refs[n], source_title=item.title,
+                            source_numbers={name:n for name, _ in links[n]},
+                            edition=asdict(tracks.entries[n]))
             if strict:
                 desc["chapter"] = refs[n]
                 desc["source_title"] = item.title

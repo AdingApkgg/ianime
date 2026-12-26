@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from chapter_editions import CUTS, Cut, Entry, Pair, Story, digest, media_host
+from chapter_editions import CUTS, TRACKS, Cut, Entry, Pair, Story, digest, media_host, probe_seconds
 import episode_match
 import online_sources
 import webview
@@ -71,6 +71,46 @@ class EditionsTest(unittest.TestCase):
                 self.assertTrue(0 < v.position <= cut.total and n > 0 and v.chapter > 0)
                 self.assertRegex(v.signature, r"^[0-9a-f]{64}$")
                 self.assertTrue(webview.duration_matches(v.measured_ms/1000, v.seconds))
+
+    def test_line_timing_does_not_change_the_catalog_or_other_lines(self):
+        entry = replace(self.entry, position=1, seconds=1140, measured_ms=1021100,
+                        signature=digest(self.links[1]))
+        cut = replace(self.cut, entries={1:entry})
+        cfg = dict(self.cfg, edition=asdict(entry), source_numbers={"正片":1})
+        ep = dict(self.ep, links=self.links[1], lines=[{"manifest":self.links[1][0][1]}])
+        proof = dict(episode=1, road="正片", duration=1021.09)
+        with patch.dict(TRACKS, {cfg["binding"]:cut}):
+            self.assertEqual(probe_seconds(cfg, ep), 1021.1)
+            self.assertEqual(probe_seconds(cfg, ep, proof), 1021.1)
+            cfg["name"] = "测试"
+            cfg["series"]["homepage"] = "https://example.invalid"
+            with patch("webview.decode",return_value=dict(height=720,frames=3,duration=1021.09)) as decode:
+                log = []
+                resolved, = webview.resolve(None, cfg, {}, [ep], log, episode_number=1)
+                self.assertEqual(decode.call_args.args[3], 1021.1)
+                self.assertEqual(resolved["duration"], 1140)
+                self.assertEqual(probe_seconds(cfg, resolved, log[0]), 1021.1)
+            self.assertEqual(probe_seconds(cfg, dict(ep, number=2)), 1140)
+            self.assertEqual(probe_seconds(dict(cfg, binding=("other","99")), ep), 1140)
+            self.assertEqual(ep["duration"], 1140)
+            for change in (dict(edition=None), dict(chapter=None), dict(source_numbers={"正片":2})):
+                with self.assertRaises(ValueError):
+                    probe_seconds(dict(cfg, **change), ep)
+            for bad in (dict(proof, duration=1023), dict(proof, episode=2), dict(proof, road="其他")):
+                with self.assertRaises(ValueError):
+                    probe_seconds(cfg, ep, bad)
+            for change in (dict(lines=[]), dict(lines=[{"manifest":"https://media.invalid/2.m3u8"}]),
+                           dict(links=self.links[2])):
+                with self.assertRaises(ValueError):
+                    probe_seconds(cfg, dict(ep, **change), proof)
+
+    def test_lupin_preserves_unreviewed_episodes(self):
+        key = ("chang","89782")
+        self.assertFalse(online_sources.strict(key))
+        cut = TRACKS[key]
+        self.assertEqual((cut.subject,cut.anilist,cut.total), (36359,1425,155))
+        self.assertEqual({n:(e.position,e.chapter) for n,e in cut.entries.items()},
+                         {34:(34,154264),83:(83,268589)})
 
     def test_cut_only_duration_cannot_be_borrowed_by_another_station(self):
         with patch.dict(CUTS, {self.cfg["binding"]: self.cut}):

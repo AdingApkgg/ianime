@@ -206,3 +206,27 @@ CUTS = {
         Cut(2782, 1735, 2007, "火影忍者疾风传", "火影忍者", 720, 1380,
             _entries("bfzy-14902-2782"), source_year=2002, cumulative=True),
 }
+
+# 同一话有多种剪辑长度。这里仅补充已核定的个别线路，不重排或截断整季绑定。
+TRACKS = {
+    ("chang", "89782"):
+        Cut(36359, 1425, 1977, "鲁邦三世 第二期", "鲁邦三世TV系列2", 155, 1440, {
+            34: Entry(34, 154264, 1440, 1321819, "03f1db58bbe91191ef0617c1fa95a08b4d3306ce6d7c2c713465c3c8c445659a"),
+            83: Entry(83, 268589, 1440, 1321865, "97b1c0d02a345b3088774f5413c63480fab4e03d1abc14a1d9d34af2a41180ad"),
+        }),
+}
+
+
+def probe_seconds(cfg, episode, evidence=None):
+    """解码按片源的实测长度，入库保留正篇目录时长。地址、话号和清单长度都不可漂移。"""
+    tracks = TRACKS.get(cfg.get("binding"))
+    n = episode["number"]
+    if not tracks or n not in tracks.entries:
+        return episode["duration"]
+    tracks.check(cfg, episode, evidence)
+    if evidence is not None:
+        road, url = episode["links"][0]
+        if (evidence.get("road") != road or len(episode.get("lines", [])) != 1
+                or episode["lines"][0].get("manifest") != url):
+            raise ValueError("分集入口与验播记录不符")
+    return tracks.entries[n].measured_ms / 1000
