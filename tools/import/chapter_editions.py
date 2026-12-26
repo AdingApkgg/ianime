@@ -224,6 +224,9 @@ CUTS = {
     ("hongniu", "144009"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
             _entries("hongniu-144009"), ongoing=True),
+    ("ryzy", "19145"):
+        Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
+            _entries("ryzy-19145"), ongoing=True),
     ("dytt", "/index.php/vod/detail/id/14379.html"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
             _entries("dytt-14379"), ongoing=True),
