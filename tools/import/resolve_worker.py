@@ -15,7 +15,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
-from chapter_editions import CUTS
+from chapter_editions import CUTS, media_host
 import episode_match
 import kazumi
 import online_sources
@@ -348,7 +348,15 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=(), candidate_id=No
             # 分类页提供站点名单，CDN 未知。只从已限定站点的播放器观察实际媒体请求。
             rule = {**rule, "useWebview": True}
             cfg["max_age_minutes"] = 1440
-        return Task(cid, revision, lease, provider, cfg, episode, rule, avoid)
+        return Task(cid, revision, lease, provider, cfg, episode, rule, occupied_hosts(db, eid, avoid))
+
+
+def occupied_hosts(db, eid, avoid):
+    if avoid and "anime.saop.cc" in avoid.split(","):
+        # 索引可能共用站内入口，只有已固定清单和分片主机的短篇可按上游去重。
+        rows = db.execute("SELECT manifest FROM playable_line WHERE episode_id=%s", (eid,))
+        return ",".join(sorted({media_host(url) or "" for url, in rows}))
+    return avoid
 
 
 class Occupied:
@@ -431,7 +439,8 @@ def finish(db, task, ep, evidence):
             if task.provider.removesuffix("-film") in age_duplicates(db,task):
                 raise ValueError("与已有线路共用来源或媒体主机")
         url = ep["lines"][0]["manifest"]
-        if current[0] and (current[0] == "*" or urlsplit(url).hostname in current[0].split(",")):
+        avoid = occupied_hosts(db, cfg["indexed_episode_id"], current[0])
+        if avoid and (avoid == "*" or media_host(url) in avoid.split(",")):
             raise ValueError("与已有线路共用来源或媒体主机")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (media_path(url),))
         # 在取得路径锁后的新快照同时检查跨集冲突与本集旧名称。
@@ -494,7 +503,7 @@ def process(db, browser, task, health=None):
     def allow_media(url):
         nonlocal expired, duplicate
         # 仅新备线避开本集已有媒体主机。换域的其他入口、旧线续期和其他集不受影响。
-        if task.avoid and urlsplit(url).hostname in task.avoid.split(","):
+        if task.avoid and media_host(url) in task.avoid.split(","):
             duplicate = True
             return False
         # 在解码前复用发布时的签名有效期检查，过期链接不占解码次数，继续试其他入口。

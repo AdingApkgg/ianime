@@ -1,0 +1,36 @@
+[
+  {
+    "provider": "chang",
+    "external": "123356",
+    "subject": 40388,
+    "position": 75,
+    "episodes": [
+      75,
+      77
+    ],
+    "origin": "svip11.czzyplay.com",
+    "host": "xgplay4.dibgrt.com",
+    "count": 281,
+    "split": 137,
+    "entry": "aeafd3111cbb6ef0eaa6e76e33b225a65021548742a0cfe705683574e927ec56",
+    "paths": "06dcd4ca81bc2de518ca6da0dec4624b494e97bbd50ad4def3205c5eebde3ad2",
+    "timing": "6da24beb6765531ceaae10dd1568fe0e6a7495fb88d400c3f2f6c91ea82d6630"
+  },
+  {
+    "provider": "dytt",
+    "external": "/index.php/vod/detail/id/21060.html",
+    "subject": 40388,
+    "position": 75,
+    "episodes": [
+      75,
+      77
+    ],
+    "origin": "vip.dytt-hot.com",
+    "host": "vip.dytt-hot.com",
+    "count": 286,
+    "split": 142,
+    "entry": "2efadd602e75dd75c5f9276f02a7ed32253661700900b7be877ea870f0902498",
+    "paths": "074b4c3099e7d0f9218b84aa2ba014e618e513f8e666ec36a5c3dc086460eac8",
+    "timing": "5068a5d88f96e7f5d754f4490d6788ca6dbf369ee54ea5de32d2c3f5b4b293ce"
+  }
+]

@@ -4,6 +4,7 @@
 !.env.example
 /sources/
 tools/import/*.local.json
+windowOrigins.json
 .venv/
 
 # Build output and dependencies

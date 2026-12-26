@@ -1,10 +1,11 @@
 """经过复核的长篇发行版不得按数组顺序猜话号。"""
 from dataclasses import asdict, replace
+from hashlib import sha256
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from chapter_editions import CUTS, Cut, Entry, Pair, digest
+from chapter_editions import CUTS, Cut, Entry, Pair, Story, digest, media_host
 import episode_match
 import online_sources
 import webview
@@ -61,8 +62,11 @@ class EditionsTest(unittest.TestCase):
         for key, cut in CUTS.items():
             self.assertTrue(online_sources.strict(key))
             self.assertTrue(cut.entries)
-            for attr in ("position", "chapter", "signature"):
+            for attr in ("chapter", "signature"):
                 self.assertEqual(len({getattr(v, attr) for v in cut.entries.values()}), len(cut.entries))
+            positions = {(v.position, n if cut.story and n in cut.story.episodes else 0)
+                         for n, v in cut.entries.items()}
+            self.assertEqual(len(positions), len(cut.entries))
             for n, v in cut.entries.items():
                 self.assertTrue(0 < v.position <= cut.total and n > 0 and v.chapter > 0)
                 self.assertRegex(v.signature, r"^[0-9a-f]{64}$")
@@ -104,6 +108,26 @@ class EditionsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cut.check(dict(self.cfg, edition=asdict(record)), self.ep)
 
+    def test_two_stories_reserve_one_source_and_never_publish_the_unsplit_file(self):
+        pin = sha256(self.links[3][0][1].encode()).hexdigest()
+        story = Story(self.cut.subject, 3, (1, 3), pin, "media.invalid")
+        groups = {n: [("正片", story.playlist(n))] for n in story.episodes}
+        entries = {n: replace(self.entry, chapter=91000+n, signature=digest(g)) for n,g in groups.items()}
+        cut = replace(self.cut, story=story, entries=entries)
+        refs = {n: cut.reference(n) for n in entries}
+        self.assertEqual(cut.align(self.row,self.item,self.links,refs), groups)
+        self.assertNotEqual(groups[1],groups[3])
+        for bad in (replace(cut, story=None), replace(cut, entries={1:entries[1]}),
+                    replace(cut, entries={**entries,2:self.entry}),
+                    replace(cut, story=replace(story, entry="c"*64)),
+                    replace(cut, story=replace(story, episodes=(1,1)))):
+            with self.assertRaises(ValueError):
+                bad.align(self.row,self.item,self.links,refs)
+        a = CUTS["chang","123356"].story.playlist(75)
+        b = CUTS["dytt","/index.php/vod/detail/id/21060.html"].story.playlist(75)
+        self.assertNotEqual(media_host(a),media_host(b))
+        self.assertEqual(media_host(a+"?host=bad"),"anime.saop.cc")
+
     def test_append_only_series_does_not_guess_the_next_episode(self):
         extended = {**self.links, 5: [("正片", "https://media.invalid/5.m3u8")]}
         refs = {1: self.cut.reference(1)}
@@ -142,7 +166,7 @@ class EditionsTest(unittest.TestCase):
                 self.assertEqual(tuple(legacy.episodes[n]), (v.position, v.signature))
             self.assertEqual((v.chapter, v.position, v.seconds), (other.chapter, other.position, other.seconds))
             self.assertNotEqual(v.signature, other.signature)
-            self.assertEqual(other.measured_ms - v.measured_ms, 19066)
+            self.assertEqual(other.measured_ms - v.measured_ms, 0 if n==77 else 19066)
         self.assertEqual((second[102].position, second[167].position), (100, 168))
         self.assertEqual([second[n].position for n in (297, 298, 311, 312)],
                          [298, 297, 312, 311])

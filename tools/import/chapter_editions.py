@@ -4,6 +4,7 @@ import hashlib
 import json
 import math
 from pathlib import Path
+from urllib.parse import urlsplit
 
 
 def digest(links):
@@ -31,6 +32,33 @@ class Pair:
 
 
 @dataclass(frozen=True)
+class Story:
+    # 同一入口包含两次放送的短篇。服务端依据同一份记录核对分片并生成互斥的两段。
+    subject: int
+    position: int
+    episodes: tuple
+    entry: str
+    host: str
+
+    def playlist(self, n):
+        if n not in self.episodes:
+            raise ValueError("未知的短篇")
+        key = hashlib.sha256(f"bgm-{self.subject}/{n}/{self.entry}".encode()).hexdigest()
+        return f"https://anime.saop.cc/media/chapters/{key}.m3u8"
+
+
+_stories = {(r["provider"], r["external"]):
+            Story(r["subject"], r["position"], tuple(r["episodes"]), r["entry"], r["host"])
+            for r in json.loads(Path(__file__).with_name("story_editions.json").read_bytes())}
+_media_hosts = {s.playlist(n): s.host for s in _stories.values() for n in s.episodes}
+
+
+def media_host(url):
+    # 仅精确命中的站内索引使用核定的分片主机，不能从任意输入推断出独立线路。
+    return _media_hosts.get(url) or urlsplit(url).hostname
+
+
+@dataclass(frozen=True)
 class Cut:
     subject: int
     anilist: int
@@ -46,6 +74,7 @@ class Cut:
     pairs: dict = field(default_factory=dict)
     # 公网验收确认两条已解码线路中有一条不能稳定跳播时，单独核实的热备。
     backups: frozenset = frozenset()
+    story: Story | None = None
 
     def agrees(self, row, title, year):
         if not row:
@@ -82,10 +111,22 @@ class Cut:
             raise ValueError("复核过的播放组已改变")
         result = {}
         used = set()
+        story = self.story
+        if story:
+            if (story.subject != self.subject or len(set(story.episodes)) != 2 or len(story.episodes) != 2
+                    or story.position not in links
+                    or any(n not in self.entries or self.entries[n].position != story.position
+                           or n in self.pairs for n in story.episodes)
+                    or hashlib.sha256(links[story.position][0][1].encode()).hexdigest() != story.entry):
+                raise ValueError("合辑入口或短篇位置已变更")
+            used.add(story.position)
         for n, record in self.entries.items():
             group = links[record.position]
             positions = [record.position]
-            if pair := self.pairs.get(n):
+            if story and n in story.episodes:
+                positions = []  # 该位置已整体预留，原合辑不能发布为任何单集。
+                group = [(group[0][0], story.playlist(n))]
+            elif pair := self.pairs.get(n):
                 positions = [p for p, _, _ in pair.sources]
                 if (len(positions) != 2 or positions[0] != record.position
                         or positions[0] >= positions[1]
@@ -145,9 +186,10 @@ CUTS = {
     ("lzizy", "64564"): Cut(18692, 8687, 2005, "哆啦A梦", "多啦A梦新番水田版", 759, 1500,
                               _entries("lzizy-64564"), pairs=_doraemon),
     ("chang", "123356"): Cut(40388, 3006, 2002, "我们这一家", "我们这一家", 330, 1140,
-                               _entries("chang-123356")),
+                               _entries("chang-123356"), story=_stories["chang", "123356"]),
     ("dytt", "/index.php/vod/detail/id/21060.html"):
-        Cut(40388, 3006, 2002, "我们这一家", "我们这一家", 330, 1140, _entries("dytt-21060")),
+        Cut(40388, 3006, 2002, "我们这一家", "我们这一家", 330, 1140, _entries("dytt-21060"),
+            story=_stories["dytt", "/index.php/vod/detail/id/21060.html"]),
     # 柯南的海外拆分版。只收逐话核对过的片内标题和清单。
     # https://www.conanpedia.com/zh-hans/TV235 和 https://www.conanpedia.com/zh-hans/TV327
     ("lzizy", "32475"):

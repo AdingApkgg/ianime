@@ -2,6 +2,7 @@ import { community } from "./community/index";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { online } from "./online";
 import { editionLines, editionPath } from "./app/lib/edition.server";
+import { stories } from "./app/lib/story.server";
 
 const path = "./build/server/index.js";
 const build = await import(path) as ServerBuild;
@@ -54,6 +55,7 @@ const server = Bun.serve({
     if (pathname.startsWith("/online/")) {
       return online(request, api).catch(() => new Response(null, {status:502}));
     }
+    if (pathname.startsWith("/media/chapters/")) return stories(request);
     if (pathname.startsWith("/media/editions/")) {
       if (!["GET", "HEAD"].includes(request.method)) return new Response(null, {status:405});
       if (search || !editionPath.test(pathname) || !files.has(pathname.slice(1)))

@@ -13,10 +13,13 @@ fi
 if [[ -n "${IANIME_DISCOVERY:-}" ]]; then
   cp "$IANIME_DISCOVERY" "$out/web/discovery.json"
 fi
+if [[ -n "${IANIME_STORIES:-}" ]]; then
+  cp "$IANIME_STORIES" "$out/web/windowOrigins.json"
+fi
 if [[ -n "${IANIME_COVERS:-}" ]]; then
   mkdir -p "$out/web/build/client/covers"
   find "$IANIME_COVERS" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.webp' \) -exec cp -t "$out/web/build/client/covers" {} +
 fi
-sed 's@from "./community/index"@from "../community/index"@;s@from "./app/lib/edition.server"@from "../app/lib/edition.server"@;s@const path = "\./build/server/index\.js";@import * as compiled from "./server/index.js";@;s@from "./online"@from "../online"@;s/const build = await import(path) as ServerBuild;/const build = compiled as ServerBuild;/' server.ts >build/bundle.ts
+sed 's@from "./community/index"@from "../community/index"@;s@from "./app/lib/@from "../app/lib/@;s@const path = "\./build/server/index\.js";@import * as compiled from "./server/index.js";@;s@from "./online"@from "../online"@;s/const build = await import(path) as ServerBuild;/const build = compiled as ServerBuild;/' server.ts >build/bundle.ts
 bun build build/bundle.ts --target=bun --minify --outfile="$out/web/server.ts"
 (cd "$out" && tar -czf compact.tar.gz web && sha256sum compact.tar.gz >compact.sha)

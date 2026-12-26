@@ -136,7 +136,8 @@ class BindTest(unittest.TestCase):
                 repair.inspect(self.db,r)
             self.sql("""UPDATE source_candidate SET descriptor=jsonb_set(descriptor,'{rule}','{}')
                      WHERE source_id=%s""",(slug+"-lzizy",))
-            new, sha=repair.swap(self.db,None,r,folder)
+            new, sha=repair.swap(self.db,None,r,folder,slow=True)
+            self.assertTrue(decode.call_args.kwargs["slow_retry"])
             self.assertEqual(live(),[new])
             path=folder/f"{old}.after.json"
             with self.assertRaises(ValueError):

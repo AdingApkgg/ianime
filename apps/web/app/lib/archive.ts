@@ -2,6 +2,11 @@ import {Zip,ZipPassThrough,strToU8} from "fflate";
 
 function resource(value:string,base:string) {
   const url=new URL(value,base),parent=new URL(base);
+  // 两个短篇的上游含临时参数。只取当前清单的原始分片，归档索引仅保留本地文件名。
+  if (typeof location!=="undefined" && parent.origin===location.origin &&
+      /^\/media\/chapters\/[a-f0-9]{64}\.m3u8$/.test(parent.pathname) && !parent.search && !parent.hash &&
+      /^https:\/\/(?:xgplay4\.dibgrt\.com|vip\.dytt-hot\.com)\/[A-Za-z0-9_./-]+\.ts(?:\?[^#\s\\]+)?$/.test(value) &&
+      url.href===value) return url.href;
   // 合并话的清单在本站，分片仍在原 CDN。只放行生成器允许的绝对 TS 地址。
   if (typeof location!=="undefined" && parent.origin===location.origin &&
       /^\/media\/editions\/[a-f0-9]{64}\.m3u8$/.test(parent.pathname) && !parent.search && !parent.hash &&

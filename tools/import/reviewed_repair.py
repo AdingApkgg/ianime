@@ -113,12 +113,12 @@ def inspect(db, review, lock=False):
     return eid, cid, revision, sid, old, url
 
 
-def swap(db, browser, review, folder):
+def swap(db, browser, review, folder, *, slow=False):
     cut, entry = review.entry()
     first = inspect(db, review)
     eid, cid, revision, sid, old, url = first
     # 先验播，再取写锁。任何失败都不切换。
-    state = webview.decode(browser, url, "HLS", entry.seconds)
+    state = webview.decode(browser, url, "HLS", entry.seconds, slow_retry=slow)
     require(state.get("time", 0) > min(60, entry.seconds/2)
             and abs(state["duration"] * 1000 - entry.measured_ms) <= 1500,
             "替代片跳播或片长未通过")
@@ -182,6 +182,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", type=Path, help="提交并将每条切换前后的凭据写入新目录")
     mode.add_argument("--rollback", help="逐条回滚，传入切换回执的 SHA-256")
+    parser.add_argument("--slow", action="store_true", help="给冷分片更多加载时间，保持解码和跳播检查")
     args = parser.parse_args()
     with source_index.connect() as db:
         if args.rollback:
@@ -199,7 +200,7 @@ def main():
         with resolver.browser_session() as browser:
             for r in reviews:
                 try:
-                    print("切换",r.number,r.old_id,*swap(db,browser,r,args.apply),flush=True)
+                    print("切换",r.number,r.old_id,*swap(db,browser,r,args.apply,slow=args.slow),flush=True)
                 except webview.Blocked:
                     raise
                 except ValueError as exc:

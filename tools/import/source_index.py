@@ -431,8 +431,8 @@ def bind(db, cfg, item, row, links, rule):
             entries = ((n,name,url) for n,group in links.items() for name,url in group)
             if key in CUTS:
                 links = CUTS[key].align(row, item, links, refs)
-                for n in CUTS[key].pairs:
-                    # 合并后的地址不存在于原始目录，保留首段的来源话号。
+                for n in links:
+                    # 合并和拆分后的地址不存在于原始目录，保留核定的来源话号。
                     labels[tuple(links[n][0])] = CUTS[key].entries[n].position
             elif key in online_sources.PARTS:
                 links = online_sources.part_links(online_sources.PARTS[key],row,item,entries,refs)
