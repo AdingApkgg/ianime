@@ -75,6 +75,8 @@ class Cut:
     # 公网验收确认两条已解码线路中有一条不能稳定跳播时，单独核实的热备。
     backups: frozenset = frozenset()
     story: Story | None = None
+    # 已逐段对齐的额外片段，单位毫秒。节目时长和播放清单总时长分开核对。
+    inserts: dict[int, int] = field(default_factory=dict)
 
     def agrees(self, row, title, year):
         if not row:
@@ -189,7 +191,7 @@ CUTS = {
                                _entries("chang-123356"), story=_stories["chang", "123356"]),
     ("dytt", "/index.php/vod/detail/id/21060.html"):
         Cut(40388, 3006, 2002, "我们这一家", "我们这一家", 330, 1140, _entries("dytt-21060"),
-            story=_stories["dytt", "/index.php/vod/detail/id/21060.html"]),
+            story=_stories["dytt", "/index.php/vod/detail/id/21060.html"], inserts={209:19066}),
     # 柯南的海外拆分版。只收逐话核对过的片内标题和清单。
     # https://www.conanpedia.com/zh-hans/TV235 和 https://www.conanpedia.com/zh-hans/TV327
     ("lzizy", "32475"):
@@ -219,9 +221,10 @@ TRACKS = {
 
 def probe_seconds(cfg, episode, evidence=None):
     """解码按片源的实测长度，入库保留正篇目录时长。地址、话号和清单长度都不可漂移。"""
-    tracks = TRACKS.get(cfg.get("binding"))
     n = episode["number"]
-    if not tracks or n not in tracks.entries:
+    key = cfg.get("binding")
+    tracks = TRACKS.get(key) or CUTS.get(key)
+    if not tracks or n not in tracks.entries or (key not in TRACKS and n not in tracks.inserts):
         return episode["duration"]
     tracks.check(cfg, episode, evidence)
     if evidence is not None:
@@ -229,4 +232,6 @@ def probe_seconds(cfg, episode, evidence=None):
         if (evidence.get("road") != road or len(episode.get("lines", [])) != 1
                 or episode["lines"][0].get("manifest") != url):
             raise ValueError("分集入口与验播记录不符")
+    if n in tracks.inserts:
+        return episode["duration"] + tracks.inserts[n] / 1000
     return tracks.entries[n].measured_ms / 1000

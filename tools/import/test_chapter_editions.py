@@ -70,7 +70,7 @@ class EditionsTest(unittest.TestCase):
             for n, v in cut.entries.items():
                 self.assertTrue(0 < v.position <= cut.total and n > 0 and v.chapter > 0)
                 self.assertRegex(v.signature, r"^[0-9a-f]{64}$")
-                self.assertTrue(webview.duration_matches(v.measured_ms/1000, v.seconds))
+                self.assertTrue(webview.duration_matches((v.measured_ms-cut.inserts.get(n,0))/1000, v.seconds))
 
     def test_line_timing_does_not_change_the_catalog_or_other_lines(self):
         entry = replace(self.entry, position=1, seconds=1140, measured_ms=1021100,
@@ -103,6 +103,18 @@ class EditionsTest(unittest.TestCase):
                            dict(links=self.links[2])):
                 with self.assertRaises(ValueError):
                     probe_seconds(cfg, dict(ep, **change), proof)
+
+    def test_insert_is_pinned_to_one_track_and_still_checks_actual_runtime(self):
+        ep = dict(self.ep, duration=1080, lines=[{"manifest":self.links[3][0][1]}])
+        entry = replace(self.entry, measured_ms=self.entry.measured_ms + 19066)
+        cut = replace(self.cut, entries={1:entry}, inserts={1:19066})
+        cfg = dict(self.cfg,edition=asdict(entry))
+        with patch.dict(CUTS,{cfg["binding"]:cut}):
+            self.assertAlmostEqual(probe_seconds(cfg,ep), 1099.066)
+            self.assertEqual(probe_seconds(cfg,dict(ep,number=2)),1080)
+            self.assertAlmostEqual(probe_seconds(cfg,ep,dict(episode=1,duration=1097.566,road="正片")),1099.066)
+            with self.assertRaisesRegex(ValueError,"时长不符"):
+                probe_seconds(cfg, ep, dict(episode=1, duration=1078.5, road="正片"))
 
     def test_lupin_preserves_unreviewed_episodes(self):
         key = ("chang","89782")
@@ -199,6 +211,8 @@ class EditionsTest(unittest.TestCase):
         first = CUTS["chang", "123356"].entries
         second = CUTS["dytt", "/index.php/vod/detail/id/21060.html"].entries
         self.assertEqual(first.keys(), second.keys())
+        self.assertEqual(CUTS["dytt", "/index.php/vod/detail/id/21060.html"].inserts, {209:19066})
+        self.assertEqual((second[209].position, second[209].chapter), (210,1689379))
         legacy = episode_match.EDITIONS["chang", "123356"]
         for n, v in first.items():
             other = second[n]
