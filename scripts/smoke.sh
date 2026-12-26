@@ -25,7 +25,7 @@ wait_url() {
     if curl --noproxy '*' --max-time 3 -fs "$1" >/dev/null; then return; fi
     sleep 0.5
   done
-  tail -30 "$EVIDENCE"/*.log
+  tail -n 30 -- "$EVIDENCE"/*.log
   exit 1
 }
 wait_url "$API_ORIGIN/health"
