@@ -2,7 +2,7 @@ import {expect, test} from "bun:test";
 import {createHash} from "node:crypto";
 import {storyRoute, splitStories} from "../app/lib/story.server";
 import {readList} from "../app/lib/archive";
-import {insertion, programTime} from "../app/lib/program-time";
+import {timeline, programTime} from "../app/lib/program-time";
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const entry = "https://source.invalid/index.m3u8";
@@ -104,9 +104,9 @@ test("短篇与量子版各按已核实的时差续播",()=>{
       cursor+=duration;
       return result;
     });
-    expect(programTime(400,insertion("bgm-40388",link,parts))).toBeCloseTo(400-diff);
-    expect(insertion("bgm-899",link,parts)).toBeUndefined();
+    expect(programTime(400,timeline("bgm-40388","75",link,parts))).toBeCloseTo(400-diff);
+    expect(timeline("bgm-899","75",link,parts)).toBeUndefined();
     parts[start].duration+=1;
-    expect(insertion("bgm-40388",link,parts)).toBeUndefined();
+    expect(timeline("bgm-40388","75",link,parts)).toBeUndefined();
   }
 });

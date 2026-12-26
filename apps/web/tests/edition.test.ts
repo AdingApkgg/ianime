@@ -1,7 +1,7 @@
 import {expect, test} from "bun:test";
 import {createHash} from "node:crypto";
 import {editionLines, editionPath} from "../app/lib/edition.server";
-import {insertion, programTime, sourceTime} from "../app/lib/program-time";
+import {timeline, programTime, sourceTime} from "../app/lib/program-time";
 import {readList} from "../app/lib/archive";
 
 const url = "https://vip.lz-cdn17.com/file/index.m3u8";
@@ -51,16 +51,65 @@ test("跨版续播按节目时间换算，旧版、其他站点和不匹配的�
     cursor+=duration;
     return f;
   });
-  const shift=insertion("bgm-40388",url,parts);
-  expect(shift?.start).toBeCloseTo(297.536,3);
+  const shift=timeline("bgm-40388","75",url,parts);
+  expect(shift?.[0].start).toBeCloseTo(297.536,3);
   expect(sourceTime(10,shift)).toBe(10);
   expect(programTime(310,shift)).toBeCloseTo(297.536,3);
   expect(sourceTime(400,shift)).toBeCloseTo(419.066,3);
   expect(programTime(sourceTime(600,shift),shift)).toBeCloseTo(600);
-  expect(insertion("bgm-899",url,parts)).toBeUndefined();
-  expect(insertion("bgm-40388",url.replace("dytt-hot","other"),parts)).toBeUndefined();
-  expect(insertion("bgm-40388",url,parts.slice(0,78))).toBeUndefined();
+  expect(timeline("bgm-899","75",url,parts)).toBeUndefined();
+  expect(timeline("bgm-40388","75",url.replace("dytt-hot","other"),parts)).toBeUndefined();
+  expect(timeline("bgm-40388","75",url,parts.slice(0,78))).toBeUndefined();
   parts[76].duration=5.701;
-  expect(insertion("bgm-40388",url,parts)).toBeUndefined();
+  expect(timeline("bgm-40388","75",url,parts)).toBeUndefined();
   expect(programTime(600)).toBe(600);
+});
+
+test("分段多次偏移在各自边界累计，片中换线和续播互逆", () => {
+  const url = "https://bfikuncdn.com/test/index.m3u8";
+  const list: {start:number; duration:number; cc:number}[] = [];
+  let cc=0, cursor=0;
+  const add = (duration:number)=>{
+    list.push({start:cursor,duration,cc});
+    cursor+=duration;
+  };
+  for (const [index, start] of [[87,175.902],[430,866.311],[673,1357.218]] as const) {
+    const duration = (start-cursor)/(index-list.length);
+    while (list.length<index) add(duration);
+    cc++;
+    [3,3,5,3,3,.64].forEach(add);
+    cc++;
+  }
+  const marks=timeline("bgm-36359","83",url,list);
+  expect(marks).toHaveLength(3);
+  for (const [program, source] of [[134,134],[456,473.64],[984,1019.28],[1321,1356.28]]) {
+    expect(sourceTime(program,marks)).toBeCloseTo(source,3);
+    expect(programTime(source,marks)).toBeCloseTo(program,3);
+  }
+  expect(programTime(180,marks)).toBeCloseTo(175.902,3);
+  expect(programTime(871,marks)).toBeCloseTo(848.671,3);
+  expect(programTime(1374.858,marks)).toBeCloseTo(1321.938,3);
+  expect(timeline("bgm-36359","34",url,list)).toBeUndefined();
+  expect(timeline("bgm-36359","83",url.replace(".com/",".com.invalid/"),list)).toBeUndefined();
+  expect(timeline("bgm-36359","83",url,list.slice(0,-1))).toBeUndefined();
+  list[431].duration+=.001;
+  expect(timeline("bgm-36359","83",url,list)).toBeUndefined();
+});
+
+test("鲁邦第 34 集只匹配完整的片中九段清单", () => {
+  const url = "https://s1.bfllvip.com/test/index.m3u8";
+  let cursor=0;
+  const parts=Array.from({length:1330},(_,i)=>{
+    const cc=i<660?0:i<669?1:2;
+    const duration=cc===0?660.68/660:cc===2?661.16/661:i===668?1.76:3;
+    const f={start:cursor,duration,cc};
+    cursor+=duration;
+    return f;
+  });
+  const marks=timeline("bgm-36359","34",url,parts);
+  expect(sourceTime(456,marks)).toBe(456);
+  expect(sourceTime(984,marks)).toBeCloseTo(1009.76,3);
+  expect(programTime(1009.76,marks)).toBeCloseTo(984,3);
+  parts[669].cc=1;
+  expect(timeline("bgm-36359","34",url,parts)).toBeUndefined();
 });
