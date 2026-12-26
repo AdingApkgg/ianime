@@ -1,6 +1,8 @@
 import {Comments} from "../components/comments";
 import {Crumbs} from "../components/discovery";
 import {EpisodeActions} from "../components/personal";
+import { DemandScope, ResolveButton } from "../components/on-demand";
+import type {DownloadState} from "../components/download";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, redirect, useNavigate } from "react-router";
 import { SkipBack, SkipForward } from "lucide-react";
@@ -39,22 +41,38 @@ export default function Watch({loaderData}: Route.ComponentProps) {
   const {ready}=useAccount();
   const [mounted, setMounted] = useState(false);
   const [auto, setAuto] = useState(true);
+  const [download,setDownload] = useState<DownloadState>("stopped");
+  const [deferred,setDeferred] = useState<string>();
   const navigate = useNavigate();
   useEffect(() => setMounted(true), []);
   const ep = episodes[index];
   const live = episodes.map(e=>e.episode_key);
   const previous = adjacentEpisode(live,ep.episode_key,-1);
   const next = adjacentEpisode(live,ep.episode_key,1);
+  const pendingNext = adjacentEpisode(keys,ep.episode_key,1);
   const nextPath = next && watchPath(series.slug,next);
+  useEffect(()=>{setDownload("stopped");setDeferred(undefined);},[series.slug,ep.episode_key]);
+  useEffect(()=>{
+    if (!deferred) return;
+    if (auto && deferred===nextPath && download==="packing") return;
+    setDeferred(undefined);
+    if (auto && deferred===nextPath && download==="saved") void navigate(deferred);
+  },[auto,deferred,download,nextPath,navigate]);
+  function onEnd(){
+    if (!auto || !nextPath) return;
+    if (download==="packing") setDeferred(nextPath);
+    else void navigate(nextPath);
+  }
   const poster = <img alt="" className="screen" src={ep.thumbnail || row?.poster || series.artwork} />;
   return <div className="wrap theater anime-watch">
     <Crumbs parent={["/anime/"+series.slug,series.title]} title={ep.label}/>
+    <DemandScope key={watchPath(series.slug, ep.episode_key)} slug={series.slug}>
     <div className="watch-grid">
-      <section className="min-w-0">
+      <section className="min-w-0" onPlayCapture={()=>setDeferred(undefined)}>
         <Suspense fallback={poster}>
           {mounted && ready ? <Player key={watchPath(series.slug, ep.episode_key)}
             episode={ep} slug={series.slug} lines={sources}
-            onEnd={() => { if (auto && nextPath) navigate(nextPath); }}
+            onEnd={onEnd}
           /> : poster}
         </Suspense>
         <div className="between playback-steps">
@@ -62,13 +80,16 @@ export default function Watch({loaderData}: Route.ComponentProps) {
             : <span aria-disabled="true"><SkipBack size={15}/>上一集</span>}
           <label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)} /> 自动连播</label>
           {nextPath ? <Link to={nextPath}>下一集 <SkipForward size={15}/></Link>
-            : <span aria-disabled="true">下一集 <SkipForward size={15}/></span>}
+            : pendingNext ? <ResolveButton episode={pendingNext} compact/>
+              : <span aria-disabled="true">下一集 <SkipForward size={15}/></span>}
         </div>
+        {deferred && download==="packing" && <small role="status">本集打包完成后自动播放下一集</small>}
         <div className="watch-title">
           <h1>{ep.label} · {ep.title}</h1>
           <Follow slug={series.slug}/>
         </div>
-        <EpisodeActions lines={sources} title={series.title} key={watchPath(series.slug,ep.episode_key)} slug={series.slug} episode={ep.episode_key}/>
+        <EpisodeActions lines={sources} title={series.title} key={watchPath(series.slug,ep.episode_key)}
+          slug={series.slug} episode={ep.episode_key} onDownload={setDownload}/>
         {ep.synopsis && ep.synopsis!==series.synopsis && ep.synopsis!==row?.synopsis && <p>{ep.synopsis}</p>}
         {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
           {series.license_url && <a href={series.license_url}>原作许可</a>}
@@ -79,6 +100,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
         <EpisodePicker key={series.slug} slug={series.slug} episodes={episodes} current={ep.episode_key} pending={keys}/>
       </aside>
     </div>
+    </DemandScope>
     <Comments episode={watchPath(series.slug,ep.episode_key)}/>
     <div className="watch-info">
       <SeriesInfo slug={series.slug} row={row} series={series} pending={keys.length} compact/>

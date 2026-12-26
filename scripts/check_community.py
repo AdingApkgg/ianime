@@ -31,6 +31,13 @@ class Api(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+    def do_POST(self):
+        if self.path != "/api/v1/series/"+slug+"/episodes/2/resolve":
+            return self.send_error(404)
+        self.server.requests += 1
+        self.send_response(self.server.result)
+        self.end_headers()
+
     def do_GET(self):
         path = self.path
         kind = "application/json"
@@ -44,10 +51,17 @@ class Api(BaseHTTPRequestHandler):
             elif path == "/api/v1/series":
                 value = [series]
             elif path.endswith("/indexed"):
-                value = []
+                value = ["2"] if self.server.pending else []
             elif path == "/api/v1/series/"+slug:
-                value = dict(series=series, episodes=episodes)
+                if self.server.pending:
+                    # 中间一集尚未验播，第三集已有线路。连播和续播都不应跳过第二集。
+                    third = dict(episodes[1],episode_key="3",label="第 3 集")
+                    value = dict(series=dict(series,total_episodes=3,latest_episode=3),episodes=[episodes[0],third])
+                else:
+                    value = dict(series=series, episodes=episodes)
             elif path.endswith("/lines"):
+                if self.server.pending and path.endswith("/2/lines"):
+                    return self.send_error(404)
                 value = lines
             else:
                 return self.send_error(404)
@@ -57,6 +71,103 @@ class Api(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def check_next(browser, site, mobile, temp, mock):
+    name = "mobile" if mobile else "desktop"
+    ctx = browser.new_context(viewport={"width":360 if mobile else 1366,"height":844},
+                              is_mobile=mobile,has_touch=mobile,accept_downloads=True)
+    p = ctx.new_page()
+    p.set_default_timeout(15000)
+    p.add_init_script("Object.defineProperty(window,'showSaveFilePicker',{value:undefined})")
+    errors,held,dialogs = [],[],[]
+    p.on("pageerror",lambda e:errors.append(str(e)[:120]))
+    p.on("dialog",lambda d:(dialogs.append(d.message),d.dismiss()))
+    def button(label):
+        return p.get_by_role("button",name=label,exact=True)
+    def first_episode():
+        assert p.goto(site+episode,wait_until="domcontentloaded").ok
+        p.wait_for_function("()=>document.querySelector('video')?.currentTime>0.05")
+        p.locator("video").evaluate("v=>v.pause()")
+        expect(p.get_by_label("自动连播")).to_be_checked()
+    def end():
+        p.locator("video").evaluate("v=>{v.currentTime=v.duration-.6;return v.play()}")
+        p.wait_for_function("()=>document.querySelector('video')?.ended")
+    try:
+        # 只挂起离线包最后一段，播放器的媒体请求照常通过。
+        p.route("**/media/index9.ts",lambda r:held.append(r) if
+                r.request.resource_type=="fetch" and "referer" not in r.request.headers else r.continue_())
+        for cancel in (True, False):
+            first_episode()
+            button("下载").click()
+            button("下载离线包").click()
+            expect(p.locator(".download-box")).to_contain_text("已打包 9")
+            button("关闭下载").click()
+            expect(p.locator(".episode-actions")).to_contain_text("打包中")
+            end()
+            expect(p.get_by_text("本集打包完成后自动播放下一集")).to_be_visible()
+            assert p.url==site+episode and len(held)==1
+            if cancel:
+                with p.expect_event("dialog",timeout=5000):
+                    p.locator(".playback-steps a").click()
+                assert len(dialogs)==1 and "取消下载" in dialogs[0] and p.url==site+episode, (dialogs,p.url)
+                button("下载").click()
+                button("取消下载").click()
+                expect(p.locator(".download-box [role=status]")).to_have_text("已取消")
+                held.pop().abort()
+                expect(p.get_by_text("本集打包完成后自动播放下一集")).to_have_count(0)
+                assert p.url==site+episode
+            else:
+                p.screenshot(path=out/(name+"-deferred.jpg"),quality=78)
+                with p.expect_download() as download:
+                    held.pop().continue_()
+                download.value.save_as(temp/(name+"-deferred.zip"))
+                with zipfile.ZipFile(temp/(name+"-deferred.zip")) as z:
+                    assert z.testzip() is None and len(z.namelist())==11
+                p.wait_for_url(site+base+"/2")
+        print(name,"deferred autoplay, guarded navigation, cancellation, complete ZIP passed",flush=True)
+        mock.pending, mock.requests, mock.result = True, 0, 429
+        first_episode()
+        end()
+        shortcut = p.locator(".playback-steps button")
+        expect(shortcut).to_have_text("解析第 2 集")
+        assert p.url==site+episode and mock.requests==0
+        shortcut.click()
+        expect(p.locator(".playback-steps [role=status]")).to_contain_text("请稍后再试")
+        assert p.evaluate("document.documentElement.scrollWidth<=innerWidth")
+        mock.result = 202
+        shortcut.click()
+        expect(p.locator(".request-grid button")).to_be_disabled()
+        expect(shortcut).to_have_text("停止等待")
+        shortcut.click()
+        expect(p.locator(".request-grid button")).to_be_enabled()
+        assert p.goto(site+base,wait_until="domcontentloaded").ok
+        resume = p.locator(".anime-sheet .actions").get_by_role("button",name="解析第 2 集")
+        expect(resume).to_be_visible()
+        assert mock.requests==2
+        p.screenshot(path=out/(name+"-next.jpg"),quality=78)
+        # 两种成功响应。202 等待浏览器查到线路，204 直接进入。
+        mock.result = 204 if mobile else 202
+        with p.expect_response("**/episodes/2/resolve") as accepted:
+            if mobile:
+                mock.pending = False
+            resume.click()
+        assert accepted.value.status==mock.result
+        if not mobile:
+            with p.expect_response("**/episodes/2/lines") as pending:
+                expect(p.locator(".request-grid button")).to_be_disabled()
+            assert pending.value.status==404
+            mock.pending = False
+        p.wait_for_url(site+base+"/2")
+        p.wait_for_function("()=>document.querySelector('video')?.currentTime>0.05")
+        assert mock.requests==3 and not errors,errors
+        print(name,"pending next, no skip, 429, cancel and resolve",mock.result,"passed",flush=True)
+    finally:
+        mock.pending = False
+        for route in held:
+            route.abort()
+        ctx.close()
+        assert not ctx.pages
 
 
 def run(browser, site, mobile, temp):
@@ -237,6 +348,7 @@ if __name__=="__main__":
             "-hls_playlist_type","vod",str(media/"index.m3u8")],check=True,timeout=40)
         files={f.name for f in media.iterdir()}
         mock=ThreadingHTTPServer(("127.0.0.1",0),Api)
+        mock.pending = False
         threading.Thread(target=mock.serve_forever,daemon=True).start()
         port=int(os.environ.get("COMMUNITY_TEST_PORT","34831"))
         site=f"http://127.0.0.1:{port}"
@@ -254,9 +366,11 @@ if __name__=="__main__":
                 except OSError:
                     time.sleep(.15)
             with sync_playwright() as pw:
-                browser=pw.chromium.launch(chromium_sandbox=bool(os.environ.get("TEST_CHROMIUM_SANDBOX")))
+                browser=pw.chromium.launch(chromium_sandbox=bool(os.environ.get("TEST_CHROMIUM_SANDBOX")),
+                                           executable_path=os.environ.get("TEST_CHROMIUM_PATH"))
                 try:
                     for mobile in (False,True):
+                        check_next(browser,site,mobile,temp,mock)
                         run(browser,site,mobile,temp)
                 finally:
                     browser.close()

@@ -29,9 +29,28 @@ test("周表不超出开播和结束时间，缺失结束日期不跨季续排",
 test("续播与上下集仅指向相邻的可播集，完播不重播原集或跳过缺集",()=>{
   const last = {key:"1",time:12,updated:0,ended:true};
   expect(resumeEpisode(["1","2"],last)).toEqual({key:"2",resume:true});
-  expect(resumeEpisode(["1","3"],last).resume).toBe(false);
+  expect(resumeEpisode(["1","3"],last)).toEqual({key:undefined,resume:false});
   expect(resumeEpisode(["1","3"],{...last,key:"3",ended:false})).toEqual({key:"3",resume:true});
   expect(resumeEpisode([],last)).toEqual({key:undefined,resume:false});
   expect(adjacentEpisode(["1","3"],"3",-1)).toBeUndefined();
   expect(adjacentEpisode(["1","2"],"2",-1)).toBe("1");
+});
+
+test("详情页优先续看原集或紧邻的下一集，待验时保留解析目标",()=>{
+  const last = {key:"1",time:12,updated:0,ended:true};
+  expect(resumeEpisode(["1","3"],last,["2"])).toEqual({key:"2",resume:true});
+  expect(resumeEpisode(["3"],last,["2"])).toEqual({key:"2",resume:true});
+  expect(resumeEpisode(["2","3"],last,["1"])).toEqual({key:"2",resume:true});
+  expect(resumeEpisode(["3"],last,["4"])).toEqual({key:undefined,resume:false});
+  const partial = {...last,ended:false};
+  expect(resumeEpisode(["2"],partial,["1"])).toEqual({key:"1",resume:true});
+  expect(resumeEpisode(["1"],partial,["2"])).toEqual({key:"1",resume:true});
+  expect(resumeEpisode(["2"],partial,["3"])).toEqual({key:undefined,resume:false});
+});
+
+test("无历史时优先首集，没有入口时不创建虚构集号",()=>{
+  expect(resumeEpisode(["2"],undefined,["1"])).toEqual({key:"1",resume:false});
+  expect(resumeEpisode(["1"],undefined,["2"])).toEqual({key:"1",resume:false});
+  expect(resumeEpisode([],undefined,["3"])).toEqual({key:undefined,resume:false});
+  expect(resumeEpisode([])).toEqual({key:undefined,resume:false});
 });

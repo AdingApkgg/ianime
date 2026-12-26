@@ -179,12 +179,13 @@ export function adjacentEpisode(keys: string[], key: string, offset: -1 | 1) {
   return target !== "0" && keys.includes(target) ? target : undefined;
 }
 
-export function resumeEpisode(keys: string[], last?: Progress): {key:string | undefined; resume:boolean} {
-  if (last && keys.includes(last.key)) {
-    const key = last.ended ? adjacentEpisode(keys, last.key, 1) : last.key;
-    if (key) return {key, resume:true};
-  }
-  return {key:keys[0], resume:false};
+export function resumeEpisode(keys: string[], last?: Progress, pending: string[] = []): {key:string | undefined; resume:boolean} {
+  if (!last) return {key:pending.includes("1") ? "1" : keys[0], resume:false};
+  // 看完的那集可能已下线，续播只要求目标集仍有入口。缺集时交给用户选集。
+  const available = pending.length ? keys.concat(pending) : keys;
+  const key = last.ended ? adjacentEpisode(available,last.key,1)
+    : available.includes(last.key) ? last.key : undefined;
+  return {key, resume:!!key};
 }
 
 export const clock = (s: number) => Math.floor(s / 60).toString().padStart(2, "0")

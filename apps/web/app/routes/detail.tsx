@@ -7,6 +7,7 @@ import { subject } from "../lib/popular.server";
 import { officialVideos } from "../lib/official";
 import { resumeEpisode, useLibrary, watchPath } from "../lib/library";
 import { EpisodePicker, Related, SeriesExtras, SeriesInfo } from "../components/catalog";
+import { DemandScope, ResolveButton } from "../components/on-demand";
 
 export async function loader({params}: Route.LoaderArgs) {
   const slug = params.slug;
@@ -38,18 +39,22 @@ export default function Anime({loaderData:{slug,row,data,keys,offline,official}}
   const episodes = data?.episodes ?? [];
   const series = data?.series;
   const last = useLibrary().history[slug];
-  const {key,resume} = resumeEpisode(episodes.map(e=>e.episode_key),last);
+  const {key,resume} = resumeEpisode(episodes.map(e=>e.episode_key),last,offline ? [] : keys);
   const target = episodes.find(e=>e.episode_key===key);
   return <div className="wrap front anime-detail">
     <Crumbs parent={["/library","番剧库"]} title={row?.title || series?.title || slug}/>
-    <SeriesInfo slug={slug} row={row} series={series} pending={offline?null:keys.length}>
-      {target ? <Link className="primary" to={watchPath(slug,target.episode_key)}>
-        <Play size={17} fill="currentColor"/>{resume ? "继续观看 · "+target.label : "立即播放"}
-      </Link> : !offline && keys.length ? <a className="primary" href="#episodes"><ListVideo size={18}/>选集解析</a> :
-        official && <a className="primary" href="#official"><ExternalLink size={17}/>官方观看入口</a>}
-    </SeriesInfo>
-    {!offline && <EpisodePicker key={slug} slug={slug} episodes={episodes} pending={keys} resume={key}/>}
-    <SeriesExtras official={official} synopsis={row?.synopsis || series?.synopsis} empty={!offline && !target && !keys.length}/>
+    <DemandScope key={slug} slug={slug}>
+      <SeriesInfo slug={slug} row={row} series={series} pending={offline?null:keys.length}>
+        {target ? <Link className="primary" to={watchPath(slug,target.episode_key)}>
+          <Play size={17} fill="currentColor"/>{resume ? "继续观看 · "+target.label : key==="1" ? "立即播放" : "播放 · "+target.label}
+        </Link> : key ? <ResolveButton episode={key}/> :
+          !offline && (episodes.length || keys.length) ? <a className="primary" href="#episodes">
+            <ListVideo size={18}/>{episodes.length ? "选择剧集" : "选集解析"}
+          </a> : official && <a className="primary" href="#official"><ExternalLink size={17}/>官方观看入口</a>}
+      </SeriesInfo>
+      {!offline && <EpisodePicker slug={slug} episodes={episodes} pending={keys} resume={key}/>}
+    </DemandScope>
+    <SeriesExtras official={official} synopsis={row?.synopsis || series?.synopsis} empty={!offline && !episodes.length && !keys.length}/>
     <Related row={row}/>
     {series?.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
       {series.license_url && <a href={series.license_url}>原作许可</a>}</div>}
