@@ -1,0 +1,193 @@
+"""公开站外播放器。只处理已逐篇核实的静态目录，不提取、代理或缓存平台的视频地址。"""
+import argparse
+from dataclasses import dataclass, asdict
+from hashlib import sha256
+import json
+import math
+from pathlib import Path
+import re
+import unicodedata
+
+from psycopg.types.json import Jsonb
+
+import bangumi_episodes as chapters
+from reviewed_repair import receipt, require
+import resolve_worker
+import source_index
+import webview
+
+
+@dataclass(frozen=True)
+class Player:
+    subject: int
+    chapter: int
+    episode: int
+    title: str
+    token: str
+    id: str
+    seconds: int
+
+    @property
+    def manifest(self):
+        require(re.fullmatch(r"av[1-9][0-9]{0,15}|BV[0-9A-Za-z]{10}", self.id), "无效的播放器编号")
+        query = "aid=" + self.id[2:] if self.id.startswith("av") else "bvid=" + self.id
+        return "https://player.bilibili.com/player.html?" + query + "&p=1&autoplay=0&danmaku=0"
+
+    @property
+    def origin(self):
+        return f"https://www.bilibili.com/video/{self.id}/"
+
+    @property
+    def provider(self):
+        return f"bgm-{self.subject}-bilibili"
+
+    def check(self, proof):
+        duration = proof.get("duration")
+        require(proof.get("mode") == "embed" and proof.get("episode") == self.episode
+                and proof.get("chapter") == self.chapter
+                and proof.get("manifest") == self.manifest and proof.get("token") == self.token
+                and type(duration) in (float, int) and math.isfinite(duration)
+                and duration > 20 and abs(duration - self.seconds) < 1
+                and proof.get("height", 0) >= 180 and proof.get("frames", 0) >= 2
+                and .53 < proof.get("middle", 0) / duration < .60
+                and 0 < duration - proof.get("time", 0) < 20, "站外播放器验播不符")
+
+
+PLAYERS = tuple(Player(**item) for item in json.loads(
+    Path(__file__).with_name("embedded_players.json").read_bytes()))
+
+
+def probe(browser, item):
+    """只让官方 iframe 自行加载。按真实母页的来源、沙箱和权限验证跳播。"""
+    with browser.new_context(viewport={"width":1280,"height":800}, accept_downloads=False,
+                             service_workers="block") as context:
+        page = context.new_page()
+        page.set_default_timeout(25000)
+        origin = "https://anime.saop.cc/"
+        page.route(origin, lambda route: route.fulfill(content_type="text/html", body="<!doctype html><body>"))
+        blocked = []
+        page.on("response", lambda r: blocked.append(r.status) if r.status in webview.DENIED else None)
+        page.goto(origin)
+        page.evaluate("""src=>{
+          const f=document.createElement('iframe');
+          f.sandbox='allow-scripts allow-same-origin';
+          f.width=960; f.height=540; f.allow='autoplay; fullscreen; picture-in-picture';
+          f.referrerPolicy='strict-origin-when-cross-origin';f.src=src;document.body.append(f);
+        }""", item.manifest)
+        frame = page.locator("iframe").element_handle().content_frame()
+        video = frame.locator("video").first
+        video.wait_for()
+        require(not blocked and frame.url == item.manifest, "站外播放器被拒绝或重定向")
+        video.evaluate("v=>{v.muted=true;v.play().catch(()=>{})}")
+        frame.wait_for_function("""()=>{const v=document.querySelector("video");
+          return !v.paused && v.currentTime > 1 && v.videoHeight > 0 && v.readyState>=2}""")
+        video.hover()
+        frame.wait_for_function("t=>document.body.textContent.normalize('NFKC').includes(t)",
+                                arg=unicodedata.normalize("NFKC", item.token))
+        duration = video.evaluate("v=>v.duration")
+        require(not blocked and abs(duration-item.seconds)<1, "站外播放器拒绝或片长已改变")
+        points = []
+        for target in (duration * .55, duration - 15):
+            video.evaluate("(v,t)=>{v.currentTime=t}",target)
+            frame.wait_for_function("""t=>{let v=document.querySelector("video");
+              return !v.paused && !v.seeking && v.currentTime>t+.6 && v.readyState>=2}""",arg=target)
+            points.append(video.evaluate("v=>v.currentTime"))
+            require(not blocked and frame.url == item.manifest and target < points[-1] < target+6,
+                    "站外播放器跳转未通过")
+        height, frames = video.evaluate("v=>[v.videoHeight,v.getVideoPlaybackQuality().totalVideoFrames]")
+        proof = dict(episode=item.episode, chapter=item.chapter, manifest=item.manifest, mode="embed",
+                     token=item.token, height=height, frames=frames, duration=duration,
+                     middle=points[0], time=points[1])
+        item.check(proof)
+        return proof
+
+
+def inspect(db, item, *, lock=False):
+    result = db.execute("""SELECT e.id,s.anilist_id,e.duration_seconds FROM bangumi_chapter c
+        JOIN episode e ON e.id=c.episode_id JOIN series s ON s.id=e.series_id
+        WHERE c.id=%s AND c.name=%s AND s.slug=%s AND s.published AND e.published"""
+        + (" FOR UPDATE OF e FOR SHARE OF s,c" if lock else ""),
+        (item.chapter,item.title,f"bgm-{item.subject}")).fetchone()
+    require(result, "正篇未匹配")
+    eid,aid,old = result
+    cfg = dict(series=dict(anilist_id=aid), indexed_episode_id=eid,
+               chapter=dict(subject=item.subject,chapter=item.chapter,ep=item.episode,sort=item.episode))
+    chapters.guard(db,cfg,item.episode,lock=lock)
+    if lock:
+        pending = db.execute("""SELECT lease_id,lease_until,requested_at FROM source_candidate
+             WHERE episode_id=%s ORDER BY id FOR UPDATE""",(eid,)).fetchall()
+        require(all(lid is None and until is None and at is None for lid,until,at in pending),
+                "该集正在解析或已排队")
+    return eid,old
+
+
+def publish(db, entries, proofs, folder):
+    """本入口仅补空缺。其他现有线路、人工片长、在途任务和已停用来源都不得覆盖。"""
+    require(entries == PLAYERS and len(entries)==len(proofs)>0, "复核清单不完整")
+    provider = entries[0].provider
+    with db.transaction():
+        db.execute("SET LOCAL lock_timeout='4s'")
+        require(not db.execute("SELECT 1 FROM anime_source WHERE id=%s",(provider,)).fetchone(),
+                "该播放器已登记")
+        before = []
+        for item, proof in zip(entries,proofs):
+            item.check(proof)
+            eid,old = inspect(db,item,lock=True)
+            require(item.provider == provider and old == 1500 and not db.execute("""
+                SELECT 1 FROM playback_line WHERE episode_id=%s OR manifest=%s""",
+                (eid,item.manifest)).fetchone(), "分集非空或片长已变更")
+            before.append(dict(eid=eid,previous=old,item=asdict(item)))
+        receipt(folder/"before.json",before)
+        db.execute("""INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes,rule_name,
+             chapter_mode,playback_probe,last_poll_at,last_run_at,last_finish_at)
+             VALUES(%s,'archive','哔哩哔哩',%s,true,43200,'bilibili','embed',%s,now(),now(),now())""",
+             (provider,f"bgm-{entries[0].subject}",Jsonb(proofs)))
+        after = []
+        for item, row in zip(entries,before):
+            eid = row["eid"]
+            db.execute("UPDATE episode SET duration_seconds=%s WHERE id=%s",(item.seconds,eid))
+            line = db.execute("""INSERT INTO playback_line AS l(episode_id,name,priority,manifest,
+                 origin,provider,quality) VALUES(%s,'哔哩哔哩',900,%s,%s,%s,'EMBED')
+                 RETURNING to_jsonb(l)""",(eid,item.manifest,item.origin,provider)).fetchone()[0]
+            after.append(dict(**row,line=line))
+        checksum = receipt(folder/"after.json",after)
+    return checksum
+
+
+def rollback(db, path, checksum):
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest()==checksum, "回执摘要不符")
+    rows = json.loads(raw)
+    require(len(rows)==len(PLAYERS), "回执不完整")
+    with db.transaction():
+        db.execute("SET LOCAL lock_timeout='4s'")
+        for item,row in zip(PLAYERS,rows):
+            eid,seconds = inspect(db,item,lock=True)
+            actual = db.execute("""SELECT to_jsonb(l) FROM playback_line l
+                WHERE episode_id=%s FOR UPDATE""",(eid,)).fetchall()
+            require(row["eid"]==eid and row["previous"]==1500 and seconds==item.seconds
+                    and row["item"]==asdict(item) and actual==[(row["line"],)]
+                    and row["line"]["provider"]==item.provider and row["line"]["manifest"]==item.manifest,
+                    "线路已变化，不能自动回滚")
+            db.execute("UPDATE playback_line SET enabled=false WHERE id=%s",(row["line"]["id"],))
+            db.execute("UPDATE episode SET duration_seconds=%s WHERE id=%s",(row["previous"],eid))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--apply",type=Path)
+    mode.add_argument("--rollback",nargs=2,metavar=("RECEIPT","SHA256"))
+    args = parser.parse_args()
+    with source_index.connect() as conn:
+        if args.rollback:
+            rollback(conn,Path(args.rollback[0]),args.rollback[1])
+        else:
+            for entry in PLAYERS:
+                inspect(conn,entry)
+            with resolve_worker.browser_session() as engine:
+                checks = [probe(engine,entry) for entry in PLAYERS]
+            print("验播通过",[(p["episode"],p["height"],round(p["duration"])) for p in checks])
+            if args.apply:
+                args.apply.mkdir(mode=0o700)
+                print("新增",len(checks),publish(conn,PLAYERS,checks,args.apply))

@@ -8,12 +8,14 @@ import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
 import { hlsBudgets, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
 import { timeline, programTime, sourceTime, type Timeline } from "../lib/program-time";
+import { embeddedSource } from "../lib/embedded";
 
 type Props = {
   slug: string;
   episode: Episode;
   lines: Line[];
   onEnd: () => void;
+  onEmbedded?: (value: boolean) => void;
 };
 
 function sessionId() {
@@ -25,7 +27,7 @@ function sameFile(a: Line, b: Line) {
   return !!a.asset_key && a.asset_key === b.asset_key && a.byte_length === b.byte_length;
 }
 
-export default function Player({ slug, episode, lines, onEnd }: Props) {
+export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Props) {
   const [selected, setSelected] = useState(() => nextLine(lines));
   const [active, setActive] = useState(selected);
   const [attempt, setAttempt] = useState(0);
@@ -46,6 +48,9 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
   const choice = useRef(0);
   const tried = useRef(new Set<number>());
   const line = lines[selected];
+  const frame = embeddedSource(slug, episode.episode_key, line);
+  const embedded = !!frame;
+  useEffect(() => { onEmbedded?.(embedded); }, [onEmbedded, embedded]);
   const stream = line.asset_key ? "/online/" + slug + "/" + episode.episode_key + "/" + line.id + "/" + sid + ".mp4" : "";
   const src = stream || line.manifest;
 
@@ -211,7 +216,10 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
 
   return <>
     <div className="screen">
-      <I18nProvider locale="zh-CN">
+      {frame ? <iframe key={attempt} className="embedded-video" src={frame.src}
+        title={episode.title + " · 哔哩哔哩站外播放器"} sandbox="allow-scripts allow-same-origin"
+        referrerPolicy="strict-origin-when-cross-origin" allow="autoplay; fullscreen; picture-in-picture"
+        allowFullScreen/> : <I18nProvider locale="zh-CN">
         <VideoPlayer key={attempt} title={episode.title}>
           <VideoSkin className="media-skin">
             <Video ref={video} playsInline preload="auto" poster={episode.thumbnail}
@@ -253,7 +261,7 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
             />
           </VideoSkin>
         </VideoPlayer>
-      </I18nProvider>
+      </I18nProvider>}
       {error && <div className="failed" role="alert">
         <p>所有线路暂时不可用</p>
         <button className="primary" onClick={() => restart(nextLine(lines))}><RotateCcw size={16}/>重试</button>
@@ -263,8 +271,13 @@ export default function Player({ slug, episode, lines, onEnd }: Props) {
       <span><Radio size={18}/> 播放线路</span>
       {lines.map((item, index) => <button key={item.id} aria-pressed={index === active}
         onClick={() => {if (index !== active || error) void choose(index);}}>
-        {item.name} <small>{item.quality}</small>
+        {item.name} <small>{item.quality === "EMBED" ? "嵌入" : item.quality}</small>
       </button>)}
     </div>
+    {frame && <div className="embed-note">
+      <span>在哔哩哔哩播放器内点播，进度由对方管理。</span>
+      <button type="button" onClick={() => restart(selected)}>重新加载</button>
+      <a target="_blank" rel="noreferrer" href={frame.origin}>打开原视频</a>
+    </div>}
   </>;
 }

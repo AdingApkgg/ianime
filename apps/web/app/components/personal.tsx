@@ -3,7 +3,7 @@ import type {Line} from "../lib/library";
 import {useEffect,useState} from "react";
 import {Link} from "react-router";
 import {Bell, Bookmark, Check, ChevronRight, Heart, History, Share2, ThumbsUp, Trash2} from "lucide-react";
-import {useAccount,mark,clearPersonal,clock,useLibrary,watchPath,type SavedKind} from "../lib/library";
+import {useAccount,mark,clearPersonal,clock,useLibrary,watchPath,type SavedKind,remember} from "../lib/library";
 import type {card} from "../lib/popular.server";
 import {historyPath} from "../lib/library-filters";
 type Card=ReturnType<typeof card>;
@@ -14,6 +14,7 @@ export function EpisodeActions({slug,episode,lines,title,onDownload}:{
   const {ready}=useAccount();
   const path=watchPath(slug,episode);
   const lib=useLibrary();
+  const direct=lines.filter(line=>line.quality!=="EMBED");
   const [copied,setCopied]=useState(false);
   const [address,setAddress]=useState("");
   const favorite=lib.favorites.includes(path), liked=lib.likes.includes(path);
@@ -29,7 +30,11 @@ export function EpisodeActions({slug,episode,lines,title,onDownload}:{
       <ThumbsUp size={16}/>{liked?"已赞":"点赞"}
     </button>
     <button onClick={share}>{copied?<Check size={16}/>:<Share2 size={16}/>}{copied?"链接已复制":"分享"}</button>
-    <DownloadPanel episode={path} lines={lines} title={title} onDownload={onDownload}/>
+    {direct.length>0 ? <DownloadPanel episode={path} lines={direct} title={title} onDownload={onDownload}/>
+      : <button disabled={!ready || lib.episodes[path]?.ended}
+          onClick={()=>remember(slug,episode,0,true)}>
+          <Check size={16}/>{lib.episodes[path]?.ended?"已看完":"标记看完"}
+        </button>}
     {address && <input aria-label="分享地址" readOnly onFocus={e=>e.target.select()} value={address}/>}
   </div>;
 }
