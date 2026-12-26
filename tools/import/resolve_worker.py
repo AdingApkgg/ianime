@@ -15,6 +15,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
+from chapter_editions import CUTS
 import episode_match
 import kazumi
 import online_sources
@@ -294,7 +295,8 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
         # 单一候选、续期和后续重试仍有机会，不改变任何分集校验或发布条件。
         row = db.execute("""WITH chosen AS (
             SELECT c.id,c.revision,c.descriptor,b.provider,a.id AS sid,a.name,a.kind,
-                   s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid,b.external_id
+                   s.slug,s.anilist_id,s.homepage,e.episode_key,e.title,e.duration_seconds,lines.avoid,b.external_id,
+                   c.last_error
             """ + ELIGIBLE + FREE + (DEMAND if demand else BACKGROUND + UNPAUSED) + """
               AND c.episode_id=%s
             ORDER BY coalesce(lines.refresh,false) DESC, coalesce(lines.avoid='*',false),
@@ -318,17 +320,24 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
              list(paused_hosts if demand else REGIONAL), list(EPISODE_ERRORS), Jsonb(rates or {}), lease)).fetchone()
         if not row:
             return None
-        cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration, avoid, external = row
+        (cid, revision, desc, provider, sid, name, kind, slug, aid, home, key, title, duration, avoid,
+         external, last_error) = row
         cfg = {"id": sid, "name": name, "kind": kind, "indexed_episode_id": eid,
                "binding": (provider,external),
                "series": {"slug": slug, "anilist_id": aid, "homepage": home},
                "target_lines": 2, "max_episode": int(key), "priority": desc.get("priority", 100),
                "site_hosts": desc.get("hosts", [])}
         episode = {"number": int(key), "title": title, "duration": duration, "links": desc["links"]}
+        # 仅给后台单入口直链的网络重试多留时间，不占用点播、首次探测或多组轮询的预算。
+        if (not demand and kind == "maccms" and len(desc["links"]) == 1 and last_error in MEDIA_ERRORS
+                and provider in {"dytt", "modu", "lzizy", "ryzy", "chang"}):
+            cfg["slow_retry"] = True
         if "chapter" in desc:
             cfg["chapter"] = desc["chapter"]
             cfg["source_title"] = desc.get("source_title")
             cfg["source_numbers"] = desc.get("source_numbers",{})
+            if "edition" in desc:
+                cfg["edition"] = desc["edition"]
         rule = desc.get("rule", {})
         if rule.get("baseURL"):
             # 分类页提供站点名单，CDN 未知。只从已限定站点的播放器观察实际媒体请求。
@@ -392,15 +401,24 @@ def finish(db, task, ep, evidence):
                 WHERE id=%s AND lease_id=%s""", (task.id, task.lease))
             return False
         chapters.guard(db,cfg,task.episode["number"],lock=True)
-        if expected := chapters.verified_seconds(db,cfg,task.episode["number"]):
-            if ep["duration"]!=expected or task.episode["duration"] not in (1260,expected):
+        number = task.episode["number"]
+        cut = CUTS.get(cfg.get("binding"))
+        if cut:
+            expected = cut.check(cfg, task.episode, evidence)
+            previous, aid = cut.previous_seconds(number), cut.anilist
+        else:
+            expected = chapters.verified_seconds(db, cfg, number)
+            previous, aid = 1260, 966
+        if expected:
+            if ep["duration"] != expected or task.episode["duration"] not in (previous, expected):
                 raise ValueError("分集编号待复核")
             # 首条通过真实解码后，才允许同一事务纠正旧的自动默认值。
-            db.execute("""UPDATE episode e SET duration_seconds=%s FROM series s
-                WHERE e.id=%s AND s.id=e.series_id AND s.source_id IS NOT NULL AND s.country_code='JP'
-                  AND s.anilist_id=966 AND e.duration_seconds=1260
-                  AND NOT EXISTS(SELECT 1 FROM playback_line l WHERE l.episode_id=e.id)""",
-                (expected,cfg["indexed_episode_id"]))
+            if expected != previous:
+                db.execute("""UPDATE episode e SET duration_seconds=%s FROM series s
+                    WHERE e.id=%s AND s.id=e.series_id AND s.source_id IS NOT NULL AND s.country_code='JP'
+                      AND s.anilist_id=%s AND e.duration_seconds=%s
+                      AND NOT EXISTS(SELECT 1 FROM playback_line l WHERE l.episode_id=e.id)""",
+                    (expected, cfg["indexed_episode_id"], aid, previous))
         if task.provider=="age":
             if online_sources.AGE_OWNER.get(evidence.get("road")) in age_duplicates(db,task) | {None}:
                 raise ValueError("与已有线路共用来源或媒体主机")
@@ -488,11 +506,11 @@ def process(db, browser, task, health=None):
 
     try:
         chapters.guard(db,task.cfg,task.episode["number"])
-        episode_match.check_episode(task.cfg, task.episode)
+        reference = episode_match.check_episode(task.cfg, task.episode)
         if task.avoid == "*":
             raise ValueError("与已有线路共用来源或媒体主机")
         prepared = health.prepare(task)
-        if expected := chapters.verified_seconds(db,task.cfg,task.episode["number"]):
+        if expected := reference or chapters.verified_seconds(db,task.cfg,task.episode["number"]):
             prepared = {**prepared,"duration":expected}
         if task.provider=="age":
             used = age_duplicates(db,task)

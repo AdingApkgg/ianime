@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import kazumi
+from chapter_editions import CUTS
 from public_net import AGE_EMBED, public_url
 
 CHAPTER_SITES = ("age","dytt")
@@ -48,7 +49,7 @@ PARTS = {
 
 
 def strict(key):
-    return key[0] in CHAPTER_SITES or key in PARTS
+    return key[0] in CHAPTER_SITES or key in PARTS or key in CUTS
 
 
 def part_links(part,row,item,entries,refs):

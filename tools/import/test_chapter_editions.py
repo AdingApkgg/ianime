@@ -1,0 +1,91 @@
+"""经过复核的长篇发行版不得按数组顺序猜话号。"""
+from dataclasses import asdict
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from chapter_editions import CUTS, Cut, Entry, digest
+import episode_match
+import online_sources
+import webview
+
+
+class EditionsTest(unittest.TestCase):
+    def setUp(self):
+        self.links = {n: [("正片", f"https://media.invalid/{n}.m3u8")] for n in range(1, 5)}
+        self.entry = Entry(3, 91001, 1080, 1078500, digest(self.links[3]))
+        self.cut = Cut(98001, 123, 2024, "小镇", "小镇 TV", 4, 1140, {1: self.entry})
+        self.item = SimpleNamespace(title=self.cut.source_title, year=2024, area="日本")
+        self.row = dict(id=98001, max_episode=3,
+                        series=dict(slug="bgm-98001", anilist_id=123, title="小镇", year=2024),
+                        _identity=dict(id=123, format="TV", countryOfOrigin="JP", isAdult=False))
+        self.cfg = dict(binding=("sample", "99"), series=self.row["series"], chapter=self.cut.reference(1),
+                        source_numbers={"正片": 3}, source_title="小镇 TV", edition=asdict(self.entry))
+        self.ep = dict(number=1, duration=1140, links=self.links[3])
+
+    def test_only_the_reviewed_position(self):
+        refs = {1: self.cut.reference(1)}
+        self.assertEqual(self.cut.align(self.row, self.item, self.links, refs), {1: self.links[3]})
+        for change in ({1: self.links[3]}, {3: self.links[2], 2: self.links[3]},
+                       {3: self.links[3]*2}, {4: []}, {5: self.links[1]}):
+            with self.assertRaises(ValueError):
+                self.cut.align(self.row, self.item, {**self.links, **change}, refs)
+        for ref in ({}, {1: dict(refs[1], chapter=91002)}, {1: dict(refs[1], sort=2)}):
+            with self.assertRaises(ValueError):
+                self.cut.align(self.row, self.item, self.links, ref)
+        for change in (dict(id=1234), dict(countryOfOrigin="US"), dict(isAdult=True), dict(format="MOVIE")):
+            row = dict(self.row, _identity={**self.row["_identity"], **change})
+            with self.assertRaises(ValueError):
+                self.cut.align(row, self.item, self.links, refs)
+
+    def test_version_rechecked_at_claim_and_commit(self):
+        with patch.dict(CUTS, {self.cfg["binding"]: self.cut}):
+            self.assertTrue(online_sources.strict(self.cfg["binding"]))
+            self.assertEqual(episode_match.check_episode(self.cfg, self.ep), 1080)
+            self.assertEqual(self.cut.check(self.cfg, dict(self.ep, duration=1080),
+                                           dict(episode=1, duration=1078.37)), 1080)
+            for change in (dict(chapter=None), dict(source_numbers={"正片": 2}), dict(edition={}),
+                           dict(source_title="小镇"), dict(series=dict(self.cfg["series"], anilist_id=42))):
+                with self.assertRaisesRegex(ValueError, "编号待复核"):
+                    episode_match.check_episode(dict(self.cfg, **change), self.ep)
+            for change in (dict(number=2), dict(links=self.links[2]), dict(duration=1100)):
+                with self.assertRaisesRegex(ValueError, "编号待复核"):
+                    episode_match.check_episode(self.cfg, dict(self.ep, **change))
+            for duration in (1076, 1084, "1078", float("nan"), None):
+                with self.assertRaisesRegex(ValueError, "时长不符"):
+                    self.cut.check(self.cfg, self.ep, dict(episode=1, duration=duration))
+            with self.assertRaises(ValueError):
+                self.cut.check(self.cfg, self.ep, dict(episode=2, duration=1078.5))
+
+    def test_unique_positions_and_chapters(self):
+        for key, cut in CUTS.items():
+            self.assertTrue(online_sources.strict(key))
+            self.assertTrue(cut.entries)
+            for attr in ("position", "chapter", "signature"):
+                self.assertEqual(len({getattr(v, attr) for v in cut.entries.values()}), len(cut.entries))
+            for n, v in cut.entries.items():
+                self.assertTrue(0 < v.position <= cut.total and n > 0 and v.chapter > 0)
+                self.assertRegex(v.signature, r"^[0-9a-f]{64}$")
+                self.assertTrue(webview.duration_matches(v.measured_ms/1000, v.seconds))
+
+    def test_no_specials_or_date_sorting(self):
+        version = CUTS["lzizy", "64564"].entries
+        self.assertEqual([version[n].position for n in (1, 10, 11, 23, 24, 70)], [2, 11, 13, 26, 27, 79])
+        self.assertFalse({1, 12, 24, 32, 39, 43} & {v.position for v in version.values()})
+
+    def test_same_cut_is_checked_for_both_stations(self):
+        first = CUTS["chang", "123356"].entries
+        second = CUTS["dytt", "/index.php/vod/detail/id/21060.html"].entries
+        self.assertEqual(first.keys(), second.keys())
+        legacy = episode_match.EDITIONS["chang", "123356"]
+        for n, v in first.items():
+            other = second[n]
+            if n in legacy.episodes:
+                self.assertEqual(tuple(legacy.episodes[n]), (v.position, v.signature))
+            self.assertEqual((v.chapter, v.position, v.seconds), (other.chapter, other.position, other.seconds))
+            self.assertNotEqual(v.signature, other.signature)
+            self.assertEqual(other.measured_ms - v.measured_ms, 19066)
+        self.assertEqual((second[102].position, second[167].position), (100, 168))
+        with self.assertRaisesRegex(ValueError, "编号待复核"):
+            episode_match.check_episode(dict(binding=("other", "1"), series=dict(slug="bgm-40388")),
+                                        dict(number=190, duration=first[190].seconds))

@@ -228,7 +228,7 @@ def duration_sample(actual, expected):
 
 
 @retry_network_change
-def decode(browser, link, kind, duration, hosts=None):
+def decode(browser, link, kind, duration, hosts=None, *, slow_retry=False):
     """在全新站点来源下检验 CORS、首帧、时长与跳转后的时间推进。"""
     if not public_url(link) or (hosts is not None and not kazumi.allowed(link, hosts)):
         raise ValueError("媒体域名未获允许")
@@ -239,12 +239,13 @@ def decode(browser, link, kind, duration, hosts=None):
         page.goto(PROBE)
         if kind == "HLS" and (script := hls_probe()[1]) is not None:
             page.add_script_tag(content=script)
-        page.evaluate("""([url, kind]) => {
+        page.evaluate("""([url, kind, slow]) => {
             const v=document.querySelector('video');
             window.failed=false;
             v.onerror=()=>window.failed=true;
             if (kind==='HLS') {
                 const h=new Hls({enableWorker:false, maxBufferLength:2, maxMaxBufferLength:4, backBufferLength:0,
+                    ...(slow ? {manifestLoadingTimeOut:24000,levelLoadingTimeOut:24000,fragLoadingTimeOut:30000} : {}),
                     fragLoadingMaxRetry:0, manifestLoadingMaxRetry:0, levelLoadingMaxRetry:0});
                 h.on(Hls.Events.ERROR,(_,e)=>{if(e.fatal){window.failed=true;h.destroy()}});
                 h.loadSource(url);
@@ -255,7 +256,7 @@ def decode(browser, link, kind, duration, hosts=None):
             // 只对静音验播页加速。两处都要实际解码并推进，线上播放器速度不变。
             v.defaultPlaybackRate = v.playbackRate = 4;
             v.play().catch(()=>window.failed=true);
-        }""", [link, kind])
+        }""", [link, kind, slow_retry])
         try:
             for target in (0, min(60, duration / 2)):
                 if target:
@@ -264,7 +265,7 @@ def decode(browser, link, kind, duration, hosts=None):
                     const v=document.querySelector('video');
                     return window.failed || (!v.paused && v.videoHeight && v.readyState>=2 &&
                         !v.seeking && v.currentTime>t+.4 && v.getVideoPlaybackQuality().totalVideoFrames>1)
-                }""", arg=target, timeout=14000)
+                }""", arg=target, timeout=34000 if slow_retry else 14000)
                 # 同一次页面调用读取失败状态和证据，首帧与跳转后仍分别检查。
                 state = page.evaluate("""()=>{
                     const v=document.querySelector('video');
@@ -396,7 +397,8 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                     trace["error"] = "不同集返回同一媒体"
                     continue
                 try:
-                    state = decode(browser, url, kind, ep["duration"], hosts)
+                    options = {"slow_retry": True} if cfg.get("slow_retry") and kind == "HLS" else {}
+                    state = decode(browser, url, kind, ep["duration"], hosts, **options)
                 except Blocked:
                     raise
                 except ValueError as exc:

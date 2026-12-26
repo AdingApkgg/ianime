@@ -1,8 +1,9 @@
 """复核过的分集编号。来源显示的序号未必等于日本播出话号。"""
 from dataclasses import dataclass
-import hashlib
 import json
 from pathlib import Path
+
+from chapter_editions import CUTS, digest
 
 
 @dataclass(frozen=True)
@@ -65,10 +66,6 @@ class Edition:
         return result
 
 
-def digest(links):
-    return hashlib.sha256(json.dumps(links).encode()).hexdigest()
-
-
 _records = json.loads(Path(__file__).with_name("episode_match.json").read_bytes())
 # 大山版仅收早期短篇。按画面标题逐条对照，不能按偏移外推。
 # https://bgm.tv/subject/37460/ep 与 https://hanaballoon.com/dorachan/data/anime/ooyama/list1980c.html
@@ -96,6 +93,8 @@ def check_episode(cfg, episode):
     """在验播前检查存量候选，不能只防止新绑定。"""
     series = cfg.get("series", {})
     slug, binding = series.get("slug"), cfg.get("binding")
+    if binding in CUTS:
+        return CUTS[binding].check(cfg, episode)
     if any(slug == f"bgm-{subject}" and binding == (site, external)
            for subject, site, external in SPLIT):
         raise ValueError("分集编号待复核")
@@ -109,7 +108,10 @@ def check_episode(cfg, episode):
     for key, edition in EDITIONS.items():
         if binding != key:
             # 特定版本的时长不能让其他未经核实的候选借用。
-            if slug == f"bgm-{edition.subject}" and episode["duration"] == edition.seconds:
+            if slug == f"bgm-{edition.subject}" and (episode["duration"] == edition.seconds
+                    or any(cut.subject == edition.subject and episode.get("number") in cut.entries
+                           and episode["duration"] == cut.entries[episode["number"]].seconds
+                           for cut in CUTS.values())):
                 raise ValueError("分集编号待复核")
             continue
         pair = edition.episodes.get(episode["number"])

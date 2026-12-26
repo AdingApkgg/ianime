@@ -3,7 +3,7 @@ import argparse
 from collections import defaultdict
 from contextlib import nullcontext
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timedelta
 import gzip
 import hashlib
@@ -18,6 +18,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
+from chapter_editions import CUTS
 import episode_match
 import identity
 import kazumi
@@ -290,6 +291,13 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
         for number,name,url in feed.html_links(cfg,item,row):
             links[number].append((name,url))
         return links
+    if key in CUTS:
+        if cfg["kind"] != "maccms":
+            raise ValueError("未复核的来源类型")
+        for name, group in complete_roads(item, CUTS[key].total):
+            for label, url in group:
+                links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((name, url))
+        return links
     if key in online_sources.PARTS:
         for name,group in feed.roads(item,99999,reject_overflow=True):
             for label,url in group:
@@ -418,7 +426,9 @@ def bind(db, cfg, item, row, links, rule):
         if strict:
             labels = {(name,url):n for n,group in links.items() for name,url in group}
             entries = ((n,name,url) for n,group in links.items() for name,url in group)
-            if key in online_sources.PARTS:
+            if key in CUTS:
+                links = CUTS[key].align(row, item, links, refs)
+            elif key in online_sources.PARTS:
                 links = online_sources.part_links(online_sources.PARTS[key],row,item,entries,refs)
             else:
                 links = online_sources.align(row,entries,refs)
@@ -470,7 +480,9 @@ def bind(db, cfg, item, row, links, rule):
                                      or not all(type(v) is int and v > 0 for v in durations)):
             raise Conflict("复核时长与分集不符")
         seconds = [durations[n-1] if durations else row["_identity"]["duration"]*60 for n in numbers]
-        if key in episode_match.EDITIONS:
+        if key in CUTS:
+            seconds = [CUTS[key].entries[n].seconds for n in numbers]
+        elif key in episode_match.EDITIONS:
             seconds = [episode_match.EDITIONS[key].seconds]*len(numbers)
         db.execute("""INSERT INTO episode(series_id,episode_key,sort_order,label,title,synopsis,thumbnail,
             duration_seconds,published) SELECT %s,n::text,n,'第 '||n||' 集',%s::text||' 第 '||n||' 集',
@@ -486,6 +498,9 @@ def bind(db, cfg, item, row, links, rule):
                 desc["chapter"] = refs[n]
                 desc["source_title"] = item.title
                 desc["source_numbers"] = {name:labels[name,url] for name,url in links[n]}
+                if key in CUTS:
+                    # 每条独立修订。未改动的分集不重排，不用整部的时间戳重置退避。
+                    desc["edition"] = asdict(CUTS[key].entries[n])
             revision = hashlib.sha256(json.dumps(desc,sort_keys=True).encode()).hexdigest()
             batch.append(dict(num=n,descriptor=desc,revision=revision))
         db.execute("""INSERT INTO source_candidate(source_id,episode_id,revision,descriptor)
@@ -711,8 +726,8 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     for source, title, year, revision, payload, aid in pending:
         if ":range:" in source and source not in valid_ranges:
             continue
-        if (pid,source) in online_sources.PARTS:
-            part = online_sources.PARTS[pid,source]
+        if (pid,source) in online_sources.PARTS or (pid,source) in CUTS:
+            part = CUTS.get((pid,source)) or online_sources.PARTS[pid,source]
             row = titles.get(part.anilist)
             if not part.agrees(row,title,year) or (aid is not None and aid!=part.anilist):
                 isolate(db,pid,source)

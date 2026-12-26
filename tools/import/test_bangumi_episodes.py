@@ -7,7 +7,9 @@ from unittest.mock import patch
 import psycopg
 
 import bangumi_episodes as bgm
+import chapter_editions as editions
 import provider_feed as feed
+import resolve_worker as resolver
 import source_index as index
 
 
@@ -117,3 +119,43 @@ class BindTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             bgm.store(self.db,self.row,[ep(1),ep(2,subject_id=100)],"api")
         self.assertEqual(set(bgm.references(self.db,self.row)),{1,2})
+
+    def test_bound_cut_rechecks_actual_media_and_preserves_manual_changes(self):
+        slug = f"bgm-{SID}"
+        self.sql("UPDATE directory_title SET slug=%s WHERE subject_id=%s", (slug, SID))
+        self.row["series"]["slug"] = slug
+        cfg = next(p for p in feed.load_providers() if p["id"] == "dytt")
+        self.sql("INSERT INTO provider_cursor(provider) VALUES ('dytt')")
+        item = feed.FeedItem("/index.php/vod/detail/id/123456.html", CAT["title"], 2025, "日本", "", "v1")
+        index.save_page(self.db, "dytt", feed.FeedPage([item], 1, 1, False, 1), False)
+        bgm.store(self.db, self.row, [ep(1, sort=1), ep(2, sort=2)], "api")
+        links = {i: [("m3u8", f"https://foo.invalid/{i}.m3u8")] for i in (1, 2, 3)}
+        records = {i: editions.Entry(i+1, 8000000+i, 1260, 1260040, editions.digest(links[i+1]))
+                   for i in (1, 2)}
+        cut = editions.Cut(SID, AID, 2025, item.title, item.title, 3, 1440, records)
+        with patch.dict(editions.CUTS, {("dytt", item.source): cut}), patch("webview.decode") as decode:
+            index.bind(self.db, cfg, item, self.row, links, {})
+            one, two = [r[0] for r in self.sql("""SELECT episode_id FROM source_candidate
+                WHERE source_id=%s ORDER BY (descriptor#>>'{chapter,ep}')::int""", (slug+"-dytt",))]
+            self.sql("UPDATE episode SET duration_seconds=1440 WHERE id=ANY(%s)", ([one, two],))
+            self.sql("UPDATE source_candidate SET last_error='视频解码或跳转超时' WHERE episode_id=%s", (one,))
+            task = resolver.claim(self.db, one)
+            self.assertTrue(task.cfg["slow_retry"])
+            self.assertEqual(task.cfg["source_numbers"], {"m3u8": 2})
+            decode.return_value = dict(height=720, duration=1250, frames=75)
+            self.assertFalse(resolver.process(self.db, None, task))
+            self.assertEqual(self.sql("SELECT duration_seconds FROM episode WHERE id=%s", (one,)).fetchone(), (1440,))
+            self.sql("UPDATE source_candidate SET retry_at=now() WHERE episode_id=%s", (one,))
+            task = resolver.claim(self.db, one)
+            self.assertNotIn("slow_retry", task.cfg)
+            decode.return_value = dict(height=720, duration=1260, frames=75)
+            self.assertTrue(resolver.process(self.db, None, task))
+            self.assertEqual(self.sql("SELECT duration_seconds FROM episode WHERE id=%s", (one,)).fetchone(), (1260,))
+            self.sql("""UPDATE source_candidate SET requested_at=now(),last_error='视频解码或跳转超时'
+                        WHERE episode_id=%s""", (two,))
+            task = resolver.claim(self.db, two, demand=True)
+            self.assertNotIn("slow_retry", task.cfg)
+            self.sql("UPDATE episode SET duration_seconds=1390 WHERE id=%s", (two,))
+            self.assertFalse(resolver.process(self.db, None, task))
+            self.assertEqual(self.sql("SELECT duration_seconds FROM episode WHERE id=%s", (two,)).fetchone(), (1390,))
+            self.assertIsNone(self.sql("SELECT id FROM playback_line WHERE episode_id=%s", (two,)).fetchone())
