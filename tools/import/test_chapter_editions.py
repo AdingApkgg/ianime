@@ -90,7 +90,10 @@ class EditionsTest(unittest.TestCase):
                 self.assertEqual(decode.call_args.args[3], 1021.1)
                 self.assertEqual(resolved["duration"], 1140)
                 self.assertEqual(probe_seconds(cfg, resolved, log[0]), 1021.1)
-            self.assertEqual(probe_seconds(cfg, dict(ep, number=2)), 1140)
+            other = dict(ep, number=2, links=self.links[2], lines=[{"manifest":self.links[2][0][1]}])
+            self.assertEqual(probe_seconds(cfg, other), 1140)
+            with self.assertRaisesRegex(ValueError, "编号待复核"):
+                probe_seconds(cfg, dict(ep, number=2))
             self.assertEqual(probe_seconds(dict(cfg, binding=("other","99")), ep), 1140)
             self.assertEqual(ep["duration"], 1140)
             for change in (dict(edition=None), dict(chapter=None), dict(source_numbers={"正片":2})):
@@ -123,6 +126,31 @@ class EditionsTest(unittest.TestCase):
         self.assertEqual((cut.subject,cut.anilist,cut.total), (36359,1425,155))
         self.assertEqual({n:(e.position,e.chapter) for n,e in cut.entries.items()},
                          {34:(34,154264),83:(83,268589)})
+
+    def test_partial_remap_reserves_the_original_position(self):
+        refs = {1: self.cut.reference(1)}
+        result = self.cut.tracked_links(self.row, self.item, self.links, refs)
+        self.assertEqual(result, {1:self.links[3], 2:self.links[2], 4:self.links[4]})
+        with patch.dict(TRACKS, {self.cfg["binding"]:self.cut}):
+            episode_match.check_episode(self.cfg, self.ep)
+            self.assertEqual(probe_seconds(self.cfg, self.ep), 1078.5)
+            for n, pos in [(3,3), (2,3), (1,1)]:
+                stale = dict(self.ep, number=n, links=self.links[pos])
+                with self.assertRaisesRegex(ValueError, "编号待复核"):
+                    episode_match.check_episode(self.cfg, stale)
+                with self.assertRaisesRegex(ValueError, "编号待复核"):
+                    probe_seconds(self.cfg, stale)
+            other = dict(self.ep, number=2, links=self.links[2])
+            self.assertEqual(probe_seconds(self.cfg, other), 1140)
+            with self.assertRaises(ValueError):
+                episode_match.check_episode(dict(self.cfg, source_numbers={"正片":1}), self.ep)
+
+    def test_kochikame_uses_reviewed_titles_only(self):
+        cut = TRACKS["lzizy","72344"]
+        self.assertEqual((cut.subject, cut.anilist, cut.total), (2166,3545,342))
+        self.assertEqual((cut.entries[118].chapter,cut.entries[118].position), (432810,116))
+        self.assertEqual((cut.entries[121].chapter,cut.entries[121].position), (432813,119))
+        self.assertNotIn(124, {e.position for e in cut.entries.values()})
 
     def test_cut_only_duration_cannot_be_borrowed_by_another_station(self):
         with patch.dict(CUTS, {self.cfg["binding"]: self.cut}):
@@ -193,6 +221,11 @@ class EditionsTest(unittest.TestCase):
                 cut.align(self.row, self.item, bad, refs)
 
     def test_split_and_cumulative_numbers_have_different_meanings(self):
+        # 同一来源在不同时期的拆分数量也不相同。
+        third = CUTS["chang", "562"]
+        for n, pos, chapter in ((22,23,810), (246,265,20352), (577,628,37965)):
+            self.assertEqual(third.entries[n].position, pos)
+            self.assertEqual(third.reference(n), dict(subject=899, chapter=chapter, ep=n, sort=n))
         for key in (("lzizy", "32475"), ("dytt", "/index.php/vod/detail/id/14379.html")):
             cut = CUTS[key]
             for n, pos, chapter in ((235,254,20341), (327,352,20433)):

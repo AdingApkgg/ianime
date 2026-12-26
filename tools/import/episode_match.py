@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import json
 from pathlib import Path
 
-from chapter_editions import CUTS, digest
+from chapter_editions import CUTS, TRACKS, digest
 
 
 @dataclass(frozen=True)
@@ -95,6 +95,8 @@ def check_episode(cfg, episode):
     slug, binding = series.get("slug"), cfg.get("binding")
     if binding in CUTS:
         return CUTS[binding].check(cfg, episode)
+    if binding in TRACKS:
+        TRACKS[binding].check_track(cfg, episode)
     # 一部作品可以只有新复核目录。其他候选不得借该目录的片长绕过发行版核对。
     for cut in CUTS.values():
         if slug == f"bgm-{cut.subject}" and (record := cut.entries.get(episode.get("number"))):

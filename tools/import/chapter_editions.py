@@ -162,6 +162,24 @@ class Cut:
                 raise ValueError("视频时长不符")
         return record.seconds
 
+    def tracked_links(self, row, item, links, refs):
+        """只改已复核的话。错位的源位置不能再以原序号生成第二个候选。"""
+        verified = self.align(row, item, links, refs)
+        if self.pairs or self.story:
+            raise ValueError("合并与拆分须经完整目录核验")
+        reserved = {record.position for record in self.entries.values()}
+        return {n: group for n, group in links.items() if n not in reserved} | verified
+
+    def check_track(self, cfg, episode, evidence=None):
+        n = episode["number"]
+        if n in self.entries:
+            self.check(cfg, episode, evidence)
+            return self.entries[n]
+        # 旧库可能仍有按旧序号排队或失败待重试的候选，不能借用已纠正的入口。
+        signature = digest(episode.get("links"))
+        if any(n == e.position or signature == e.signature for e in self.entries.values()):
+            raise ValueError("分集编号待复核")
+
 
 _rows = json.loads(Path(__file__).with_name("chapter_editions.json").read_bytes())
 
@@ -200,6 +218,9 @@ CUTS = {
     ("bfzy", "23260"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
             _entries("bfzy-23260"), ongoing=True, backups=frozenset({235,327})),
+    ("chang", "562"):
+        Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
+            _entries("chang-562"), ongoing=True),
     ("dytt", "/index.php/vod/detail/id/14379.html"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
             _entries("dytt-14379"), ongoing=True),
@@ -216,6 +237,15 @@ TRACKS = {
             34: Entry(34, 154264, 1440, 1321819, "03f1db58bbe91191ef0617c1fa95a08b4d3306ce6d7c2c713465c3c8c445659a"),
             83: Entry(83, 268589, 1440, 1321865, "97b1c0d02a345b3088774f5413c63480fab4e03d1abc14a1d9d34af2a41180ad"),
         }),
+    # 去除片头、片尾的版本。第 121 话两篇的出现顺序与目录书写顺序相反。
+    ("lzizy", "72344"):
+        Cut(2166, 3545, 1996, "乌龙派出所", "乌龙派出所", 342, 1500, {
+            118: Entry(116, 432810, 1500, 1373418, "a9cd33f3bc840ed6950ccf4ad735e048af427fd127a30b7f68441bd9ec2f2b28"),
+            121: Entry(119, 432813, 1500, 1374861, "08c8a2e889bb3dfe9d4667ae24b7017fe5d2026540917e6677ab9f390aa53fd3"),
+            154: Entry(152, 432846, 1500, 1394030, "b1b7b1f2167425153d684c20d6b8fa79b0aa885c504c458b9a83310b4b7788ec"),
+            155: Entry(153, 432847, 1500, 1360025, "b7b2305e8fe72f6516a650a15c6cbb2fec90b5d7308718ebb4dcbc15e9ab7095"),
+            167: Entry(165, 432859, 1500, 1371967, "c619dd41d6adbaf41c04145a3b50defeb7a6a8f81c579a393d84c78844e7d5ea"),
+        }),
 }
 
 
@@ -224,9 +254,13 @@ def probe_seconds(cfg, episode, evidence=None):
     n = episode["number"]
     key = cfg.get("binding")
     tracks = TRACKS.get(key) or CUTS.get(key)
-    if not tracks or n not in tracks.entries or (key not in TRACKS and n not in tracks.inserts):
+    if key in TRACKS:
+        if not tracks.check_track(cfg, episode, evidence):
+            return episode["duration"]
+    elif tracks and n in tracks.inserts:
+        tracks.check(cfg, episode, evidence)
+    else:
         return episode["duration"]
-    tracks.check(cfg, episode, evidence)
     if evidence is not None:
         road, url = episode["links"][0]
         if (evidence.get("road") != road or len(episode.get("lines", [])) != 1

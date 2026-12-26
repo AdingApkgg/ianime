@@ -428,10 +428,9 @@ def bind(db, cfg, item, row, links, rule):
         tracks = TRACKS.get(key)
         refs = chapters.references(db,row) if strict or tracks else {}
         if tracks:
-            # 按标准话号补充原有线路的验播依据。不能用这条路径进行集号转换。
-            subset = tracks.align(row, item, links, refs)
-            if strict or any(links.get(n) != group for n, group in subset.items()):
+            if strict:
                 raise ValueError("分集版本身份不符")
+            links = tracks.tracked_links(row, item, links, refs)
         if strict:
             labels = {(name,url):n for n,group in links.items() for name,url in group}
             entries = ((n,name,url) for n,group in links.items() for name,url in group)
@@ -508,7 +507,7 @@ def bind(db, cfg, item, row, links, rule):
                         rule={k: rule[k] for k in ("baseURL","useWebview") if k in rule})
             if tracks and n in tracks.entries:
                 desc.update(chapter=refs[n], source_title=item.title,
-                            source_numbers={name:n for name, _ in links[n]},
+                            source_numbers={name:tracks.entries[n].position for name, _ in links[n]},
                             edition=asdict(tracks.entries[n]))
             if strict:
                 desc["chapter"] = refs[n]

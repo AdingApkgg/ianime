@@ -235,6 +235,35 @@ class SourceIndexTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sync.bind(self.db,self.cfg,item,row,{**links,2:links[3],3:links[2]}, {})
 
+    def test_partial_correction_preserves_other_rows_and_retries(self):
+        page = self.page(end=3)
+        sync.save_page(self.db,"ci-feed",page,False)
+        self.assertEqual(self.match(),1)
+        row, item = self.titles[990100], page.items[0]
+        links = sync.links_for(self.cfg,item,row,{})
+        entry = Entry(1,92002,1380,1256000,digest(links[1]))
+        cut = Cut(1234567,990100,2025,"星之旅","星之旅",3,1380,{2:entry})
+        self.sql("UPDATE source_candidate SET attempts=4 WHERE source_id='ci-index-ci-feed'")
+        def rows():
+            return {n:(d,rev,tries) for n,d,rev,tries in self.sql("""
+                SELECT e.sort_order,c.descriptor,c.revision,c.attempts
+                FROM source_candidate c JOIN episode e ON e.id=c.episode_id
+                WHERE c.source_id='ci-index-ci-feed'""").fetchall()}
+        before = rows()
+        with patch.dict(sync.TRACKS,{("ci-feed","9"):cut}), \
+             patch.dict(row["_identity"],format="TV"), \
+             patch.object(sync.chapters,"references",return_value={2:cut.reference(2)}):
+            sync.bind(self.db,self.cfg,item,row,links,{})
+            after = rows()
+            self.assertEqual(after[1], before[1])
+            self.assertEqual(after[3], before[3])
+            self.assertEqual(after[2][0]["links"], before[1][0]["links"])
+            self.assertEqual(after[2][0]["source_numbers"], {links[1][0][0]:1})
+            self.assertEqual(after[2][0]["chapter"], cut.reference(2))
+            self.assertEqual(after[2][2], 0)
+            sync.bind(self.db,self.cfg,item,row,links,{})
+            self.assertEqual(rows(), after)
+
     def test_binding_and_replay(self):
         self.assertEqual(sync.save_page(self.db,"ci-feed",self.page(),False),(1,False))
         self.assertEqual(self.match(),1)
