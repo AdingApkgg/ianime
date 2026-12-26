@@ -226,7 +226,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
               onLoadedMetadata={event => {
                 const el = event.currentTarget;
                 if (switching.current || ready.current || el !== video.current) return;
-                const target = sourceTime(seek.current, offset.current);
+                const target = sourceTime(seek.current, offset.current, el.duration);
                 if (target > 0 && target < el.duration) el.currentTime = target;
                 ready.current = true;
                 el.muted = muted.current;
@@ -275,7 +275,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
       </button>)}
     </div>
     {frame && <div className="embed-note">
-      <span>在哔哩哔哩播放器内点播，进度由对方管理。</span>
+      <span>请点播放器内的播放键。进度由哔哩哔哩管理。</span>
       <button type="button" onClick={() => restart(selected)}>重新加载</button>
       <a target="_blank" rel="noreferrer" href={frame.origin}>打开原视频</a>
     </div>}

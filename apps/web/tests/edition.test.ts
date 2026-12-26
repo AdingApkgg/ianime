@@ -113,3 +113,48 @@ test("鲁邦第 34 集只匹配完整的片中九段清单", () => {
   parts[669].cc=1;
   expect(timeline("bgm-36359","34",url,parts)).toBeUndefined();
 });
+
+test("短版按实际转场与原版互换，原版删节处和片尾不跳回开头", () => {
+  const url = "https://v.cdnlz19.com/example/index.m3u8";
+  const insert = [6,3,3,3,3,6,1.76];
+  for (const [episode,count,first,end,index,start,early,mid,late] of [
+    [118,342,5,1373.371,71,301.667,73,47.24,73.14],
+    [121,342,5.556,1374.816,74,305.5,96.5,70.74,70.74],
+    [154,344,5.389,1393.982,72,303.444,84,58.24,50.44],
+    [155,338,7.722,1359.982,69,302.611,96.1,70.34,82.44],
+    [167,343,5.056,1371.927,75,303,90.9,65.14,71.34],
+  ]) {
+    let clock = 0;
+    const parts = Array.from({length:count},(_,i)=>{
+      const cc = i<index ? 0 : i<index+7 ? 1 : 2;
+      const duration = i===0 ? first : cc===0 ? (start-first)/(index-1)
+        : cc===1 ? insert[i-index] : (end-start-25.76)/(count-index-7);
+      const part = {cc,start:clock,duration};
+      clock+=duration;
+      return part;
+    });
+    const lookup = (source=url,ep=String(episode))=>timeline("bgm-2166",ep,source,parts);
+    const marks = lookup();
+    expect(marks).toBeDefined();
+    for (const [at,delta] of [[173,early],[456,mid],[984,late]]) {
+      expect(programTime(at,marks)).toBeCloseTo(at+delta,3);
+      expect(sourceTime(at+delta,marks)).toBeCloseTo(at,3);
+    }
+    expect(sourceTime(0,marks)).toBe(0);
+    expect(sourceTime(32,marks)).toBe(0);
+    expect(programTime(start+13,marks)).toBeCloseTo(start+early,3);
+    expect(sourceTime(1503,marks,end)).toBeCloseTo(end-1,3);
+    if (episode===118) {
+      expect(sourceTime(727,marks)).toBeCloseTo(673.6,3);
+      expect(programTime(800,marks)).toBeCloseTo(858.64,3);
+    }
+    if (episode===154) expect(programTime(664,marks)).toBeCloseTo(718.54,3);
+    expect(lookup(url, "126")).toBeUndefined();
+    expect(lookup(url.replace(".com/",".com.invalid/"))).toBeUndefined();
+    parts[count-1].duration+=.1;
+    expect(lookup()).toBeUndefined();
+    parts[count-1].duration-=.1;
+    parts[index+2].cc=2;
+    expect(lookup()).toBeUndefined();
+  }
+});
