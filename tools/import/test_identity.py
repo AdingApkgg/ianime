@@ -18,6 +18,36 @@ MAPPING = dict(lang="ja", title=ROW["native"], sites=[
 
 
 class IdentityTest(unittest.TestCase):
+    def test_short_stories_only_accept_the_reviewed_weekly_broadcast(self):
+        import episode_match
+        import provider_feed as feed
+        import source_index as sync
+        native = "斉木楠雄のΨ難"
+        raw = dict(ROW, id=181354, anilist=21804, year=2016, title="齐木楠雄的灾难", native=native)
+        media = dict(MEDIA, id=21804, title={"native":native}, format="TV_SHORT", duration=5,
+                     startDate={"year":2016}, episodes=120)
+        row = identity.candidate(raw,media)
+        self.assertEqual(row["max_episode"], 24)
+        self.assertEqual(identity.episode_seconds(row), [1440]*24)
+        cfg = dict(id="modu",kind="maccms")
+        def listing(count):
+            urls = "#".join(f"第{n}集$https://cdn.invalid/{n}.m3u8" for n in range(1,count+1))
+            return feed.FeedItem("3727",raw["title"],2016,"日本","","v1",
+                                 {"vod_play_from":"hls","vod_play_url":urls})
+        self.assertEqual(set(sync.links_for(cfg,listing(24),row,{})),set(range(1,25)))
+        for count in (23,25,120):
+            with self.assertRaises(sync.Conflict):
+                sync.links_for(cfg,listing(count),row,{})
+        with self.assertRaises(sync.Conflict):
+            sync.links_for(cfg,listing(24),identity.candidate(raw,dict(media,episodes=119)),{})
+        task = dict(series=dict(slug="bgm-181354",anilist_id=21804),binding=("modu","3727"))
+        episode_match.check_episode(task, dict(number=24,duration=1440))
+        for ep in (dict(number=24,duration=300),dict(number=25,duration=1440)):
+            with self.assertRaises(ValueError):
+                episode_match.check_episode(task, ep)
+        with self.assertRaises(ValueError):
+            episode_match.check_episode(dict(task,binding=("uku","32788")), dict(number=1,duration=1440))
+
     def test_full_acts_are_checked_against_each_complete_playlist(self):
         import provider_feed as feed
         import source_index as sync

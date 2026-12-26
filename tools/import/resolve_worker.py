@@ -129,6 +129,7 @@ class Health:
                          re.split(r"[,\s]+", os.getenv("IANIME_EXCLUDE_MEDIA_HOSTS", "")) if s}
         self.failures = {}
         self.inflight = Counter()
+        self.busy_media = Counter()
         self.preferred = {}
         self.next_cleanup = 0
 
@@ -144,9 +145,16 @@ class Health:
             return self.rates.copy()
 
     @contextmanager
-    def probing(self, provider):
+    def probing(self, provider, links=()):
+        # 魔都的单入口长篇集中在同一主机。已有两集并行解码时，后台优先领别站。
+        # 只影响下次领单，不占着租约等限流，也不阻断用户点播。
+        host = None
+        if provider == "modu" and len(links) == 1:
+            host = (urlsplit(links[0][1]).hostname or "").rstrip(".")
         with self.lock:
             self.inflight[provider] += 1
+            if host:
+                self.busy_media[host] += 1
         try:
             yield
         finally:
@@ -154,6 +162,10 @@ class Health:
                 self.inflight[provider] -= 1
                 if not self.inflight[provider]:
                     del self.inflight[provider]
+                if host:
+                    self.busy_media[host] -= 1
+                    if not self.busy_media[host]:
+                        del self.busy_media[host]
 
     def background_rates(self, rates):
         # 同时在验播的站点降权，不让低成功率站反超健康站。点播不受后台降权影响。
@@ -190,11 +202,12 @@ class Health:
             failures = self.failures.get(host, {})
             return len(failures) < 3 or max(failures.values()) <= time.monotonic()-900
 
-    def paused_hosts(self):
+    def paused_hosts(self, *, background=False):
         # 在领取前避开已暂停的单条直链。多入口与动态页面仍逐条交给 resolve 判断。
         with self.lock:
             threshold = time.monotonic()-900
-            return self.excluded | unresolved_hosts() | {
+            busy = {h for h, n in self.busy_media.items() if n >= 2} if background else set()
+            return busy | self.excluded | unresolved_hosts() | {
                 host for host, failures in self.failures.items()
                 if len(failures) >= 3 and max(failures.values()) > threshold}
 
@@ -478,7 +491,8 @@ class Queue:
                 if not self.ids:
                     if loaded or time.monotonic() < self.empty_until:
                         return None
-                    self.ids.extend(pending(db, self.demand, rates, paused_hosts=self.health.paused_hosts()))
+                    self.ids.extend(pending(db, self.demand, rates,
+                                            paused_hosts=self.health.paused_hosts(background=not self.demand)))
                     loaded = True
                     if not self.ids:
                         # 空批次只在后台线程间短暂共享，独立点播队列不等待。
@@ -488,7 +502,8 @@ class Queue:
                 eid = self.ids.popleft()
             # PostgreSQL 分集锁负责互斥，其他线程可同时领取不同分集。
             scores = rates if self.demand else self.health.background_rates(rates)
-            task = claim(db, eid, self.demand, scores, paused_hosts=self.health.paused_hosts())
+            task = claim(db, eid, self.demand, scores,
+                         paused_hosts=self.health.paused_hosts(background=not self.demand))
             if task:
                 return task
 
@@ -519,7 +534,7 @@ def run(queue, limit=None):
                             return
                         time.sleep(1 if queue.demand else 30)
                         continue
-                    with queue.health.probing(task.provider):
+                    with queue.health.probing(task.provider, task.episode["links"]):
                         process(db, browser, task, queue.health)
                     count += 1
         except Exception as exc:

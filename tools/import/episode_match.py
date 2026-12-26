@@ -6,6 +6,34 @@ from pathlib import Path
 
 
 @dataclass(frozen=True)
+class Broadcast:
+    aid: int
+    year: int
+    title: str
+    native: str
+    format: str
+    parts: int
+    minutes: int
+    seconds: tuple
+    bindings: frozenset
+
+
+# AniList 按短篇或前后篇计，站内按完整放送版计。只接受逐组核过的来源。
+# https://bgm.tv/subject/5694/ep 和 https://www.b-ch.com/titles/1106/
+# https://bgm.tv/subject/181354/ep 和 https://www.b-ch.com/titles/5342/001
+BROADCASTS = {
+    5694: Broadcast(721, 2002, "萩萩公主", "プリンセスチュチュ", "TV", 38, 16,
+                    (1436,)*25+(1440,), frozenset({
+                        ("lzizy","83292"), ("modu","2661"), ("ryzy","10048"), ("uku","32896")})),
+    181354: Broadcast(21804, 2016, "齐木楠雄的灾难", "斉木楠雄のΨ難", "TV_SHORT", 120, 5,
+                      (1440,)*24, frozenset({
+                          ("lzizy","21216"), ("modu","3727"), ("guangsu","176424"),
+                          ("haohua","47978"), ("hongniu","145200"), ("huya","3093"),
+                          ("jjzy","19389"), ("ryzy","1057"), ("zy360","66067")})),
+}
+
+
+@dataclass(frozen=True)
 class Edition:
     subject: int
     aid: int
@@ -71,6 +99,13 @@ def check_episode(cfg, episode):
     if any(slug == f"bgm-{subject}" and binding == (site, external)
            for subject, site, external in SPLIT):
         raise ValueError("分集编号待复核")
+    for subject, version in BROADCASTS.items():
+        if slug != f"bgm-{subject}":
+            continue
+        n = episode["number"]
+        if (binding not in version.bindings or series.get("anilist_id") != version.aid
+                or not 1 <= n <= len(version.seconds) or episode["duration"] != version.seconds[n-1]):
+            raise ValueError("分集编号待复核")
     for key, edition in EDITIONS.items():
         if binding != key:
             # 特定版本的时长不能让其他未经核实的候选借用。

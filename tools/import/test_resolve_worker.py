@@ -16,6 +16,19 @@ import webview
 
 
 class HealthTest(unittest.TestCase):
+    def test_slow_shared_host_yields_only_background_claims(self):
+        health = resolver.Health()
+        links = [["hls","https://Shared.invalid/a.m3u8"]]
+        with health.probing("modu",links):
+            self.assertNotIn("shared.invalid",health.paused_hosts(background=True))
+            with self.assertRaises(RuntimeError), health.probing("modu",links):
+                self.assertIn("shared.invalid",health.paused_hosts(background=True))
+                self.assertNotIn("shared.invalid",health.paused_hosts())
+                self.assertTrue(health.allow_media(links[0][1]))
+                raise RuntimeError("模拟中断")
+            self.assertNotIn("shared.invalid",health.paused_hosts(background=True))
+        self.assertFalse(health.busy_media)
+
     @patch("builtins.print")
     @patch("resolve_worker.failed")
     @patch("webview.isolated")

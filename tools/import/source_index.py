@@ -293,15 +293,15 @@ def links_for(cfg, item, row, rule, *, new_binding=False):
             for label, url in entries:
                 links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((name, url))
         return edition.reviewed_links(links)
-    if row.get("full_acts"):
-        # 完整话和前后篇编号不兼容，不能先截到 26 条再比较。
-        if (cfg["kind"] != "maccms" or item.area not in ("日本", "JP", "Japan")
-                or item.year != 2002 or item.title != "萩萩公主"
-                or key not in {("lzizy","83292"), ("modu","2661"), ("ryzy","10048"), ("uku","32896")}
-                or row["max_episode"] != 26 or row["id"] != identity.TUTU_RELEASE[0]):
-            raise Conflict("未复核的前后篇版本")
+    broadcast = episode_match.BROADCASTS.get(row.get("id"))
+    if broadcast:
+        # 完整话和前后篇编号不兼容，不能先截短再比较。
+        if (not row.get("full_acts") or cfg["kind"] != "maccms" or item.area not in ("日本", "JP", "Japan")
+                or item.year != broadcast.year or item.title != broadcast.title
+                or key not in broadcast.bindings or row["max_episode"] != len(broadcast.seconds)):
+            raise Conflict("未复核的分篇版本")
         try:
-            groups = complete_roads(item, 26)
+            groups = complete_roads(item, len(broadcast.seconds))
         except ValueError as exc:
             raise Conflict("完整话播放组不符") from exc
         for name, entries in groups:

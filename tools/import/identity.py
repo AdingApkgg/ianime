@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 import unicodedata
 
+import episode_match
 import kazumi
 
 QUERY = """query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:ANIME,
@@ -79,10 +80,6 @@ _ONA_MINUTES = {
     (917, 4177, 2008, "亡念之扎姆德", 26, 24): [25, 26]+[25]*23+[28],
 }
 
-# https://bgm.tv/subject/5694/ep 与 https://www.b-ch.com/titles/1106/
-# AniList 统计了下半季拆开的前后篇。站内采用完整的 26 话发行版。
-TUTU_RELEASE = (5694, 721, 2002, "萩萩公主")
-
 
 def episode_seconds(row):
     """用于新入库与旧默认值复核。来源返回的片长不能反向充当自己的验收标准。"""
@@ -94,8 +91,9 @@ def episode_seconds(row):
             or m.get("countryOfOrigin") != "JP"
             or m.get("id") != s["anilist_id"] or (m.get("startDate") or {}).get("year") != s["year"]):
         return None
-    if key == TUTU_RELEASE and row.get("full_acts") and row["max_episode"] == 26:
-        return [1436]*25+[1440]
+    version = episode_match.BROADCASTS.get(row["id"])
+    if version and row.get("full_acts") and row["max_episode"] == len(version.seconds):
+        return list(version.seconds)
     if m.get("episodes") != row["max_episode"]:
         return None
     version = (*key, row["max_episode"], m["duration"])
@@ -265,11 +263,13 @@ def candidate(row, item):
             item = dict(item, duration=release[0], _duration_source=release[1])
     if not _positive(item.get("duration")):
         return None
-    full_acts = ((row["id"],item["id"],row["year"],row["title"]) == TUTU_RELEASE
-                 and item.get("status") == "FINISHED" and item.get("format") == "TV"
-                 and native == "プリンセスチュチュ" and (total,item["duration"]) == (38,16))
+    broadcast = episode_match.BROADCASTS.get(row["id"])
+    full_acts = (broadcast is not None and item["status"] == "FINISHED"
+                 and (item["id"],row["year"],row["title"],native,item.get("format"),total,item["duration"])
+                 == (broadcast.aid,broadcast.year,broadcast.title,broadcast.native,broadcast.format,
+                     broadcast.parts,broadcast.minutes))
     if full_acts:
-        total = 26
+        total = len(broadcast.seconds)
     series = dict(slug=row["slug"], anilist_id=item["id"], title=row["title"],
                   native_title=native, year=row["year"], tags=["日漫", *row["tags"]],
                   synopsis=row["synopsis"] or native, credit="Bangumi · "+str(row["id"]),
