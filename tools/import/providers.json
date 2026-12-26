@@ -1,5 +1,60 @@
 [
   {
+    "id": "dytt",
+    "rule": "dytt",
+    "name": "电影天堂",
+    "kind": "html",
+    "first_endpoint": "https://dyttzy4.tv/index.php/vod/type/id/30.html",
+    "endpoint": "https://dyttzy4.tv/index.php/vod/type/id/30/page/{page}.html",
+    "site_hosts": ["dyttzy4.tv"],
+    "detail_pattern": "/index\\.php/vod/detail/id/([1-9][0-9]{0,9})\\.html",
+    "priority": 62,
+    "xpath": {
+      "items": "//tr[th[@scope='row'] and td[3][normalize-space(.)='日本'] and td[4][normalize-space(.)='日韩动漫']]",
+      "source": "//th/a/@href",
+      "title": "//th/a//div[contains(@class,'group-hover:text-blue')]",
+      "area": "//td[3]",
+      "year": "//td[2]",
+      "status": "//td[1]",
+      "updated": "//td[6]",
+      "next": "//a[normalize-space(.)='下一页']/@href",
+      "last": "//a[normalize-space(.)='尾页']/@href"
+    },
+    "detail_xpath": {
+      "title": "//main//h1",
+      "year": "//tr[td[1]='年代']/td[2]",
+      "area": "//tr[td[1]='地区']/td[2]",
+      "language": "//tr[td[1]='语言']/td[2]",
+      "genre": "//tr[td[1]='类型']/td[2]"
+    }
+  },
+  {
+    "id": "age",
+    "rule": "AGE",
+    "name": "AGE",
+    "kind": "html",
+    "endpoint": "https://www.agedm.io/catalog/all-all-all-all-all-time-{page}-日本-all-all",
+    "site_hosts": ["www.agedm.io"],
+    "detail_pattern": "/detail/([0-9]{8})",
+    "priority": 84,
+    "xpath": {
+      "items": "//div[contains(@class,'cata_video_item')]",
+      "source": "//h5/a/@href",
+      "title": "//h5/a",
+      "year": "//span[.='首播时间：']/following-sibling::text()[1]",
+      "status": "//span[contains(@class,'video_play_status')]",
+      "next": "//a[normalize-space(.)='下一页']/@href",
+      "last": "//a[normalize-space(.)='尾页']/@href"
+    },
+    "detail_xpath": {
+      "title": "//h2[@class='video_detail_title']",
+      "year": "//span[.='首播时间：']/following-sibling::span[1]",
+      "area": "//span[.='地区：']/following-sibling::span[1]",
+      "native": "//span[.='原版名称：']/following-sibling::span[1]",
+      "format": "//span[.='动画种类：']/following-sibling::span[1]"
+    }
+  },
+  {
     "id": "lzizy",
     "rule": "lzizy",
     "name": "量子",

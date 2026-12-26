@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import Error, sync_playwright
 
 import kazumi
+import online_sources
 from public_net import SEGMENT_TARGETS, media_segment, public_network, public_url
 
 HLS_JS = Path(__file__).resolve().parents[2] / "apps/web/node_modules/hls.js/dist/hls.min.js"
@@ -72,13 +73,15 @@ def hls_probe():
 
 
 @contextmanager
-def isolated(browser, probe=False, hosts=None, *, hls=False, entry=None):
+def isolated(browser, probe=False, hosts=None, *, hls=False, entry=None, age=False):
     document = hls_probe()[0] if probe and hls else PROBE_HTML
     segment_entry = entry if probe and hls and entry in SEGMENT_TARGETS else None
     with ExitStack() as stack:
-        # 专用 CONNECT 通道与隔离页同生命周期，常驻浏览器和嗅探页没有特殊端口权限。
+        # 专用 CONNECT 通道与隔离页同生命周期。AGE 的子框架例外不能进入 HLS 验播页。
         options = {}
-        if segment_entry:
+        if age and not probe:
+            _, options["proxy"] = stack.enter_context(public_network(age_player=True))
+        elif segment_entry:
             _, options["proxy"] = stack.enter_context(public_network(segment_entry=segment_entry))
         context = browser.new_context(accept_downloads=False, service_workers="block", **options)
         stack.callback(context.close)
@@ -95,7 +98,9 @@ def isolated(browser, probe=False, hosts=None, *, hls=False, entry=None):
             segment = (segment_entry and req.method in ("GET", "OPTIONS")
                        and req.resource_type in ("xhr", "fetch", "media") and media_segment(segment_entry, req.url)
                        and (hosts is None or urlsplit(req.url).hostname in hosts))
-            if (count > 220 or not (public_url(req.url) or segment) or req.method not in ("GET", "HEAD", "POST", "OPTIONS")
+            embed = (age and not probe and req.method=="GET" and req.resource_type=="document"
+                     and online_sources.age_embed(req.url) and req.frame.parent_frame==page.main_frame)
+            if (count > 220 or not (public_url(req.url) or segment or embed) or req.method not in ("GET", "HEAD", "POST", "OPTIONS")
                     or req.resource_type in ("image", "font", "ping")
                     or (probe and (req.method == "POST" or (hosts and not segment and not kazumi.allowed(req.url, hosts))))):
                 return route.abort()
@@ -118,7 +123,7 @@ def media_type(link, mime=""):
 
 
 @retry_network_change
-def sniff(browser, link, hosts=None, *, kadr_title=None, original=False):
+def sniff(browser, link, hosts=None, *, kadr_title=None, original=False, age=None):
     found = {}
     refused = []
 
@@ -136,20 +141,30 @@ def sniff(browser, link, hosts=None, *, kadr_title=None, original=False):
                                      or (kadr_title and kazumi.allowed(res.url, hosts))):
             refused.append(res.status)
         if res.status in (200, 206):
+            if age and (not online_sources.age_embed(res.frame.url)
+                        or res.frame.parent_frame!=page.main_frame
+                        or res.request.method!="GET" or media_type(res.url,mime)!="HLS"):
+                return
             remember(res.url, mime)
 
-    with isolated(browser) as page:
+    if age and not re.fullmatch(r"https://www\.agedm\.io/play/\d{8}/[1-9]\d?/[1-9]\d{0,4}",link):
+        raise ValueError("播放页未通过来源校验")
+    with isolated(browser,age=bool(age)) as page:
         changed = observe_network(page, hosts)
         page.on("response", response)
         def request(req):
             # KADR 的代理链接没有后缀。media 请求也可能返回 HLS，等响应中的实际类型。
-            if req.method == "GET" and not kadr_title:
+            if req.method == "GET" and not kadr_title and not age:
                 remember(req.url, "video/mp4" if req.resource_type == "media" else "")
 
         page.on("request", request)
         end = time.monotonic() + 14
         try:
-            page.goto(link, wait_until="domcontentloaded" if kadr_title else "commit")
+            page.goto(link, wait_until="domcontentloaded" if kadr_title or age else "commit")
+            if age and not refused:
+                active = [v.strip() for v in page.locator("button.active[data-bs-target^='#playlist-source-']").all_text_contents()]
+                if page.url!=link or not online_sources.age_page(page.title(),active,age):
+                    raise ValueError("分集播放按钮与标题或集号不符")
             if kadr_title and not refused:
                 # 目录会先列出未上线的集数。仅点击当前正片的播放按钮，排除预告与跳转。
                 match = re.fullmatch(r"/en/anime/[a-z0-9-]+/episode-([1-9][0-9]*)", urlsplit(link).path)
@@ -177,11 +192,11 @@ def sniff(browser, link, hosts=None, *, kadr_title=None, original=False):
                 raise Blocked(f"WebView HTTP {refused[0]}") from None
             if changed or "net::ERR_NETWORK_CHANGED" in str(exc):
                 raise NetworkChanged("播放页网络切换") from None
-            if kadr_title or not found:
+            if kadr_title or age or not found:
                 raise ValueError("WebView 播放页加载失败") from None
         while time.monotonic() < end and not refused and not found:
             page.wait_for_timeout(300)
-            if kadr_title:
+            if kadr_title or age:
                 if changed:
                     break
                 continue
@@ -336,7 +351,9 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
             elif rule.get("useWebview") and kazumi.allowed(link, cfg["site_hosts"]):
                 trace["mode"] = "webview"
                 try:
-                    if cfg.get("rule") in ("external-kadr", "external-fenix"):
+                    if (cfg.get("binding") or (None,))[0]=="age":
+                        candidates = sniff(browser,link,hosts,age=(cfg["source_title"],cfg["source_numbers"][road],road))
+                    elif cfg.get("rule") in ("external-kadr", "external-fenix"):
                         candidates = sniff(browser, link, hosts, kadr_title=cfg["detail_name"],
                                            original=cfg["rule"] == "external-fenix")
                     else:

@@ -21,7 +21,7 @@ case "${1:-sync}" in
     ;;
   resolve)
     export IANIME_PROBE_ORIGIN="${IANIME_PROBE_ORIGIN:-https://anime.saop.cc/}"
-    export IANIME_EXCLUDE_MEDIA_HOSTS="${IANIME_EXCLUDE_MEDIA_HOSTS-vip.dytt-hot.com,vip.ffzy-play6.com}"
+    export IANIME_EXCLUDE_MEDIA_HOSTS="${IANIME_EXCLUDE_MEDIA_HOSTS-vip.ffzy-play6.com}"
     exec "$python" -u tools/import/resolve_worker.py --threads "${IANIME_WARM_THREADS:-2}"
     ;;
   *) exit 2 ;;

@@ -23,6 +23,9 @@ def public_url(url):
         return False
 
 
+AGE_EMBED = "m3u8.wuzhoupai.com:8443"
+
+
 SEGMENT_TARGETS = {
     "bfikuncdn.com": "kkzycdn.com:65",
     "v.gsuus.com": "gs.gszyi.com:999",
@@ -80,8 +83,9 @@ def unresolved_hosts():
         return set(_unresolved)
 
 
-def connect(host, proxy_url=None, port=443, *, segment_entry=None):
-    if port != 443 and f"{host}:{port}" != SEGMENT_TARGETS.get(segment_entry):
+def connect(host, proxy_url=None, port=443, *, segment_entry=None, age_player=False):
+    if (port != 443 and f"{host}:{port}" != SEGMENT_TARGETS.get(segment_entry)
+            and not (age_player and f"{host}:{port}" == AGE_EMBED)):
         raise OSError("媒体端口未获允许")
     # 用本次解析的地址发起 TCP 连接，不将域名交给下层再次解析。
     name = host.lower().rstrip(".")
@@ -134,11 +138,15 @@ class Tunnel(BaseHTTPRequestHandler):
         self.close_connection = True
         host, _, port = self.path.rpartition(":")
         segment = self.path == SEGMENT_TARGETS.get(self.server.segment_entry)
-        if (not segment and port != "443") or not re.fullmatch(r"[\w.-]+\.[a-zA-Z]{2,63}", host, re.ASCII):
+        embed = self.server.age_player is True and self.path == AGE_EMBED
+        if (not (segment or embed) and port != "443") or not re.fullmatch(r"[\w.-]+\.[a-zA-Z]{2,63}", host, re.ASCII):
             self.send_error(403)
             return
         try:
-            upstream = connect(host, self.server.proxy_url, int(port), segment_entry=self.server.segment_entry)
+            if embed:
+                upstream = connect(host, self.server.proxy_url, int(port), age_player=True)
+            else:
+                upstream = connect(host, self.server.proxy_url, int(port), segment_entry=self.server.segment_entry)
         except OSError:
             self.send_error(502)
             return
@@ -159,11 +167,14 @@ class Tunnel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def public_network(proxy_url=None, *, segment_entry=None):
+def public_network(proxy_url=None, *, segment_entry=None, age_player=False):
+    if age_player and segment_entry is not None:
+        raise ValueError("播放器和分片须使用独立通道")
     if segment_entry is not None and segment_entry not in SEGMENT_TARGETS:
         raise ValueError("未登记的分片入口")
     with ThreadingHTTPServer(("127.0.0.1", 0), Tunnel) as server:
         server.segment_entry = segment_entry
+        server.age_player = age_player
         server.proxy_url = proxy_url
         token = secrets.token_hex(20)
         server.auth = "Basic " + base64.b64encode(f"worker:{token}".encode()).decode()

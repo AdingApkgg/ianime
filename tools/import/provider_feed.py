@@ -11,6 +11,7 @@ from urllib.parse import urljoin, urlsplit
 from lxml import html
 
 import kazumi
+import online_sources
 from public_net import public_network, public_url
 
 
@@ -294,11 +295,21 @@ def html_links(cfg, item, row):
         raise DetailConflict("详情地址冲突")
     doc = html.fromstring(kazumi.fetch(detail,hosts))
     title, area, year = (_first(doc, selectors[k]) for k in ("title","area","year"))
+    if cfg["id"]=="age":
+        year = year[:4] if re.fullmatch(r"\d{4}(?:-\d\d-\d\d)?",year) else ""
     if not title or not area or not _year(year):
         raise ValueError("详情页身份不完整")
     if (area not in ("日本","JP","Japan") or int(year) != row["series"]["year"]
             or kazumi.normalize(title) != kazumi.normalize(item.title)):
         raise DetailConflict("详情页身份不符")
+    if cfg["id"]=="age":
+        yield from online_sources.age_links(doc,source[1],row,_first(doc,selectors["native"]),
+                                            _first(doc,selectors["format"]))
+        return
+    if cfg["id"]=="dytt":
+        yield from online_sources.dytt_links(doc,_first(doc,selectors["genre"]),
+                                            _first(doc,selectors["language"]))
+        return
     total = row["_identity"].get("episodes")
     for i,road in enumerate(doc.xpath(selectors["roads"]),1):
         entries = kazumi.relative(road,selectors["play"])
@@ -318,6 +329,13 @@ def html_links(cfg, item, row):
 
 def parse_html(cfg, raw, page=1):
     doc = html.fromstring(raw)
+    if cfg["id"]=="age":
+        # 站点返回的同站链接有 HTTP 和编码后的日本分类，始终重建为本地 HTTPS 地址。
+        for a in doc.xpath("//a[@href]"):
+            href = a.get("href")
+            if href.startswith("http://www.agedm.io/"):
+                href = href[len("http://www.agedm.io"):]
+            a.set("href",href.replace("-%E6%97%A5%E6%9C%AC-all-all","-日本-all-all"))
     selectors = cfg["xpath"]
     entries = doc.xpath(selectors["items"])
     if not entries:
@@ -341,7 +359,8 @@ def parse_html(cfg, raw, page=1):
         area = _first(entry, selectors.get("area"))
         if area and area not in ("日本", "JP", "Japan"):
             continue
-        year = _year(_first(entry, selectors.get("year")))
+        value = _first(entry, selectors.get("year"))
+        year = _year(value[:4] if cfg["id"]=="age" and re.fullmatch(r"\d{4}-\d\d-\d\d",value) else value)
         updated = _first(entry, selectors.get("updated"))
         status = _first(entry, selectors.get("status"))
         items.append(FeedItem(source, title, year, area, updated, _revision(title, year, area, updated, status)))

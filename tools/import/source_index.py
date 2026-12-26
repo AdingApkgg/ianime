@@ -17,9 +17,11 @@ import time
 import psycopg
 from psycopg.types.json import Jsonb
 
+import bangumi_episodes as chapters
 import episode_match
 import identity
 import kazumi
+import online_sources
 import provider_feed as feed
 from public_net import public_network, public_url
 
@@ -283,6 +285,16 @@ def reviewed_sequence(cfg, item, row, part):
 def links_for(cfg, item, row, rule, *, new_binding=False):
     links = defaultdict(list)
     key = (cfg["id"], item.source)
+    if cfg["id"] in online_sources.CHAPTER_SITES:
+        # 保留所有原始话号和重复标签，在作品锁内对照官方章节，不按 max_episode 截掉跨季号。
+        for number,name,url in feed.html_links(cfg,item,row):
+            links[number].append((name,url))
+        return links
+    if key in online_sources.PARTS:
+        for name,group in feed.roads(item,99999,reject_overflow=True):
+            for label,url in group:
+                links[int(re.fullmatch(kazumi.NUMBER,label)[1])].append((name,url))
+        return links
     if (row.get("id"), *key) in episode_match.SPLIT:
         raise ValueError("拆条版待复核")
     edition = episode_match.EDITIONS.get(key)
@@ -398,15 +410,31 @@ def bind(db, cfg, item, row, links, rule):
     pid, slug, aid = cfg["id"], s["slug"], s["anilist_id"]
     with db.transaction():
         db.execute("SELECT pg_advisory_xact_lock(1095649614,%s)", (aid,))
+        # 新的在线来源只能接入已核定的正篇。先取锁再读取章节，避免跨版本绑定。
+        key = (pid,item.source)
+        strict = online_sources.strict(key)
+        indexed = strict or db.execute("SELECT to_regclass('bangumi_chapter') IS NOT NULL").fetchone()[0]
+        refs = chapters.references(db,row) if strict else {}
+        if strict:
+            labels = {(name,url):n for n,group in links.items() for name,url in group}
+            entries = ((n,name,url) for n,group in links.items() for name,url in group)
+            if key in online_sources.PARTS:
+                links = online_sources.part_links(online_sources.PARTS[key],row,item,entries,refs)
+            else:
+                links = online_sources.align(row,entries,refs)
+            if not links:
+                raise ValueError("分集编号待复核")
         source = db.execute("""SELECT a.id FROM anime_source a LEFT JOIN source_binding b ON b.source_id=a.id
-            WHERE a.slug=%s AND a.rule_name=%s
+            WHERE a.slug=%s AND a.rule_name=%s AND a.id !~ '-part-[0-9]+$'
             ORDER BY (b.provider=%s AND b.external_id=%s) DESC NULLS LAST,a.enabled DESC,a.id LIMIT 1""",
             (slug,cfg["rule"],pid,item.source)).fetchone()
         # 每个单话条目独立持有永久绑定，提供方仍是原站。与同站整季互斥，不能重复计线。
-        key = (pid, item.source)
         part = identity._PARTS.get(key, {})
         prefix = f"{slug}-{pid}-oad-"
-        if "target_episode" in part:
+        if key in online_sources.PARTS:
+            # 同站旧版已经永久绑定；另建来源 ID，线路去重仍按同一 provider 计算。
+            sid = f"{slug}-{pid}-part-"+re.search(r"[0-9]+",item.source)[0]
+        elif "target_episode" in part:
             target = part["target_episode"]
             if key not in identity._PINS or set(links) != {target} or (source and not source[0].startswith(prefix)):
                 raise Conflict("单话与已有来源冲突")
@@ -415,7 +443,7 @@ def bind(db, cfg, item, row, links, rule):
             if source and source[0].startswith(prefix):
                 raise Conflict("同站已按单话绑定")
             sid = source[0] if source else slug+"-"+pid
-        kind = "kazumi" if cfg["kind"] == "html" else "maccms"
+        kind = "kazumi" if cfg["kind"] == "html" and pid!="dytt" else "maccms"
         db.execute("""INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes,rule_name)
             VALUES (%s,%s,%s,%s,true,360,%s) ON CONFLICT DO NOTHING""",
             (sid,kind,cfg["name"],slug,cfg["rule"]))
@@ -448,10 +476,16 @@ def bind(db, cfg, item, row, links, rule):
             duration_seconds,published) SELECT %s,n::text,n,'第 '||n||' 集',%s::text||' 第 '||n||' 集',
             '',%s,duration,true FROM unnest(%s::int[],%s::int[]) AS ep(n,duration) ON CONFLICT DO NOTHING""",
             (series[0],s["title"],s["artwork"],numbers,seconds))
+        if indexed:
+            chapters.attach(db,row,series[0])
         batch = []
         for n in numbers:
             desc = dict(links=links[n], hosts=cfg["site_hosts"], priority=cfg["priority"],
                         rule={k: rule[k] for k in ("baseURL","useWebview") if k in rule})
+            if strict:
+                desc["chapter"] = refs[n]
+                desc["source_title"] = item.title
+                desc["source_numbers"] = {name:labels[name,url] for name,url in links[n]}
             revision = hashlib.sha256(json.dumps(desc,sort_keys=True).encode()).hexdigest()
             batch.append(dict(num=n,descriptor=desc,revision=revision))
         db.execute("""INSERT INTO source_candidate(source_id,episode_id,revision,descriptor)
@@ -677,7 +711,13 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     for source, title, year, revision, payload, aid in pending:
         if ":range:" in source and source not in valid_ranges:
             continue
-        if (pid,source) in identity._PINS:
+        if (pid,source) in online_sources.PARTS:
+            part = online_sources.PARTS[pid,source]
+            row = titles.get(part.anilist)
+            if not part.agrees(row,title,year) or (aid is not None and aid!=part.anilist):
+                isolate(db,pid,source)
+                continue
+        elif (pid,source) in identity._PINS:
             row = identity.reviewed_part(index,pid,source,title,year,
                                          check_detail=cfg["kind"] == "html" and bool(cfg.get("detail_xpath")))
             if not row or (aid is not None and row["series"]["anilist_id"] != aid):
@@ -717,7 +757,10 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
         opts = {**cfg}
         if rule_dir and (path := rule_dir / (cfg["rule"]+".json")).exists():
             opts["rule_file"] = path
-        if cfg.get("detail_xpath"):
+        if pid=="dytt":
+            # 目录虽是 HTML，正片组直接提供 HLS，沿用直链冷却和过期检查。
+            rule = {}
+        elif cfg.get("detail_xpath"):
             rule = {"baseURL":"https://"+cfg["site_hosts"][0]+"/","useWebview":True}
         else:
             rule, _ = kazumi.load_rule(opts)
@@ -797,6 +840,9 @@ def main():
     parser.add_argument("--providers", nargs="+")
     parser.add_argument("--pages",type=int, default=6)
     parser.add_argument("--threads",type=int, default=3)
+    parser.add_argument("--chapter-archive", type=Path, help="只导入按 Bangumi 作品 ID 分组的官方归档")
+    parser.add_argument("--chapter-api", type=Path, help="用同批完整 API 快照覆盖归档中缺失的季内号")
+    parser.add_argument("--chapter-limit", type=int, default=6, help="每次增量更新的 Bangumi 作品数")
     parser.add_argument("--details",type=int, default=15)
     parser.add_argument("--revisit-unmatched", action="store_true",
                         help="仅在更新身份映射时提前复查未绑定条目，保留失败退避和已有绑定")
@@ -805,6 +851,13 @@ def main():
     parser.add_argument("--compatible-single", action="store_true",
                         help="配合 --recheck-duration，另校正有兼容单线且其他站点时长不符的集数")
     args = parser.parse_args()
+    if args.chapter_api and not args.chapter_archive:
+        parser.error("--chapter-api 需要同时指定 --chapter-archive")
+    if args.chapter_archive:
+        with connect() as db:
+            titles,_ = directory(db)
+            chapters.seed(db,titles,args.chapter_archive,args.chapter_api)
+        return
     if args.compatible_single and args.recheck_duration is None:
         parser.error("--compatible-single 需要同时指定 --recheck-duration")
     if args.recheck_duration is not None:
@@ -834,6 +887,11 @@ def main():
                 print("AniList 沿用既有身份缓存", type(exc).__name__, flush=True)
         titles, index = directory(db)
         print("verified",len(titles),flush=True)
+        if not args.spool and not args.providers:
+            chapters.refresh(db,titles,args.chapter_limit)
+        elif any(p["id"] in online_sources.CHAPTER_SITES or
+                 any(key[0]==p["id"] for key in online_sources.PARTS) for p in providers):
+            chapters.ensure(db)
     with ThreadPoolExecutor(max_workers=args.threads) as executor:
         list(executor.map(lambda cfg: collect(cfg,titles,index,args),providers))
     with connect() as db:

@@ -14,8 +14,10 @@ from uuid import uuid4
 import psycopg
 from psycopg.types.json import Jsonb
 
+import bangumi_episodes as chapters
 import episode_match
 import kazumi
+import online_sources
 from public_net import public_network, unresolved_hosts
 import webview
 import worker
@@ -323,6 +325,10 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=()):
                "target_lines": 2, "max_episode": int(key), "priority": desc.get("priority", 100),
                "site_hosts": desc.get("hosts", [])}
         episode = {"number": int(key), "title": title, "duration": duration, "links": desc["links"]}
+        if "chapter" in desc:
+            cfg["chapter"] = desc["chapter"]
+            cfg["source_title"] = desc.get("source_title")
+            cfg["source_numbers"] = desc.get("source_numbers",{})
         rule = desc.get("rule", {})
         if rule.get("baseURL"):
             # 分类页提供站点名单，CDN 未知。只从已限定站点的播放器观察实际媒体请求。
@@ -361,6 +367,18 @@ def expiry(cfg, manifest):
             cfg["expiry_param"] = min(dates, key=lambda key: min(query[key]))
 
 
+def age_duplicates(db, task):
+    """同一真实上游不能借 AGE 变成第二条线。手工停用的上游也不能换入口重新发布。"""
+    rows = db.execute("""SELECT lower(coalesce(b.provider,a.rule_name,l.provider)),l.name
+        FROM playback_line l LEFT JOIN anime_source a ON a.id=l.provider
+        LEFT JOIN source_binding b ON b.source_id=l.provider
+        WHERE l.episode_id=%s AND l.provider<>%s
+          AND (NOT l.enabled OR (l.available AND (l.expires_at IS NULL OR l.expires_at>now())))""",
+        (task.cfg["indexed_episode_id"],task.cfg["id"]))
+    return {online_sources.AGE_OWNER.get(name.removeprefix("AGE · "),"age")
+            if provider=="age" else provider.removesuffix("-film") for provider,name in rows}
+
+
 def finish(db, task, ep, evidence):
     cfg = task.cfg
     with db.transaction():
@@ -373,6 +391,22 @@ def finish(db, task, ep, evidence):
             db.execute("""UPDATE source_candidate SET lease_until=NULL,lease_id=NULL
                 WHERE id=%s AND lease_id=%s""", (task.id, task.lease))
             return False
+        chapters.guard(db,cfg,task.episode["number"],lock=True)
+        if expected := chapters.verified_seconds(db,cfg,task.episode["number"]):
+            if ep["duration"]!=expected or task.episode["duration"] not in (1260,expected):
+                raise ValueError("分集编号待复核")
+            # 首条通过真实解码后，才允许同一事务纠正旧的自动默认值。
+            db.execute("""UPDATE episode e SET duration_seconds=%s FROM series s
+                WHERE e.id=%s AND s.id=e.series_id AND s.source_id IS NOT NULL AND s.country_code='JP'
+                  AND s.anilist_id=966 AND e.duration_seconds=1260
+                  AND NOT EXISTS(SELECT 1 FROM playback_line l WHERE l.episode_id=e.id)""",
+                (expected,cfg["indexed_episode_id"]))
+        if task.provider=="age":
+            if online_sources.AGE_OWNER.get(evidence.get("road")) in age_duplicates(db,task) | {None}:
+                raise ValueError("与已有线路共用来源或媒体主机")
+        elif task.provider.removesuffix("-film") in online_sources.AGE_OWNER.values():
+            if task.provider.removesuffix("-film") in age_duplicates(db,task):
+                raise ValueError("与已有线路共用来源或媒体主机")
         url = ep["lines"][0]["manifest"]
         if current[0] and (current[0] == "*" or urlsplit(url).hostname in current[0].split(",")):
             raise ValueError("与已有线路共用来源或媒体主机")
@@ -453,10 +487,21 @@ def process(db, browser, task, health=None):
         return health.allow_media(url)
 
     try:
+        chapters.guard(db,task.cfg,task.episode["number"])
         episode_match.check_episode(task.cfg, task.episode)
         if task.avoid == "*":
             raise ValueError("与已有线路共用来源或媒体主机")
-        ep, = webview.resolve(browser, task.cfg, task.rule, [health.prepare(task)], report,
+        prepared = health.prepare(task)
+        if expected := chapters.verified_seconds(db,task.cfg,task.episode["number"]):
+            prepared = {**prepared,"duration":expected}
+        if task.provider=="age":
+            used = age_duplicates(db,task)
+            usable = [(road,link) for road,link in prepared["links"]
+                      if road in online_sources.AGE_OWNER and online_sources.AGE_OWNER[road] not in used]
+            if not usable:
+                raise ValueError("与已有线路共用来源或媒体主机")
+            prepared = {**prepared,"links":usable}
+        ep, = webview.resolve(browser, task.cfg, task.rule, [prepared], report,
                               Occupied(db, task.cfg), episode_number=task.episode["number"],
                               allow_media=allow_media)
         published = finish(db, task, ep, report[-1])
