@@ -16,6 +16,25 @@ import webview
 
 
 class HealthTest(unittest.TestCase):
+    @patch("resolve_worker.process")
+    def test_simultaneous_claims_release_only_the_unused_lease(self, process):
+        queue = resolver.Queue(False)
+        links = [["hls","https://shared.invalid/a.m3u8"]]
+        task = SimpleNamespace(provider="modu",episode=dict(links=links),id=7,lease="mine",revision="v1")
+        db = Mock()
+        with queue.health.probing("modu",links), queue.health.probing("modu",links):
+            self.assertFalse(resolver.run_claimed(db, None, queue, task))
+            process.assert_not_called()
+            sql, args = db.execute.call_args.args
+            self.assertEqual(args, (7,"mine","v1"))
+            self.assertNotIn("attempts",sql)
+            self.assertNotIn("retry_at",sql)
+            self.assertEqual(queue.health.busy_media["shared.invalid"],2)
+            self.assertTrue(resolver.run_claimed(db,None,resolver.Queue(True,queue.health),task))
+            process.assert_called_once()
+        self.assertTrue(resolver.run_claimed(db,None,queue,task))
+        self.assertFalse(queue.health.busy_media)
+
     def test_slow_shared_host_yields_only_background_claims(self):
         health = resolver.Health()
         links = [["hls","https://Shared.invalid/a.m3u8"]]

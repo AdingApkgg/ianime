@@ -145,18 +145,24 @@ class Health:
             return self.rates.copy()
 
     @contextmanager
-    def probing(self, provider, links=()):
+    def probing(self, provider, links=(), *, demand=False):
         # 魔都的单入口长篇集中在同一主机。已有两集并行解码时，后台优先领别站。
         # 只影响下次领单，不占着租约等限流，也不阻断用户点播。
         host = None
         if provider == "modu" and len(links) == 1:
             host = (urlsplit(links[0][1]).hostname or "").rstrip(".")
         with self.lock:
-            self.inflight[provider] += 1
-            if host:
-                self.busy_media[host] += 1
+            # 多个线程可能在上一批查询结果中同时领到同一主机，入场时再原子检查。
+            admitted = demand or not host or self.busy_media[host] < 2
+            if admitted:
+                self.inflight[provider] += 1
+                if host:
+                    self.busy_media[host] += 1
+        if not admitted:
+            yield False
+            return
         try:
-            yield
+            yield True
         finally:
             with self.lock:
                 self.inflight[provider] -= 1
@@ -519,6 +525,17 @@ def browser_session():
             kazumi.site_proxy.reset(token)
 
 
+def run_claimed(db, browser, queue, task):
+    with queue.health.probing(task.provider, task.episode["links"], demand=queue.demand) as admitted:
+        if not admitted:
+            # 只退还自己尚未开始的租约，不累计失败或覆盖用户点播和目录修订。
+            db.execute("""UPDATE source_candidate SET lease_id=NULL,lease_until=NULL
+                WHERE id=%s AND lease_id=%s AND revision=%s""", (task.id,task.lease,task.revision))
+            return False
+        process(db, browser, task, queue.health)
+        return True
+
+
 def run(queue, limit=None):
     count = 0
     while limit is None or count < limit:
@@ -534,9 +551,8 @@ def run(queue, limit=None):
                             return
                         time.sleep(1 if queue.demand else 30)
                         continue
-                    with queue.health.probing(task.provider, task.episode["links"]):
-                        process(db, browser, task, queue.health)
-                    count += 1
+                    if run_claimed(db, browser, queue, task):
+                        count += 1
         except Exception as exc:
             if limit is not None:
                 raise
