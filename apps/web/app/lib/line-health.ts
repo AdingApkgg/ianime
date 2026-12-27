@@ -30,6 +30,18 @@ type LoadError = {
 };
 type LoadPolicy = typeof Hls.DefaultConfig.fragLoadPolicy;
 
+export function manifestPolicy(budget: ReturnType<typeof hlsBudgets>): LoadPolicy {
+  // 手选或只剩一条直连，首次超时后仍有约 10 秒可以重连。总起播时限不重新计时。
+  // 有快速备线时直接换线，任何 HTTP 错误都不在原清单上重试。
+  return {default: {
+    maxTimeToFirstByteMs: budget.firstByte, maxLoadTimeMs: budget.manifest,
+    timeoutRetry: budget.startup - budget.manifest >= 10000
+      ? {maxNumRetry: 1, retryDelayMs: 250, maxRetryDelayMs: 250}
+      : null,
+    errorRetry: null,
+  }};
+}
+
 // 不修改 Hls 全局默认值，也不改变其他网络错误的恢复策略。
 export function withoutForbiddenRetry(policy: LoadPolicy): LoadPolicy {
   const retry = policy.default.errorRetry;

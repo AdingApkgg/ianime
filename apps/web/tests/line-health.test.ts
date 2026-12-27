@@ -1,5 +1,5 @@
 import { expect, test, spyOn } from "bun:test";
-import { hlsBudgets, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../app/lib/line-health";
+import { hlsBudgets, manifestPolicy, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../app/lib/line-health";
 import type { Line } from "../app/lib/library";
 
 function line(host: string, id: number): Line {
@@ -24,6 +24,18 @@ test("有备线时保留快速切换，手选和最后一条线路给冷清单�
     expect(budget.manifest).toBeGreaterThanOrEqual(budget.firstByte);
     expect(budget.startup).toBeGreaterThan(budget.manifest);
     expect(budget.stall).toBeLessThan(budget.startup);
+  }
+});
+
+test("清单只在手选或最后直连超时后重试一次，HTTP 错误和快速备线均不重试", () => {
+  for (const manual of [true, false]) for (const another of [true, false]) {
+    const budget = hlsBudgets(manual, another);
+    const policy = manifestPolicy(budget).default;
+    expect(policy.errorRetry).toBeNull();
+    expect(policy.maxTimeToFirstByteMs).toBe(budget.firstByte);
+    expect(policy.maxLoadTimeMs).toBe(budget.manifest);
+    if (manual || !another) expect(policy.timeoutRetry?.maxNumRetry).toBe(1);
+    else expect(policy.timeoutRetry).toBeNull();
   }
 });
 

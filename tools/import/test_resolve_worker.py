@@ -16,6 +16,28 @@ import webview
 
 
 class HealthTest(unittest.TestCase):
+    def test_modu_cold_probe_only_extends_background_single_link(self):
+        for provider in ("modu", "dytt"):
+            self.assertTrue(resolver.slow_probe(provider, None, "maccms", 1, False))
+            self.assertFalse(resolver.slow_probe(provider, None, "maccms", 1, True))
+            self.assertFalse(resolver.slow_probe(provider, None, "maccms", 2, False))
+            self.assertFalse(resolver.slow_probe(provider, None, "kazumi", 1, False))
+            self.assertFalse(resolver.slow_probe(provider, "分集编号待复核", "maccms", 1, False))
+        self.assertFalse(resolver.slow_probe("lzizy", None, "maccms", 1, False))
+        self.assertTrue(resolver.slow_probe("lzizy", "视频解码或跳转超时", "maccms", 1, False))
+
+    @patch("public_net.threading.Thread")
+    @patch("public_net.ThreadingHTTPServer")
+    def test_resolver_tunnel_outlives_slow_probe(self, server, thread):
+        tunnel = server.return_value.__enter__.return_value
+        tunnel.server_port = 8080
+        with public_net.public_network():
+            self.assertEqual(tunnel.idle_timeout, 15)
+        with public_net.public_network("http://127.0.0.1:8888"):
+            self.assertEqual(tunnel.idle_timeout, 25)
+        with patch("webview.browser_session"), resolver.browser_session():
+            self.assertGreater(tunnel.idle_timeout, 34)
+
     @patch("resolve_worker.process")
     def test_simultaneous_claims_release_only_the_unused_lease(self, process):
         queue = resolver.Queue(False)

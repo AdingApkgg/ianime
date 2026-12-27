@@ -141,6 +141,31 @@ def cold_manifest(browser, manual):
         context.close()
 
 
+def timeout_last_manifest(browser):
+    """第一条明确拒绝，第二条首次无响应。仅给最后一条清单一次超时恢复机会。"""
+    context = browser.new_context()
+    try:
+        page = context.new_page()
+        calls = []
+
+        def respond(route):
+            first = route.request.url.endswith("/a/index.m3u8")
+            calls.append("a" if first else "b")
+            if first:
+                route.fulfill(status=403)
+            elif calls.count("b") > 1:
+                route.continue_()
+            # 首次 b 保持挂起，让真实的 HLS 请求超时并由加载器取消。
+
+        page.route("**/1/a/index.m3u8", respond)
+        page.route("**/1/b/index.m3u8", respond)
+        page.goto(WEB + SHOW + "/1", wait_until="domcontentloaded")
+        playing(page, 480)
+        assert calls == ["a", "b", "b"], calls
+    finally:
+        context.close()
+
+
 def paused_fallback(browser, mobile):
     """暂停后拖到还没加载的分片。被拒转到另一路时，只有用户能继续播放。"""
     context = browser.new_context(is_mobile=mobile, has_touch=mobile)
@@ -225,6 +250,7 @@ if __name__ == "__main__":
             paused_fallback(browser, True)
             cold_manifest(browser, True)
             cold_manifest(browser, False)
+            timeout_last_manifest(browser)
             check_catalog.run(browser)
             assert not browser.contexts
         finally:

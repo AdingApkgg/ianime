@@ -6,7 +6,7 @@ import { Hls } from "@videojs/hlsjs-video";
 import "@videojs/react/video/skin.css";
 import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
-import { hlsBudgets, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
+import { hlsBudgets, manifestPolicy, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
 import { timeline, programTime, sourceTime, type Timeline } from "../lib/program-time";
 import { embeddedSource } from "../lib/embedded";
 
@@ -182,10 +182,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
       engine = new Hls({
         // 续播和换线从目标分片开始，避免先请求片头再丢弃。
         startPosition: seek.current > 0 && seek.current < episode.duration_seconds ? seek.current : -1,
-        manifestLoadPolicy: {default: {
-          maxTimeToFirstByteMs: budget.firstByte, maxLoadTimeMs: budget.manifest,
-          timeoutRetry: null, errorRetry: null,
-        }},
+        manifestLoadPolicy: manifestPolicy(budget),
         playlistLoadPolicy: withoutForbiddenRetry(defaults.playlistLoadPolicy),
         fragLoadPolicy: withoutForbiddenRetry(defaults.fragLoadPolicy),
         keyLoadPolicy: withoutForbiddenRetry(defaults.keyLoadPolicy),

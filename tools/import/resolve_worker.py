@@ -292,6 +292,15 @@ def pending(db, demand, rates=None, *, paused_hosts=()):
     return [row[0] for row in rows]
 
 
+def slow_probe(provider, last_error, kind, link_count, demand):
+    # 魔都和电影天堂的冷清单、首个分片合计可能超过 14 秒。点播和多线路仍用短预算。
+    if demand or kind != "maccms" or link_count != 1:
+        return False
+    if last_error is None:
+        return provider in {"dytt", "modu"}
+    return last_error in MEDIA_ERRORS and provider in {"dytt", "modu", "lzizy", "ryzy", "chang"}
+
+
 def claim(db, eid, demand=False, rates=None, *, paused_hosts=(), candidate_id=None):
     with db.transaction():
         # 多个进程也只能给同集发一张租约。先锁分集，再用新快照检查其他来源的租约。
@@ -335,10 +344,7 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=(), candidate_id=No
                "target_lines": 2, "max_episode": int(key), "priority": desc.get("priority", 100),
                "site_hosts": desc.get("hosts", [])}
         episode = {"number": int(key), "title": title, "duration": duration, "links": desc["links"]}
-        # 电影天堂的冷分片首轮也可能超过 14 秒。点播与多组轮询仍使用短预算。
-        cold = provider == "dytt" and last_error is None
-        retry = last_error in MEDIA_ERRORS and provider in {"dytt", "modu", "lzizy", "ryzy", "chang"}
-        if not demand and kind == "maccms" and len(desc["links"]) == 1 and (cold or retry):
+        if slow_probe(provider, last_error, kind, len(desc["links"]), demand):
             cfg["slow_retry"] = True
         if "chapter" in desc:
             cfg["chapter"] = desc["chapter"]
@@ -622,7 +628,7 @@ class Queue:
 
 @contextmanager
 def browser_session():
-    with public_network() as (proxy, browser_proxy):
+    with public_network(playback=True) as (proxy, browser_proxy):
         token = kazumi.site_proxy.set(proxy)
         try:
             with webview.browser_session(browser_proxy) as browser:

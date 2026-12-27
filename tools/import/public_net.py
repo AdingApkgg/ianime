@@ -155,8 +155,7 @@ class Tunnel(BaseHTTPRequestHandler):
             self.end_headers()
             peers = [self.connection, upstream]
             try:
-                # 保持隧道的空闲上限长于目录页的 20 秒读取超时。
-                while ready := select.select(peers, [], [], 25 if self.server.proxy_url else 15)[0]:
+                while ready := select.select(peers, [], [], self.server.idle_timeout)[0]:
                     for src in ready:
                         chunk = src.recv(65536)
                         if not chunk:
@@ -167,7 +166,7 @@ class Tunnel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def public_network(proxy_url=None, *, segment_entry=None, age_player=False):
+def public_network(proxy_url=None, *, segment_entry=None, age_player=False, playback=False):
     if age_player and segment_entry is not None:
         raise ValueError("播放器和分片须使用独立通道")
     if segment_entry is not None and segment_entry not in SEGMENT_TARGETS:
@@ -176,6 +175,9 @@ def public_network(proxy_url=None, *, segment_entry=None, age_player=False):
         server.segment_entry = segment_entry
         server.age_player = age_player
         server.proxy_url = proxy_url
+        # 慢速验播会等清单 24 秒、分片 30 秒，浏览器负责在 34 秒内结束单次检查。
+        # 只有验播通道需要延长空闲时间。普通网页和目录代理保留原来的上限。
+        server.idle_timeout = 35 if playback else (25 if proxy_url else 15)
         token = secrets.token_hex(20)
         server.auth = "Basic " + base64.b64encode(f"worker:{token}".encode()).decode()
         port = server.server_port
