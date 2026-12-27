@@ -29,7 +29,7 @@ python3 tools/import/reviewed_repair.py "$NEW_PRIVATE_DIR/$OLD_ID.after.json" --
 
 ### 核验公开站外播放器
 
-站外线路只接受 [哔哩哔哩官方外链播放器](https://player.bilibili.com/) 和 `tools/import/embedded_players.json` 中逐篇核对的条目。播放器由对方托管，站内只保存公开页面、分集和验播信息。用户需要手动点播和选集。站内不提供这类线路的下载、自动续播或自动连播，可手动标记看完。
+站外线路使用[哔哩哔哩官方外链播放器](https://player.bilibili.com/)。补缺清单在 `tools/import/embedded_players.json`，已有主线的备选清单在 `tools/import/embedded_backups.json`。两份清单都随 Web 构建，接口不能指定任意嵌入地址。用户需要手动点播和选集。站外播放时可手动标记看完，站内不提供这类线路的下载、自动续播或自动连播。
 
 在已导入正篇目录、安装 Chromium 和采集依赖的环境中运行。默认只核验章节标题、视频身份、时长、起播和两次跳转。写入前请确认这一版 Web 已包含同一份清单。补缺仅适用于仍未登记任何线路、保持默认片长且没有在途任务的分集。回执目录必须是新建的私有路径，保留命令输出的摘要。回滚会停用新增线路、恢复原片长，若已有其他变更则中止。
 
@@ -38,6 +38,17 @@ python3 tools/import/embedded.py
 python3 tools/import/embedded.py --apply "$NEW_PRIVATE_DIR"
 python3 tools/import/embedded.py --rollback "$NEW_PRIVATE_DIR/after.json" "$RECEIPT_SHA256"
 ```
+
+给已有正片补备线时，先逐话核对放送目录、片内的各篇内容和不同版本的剪辑差异。合集需要同时固定稿件、分 P 序号和公开 CID，逐篇验播。核对主线的章节和地址摘要后，按话号明确指定范围。以下命令以《哆啦A梦》第 23、58 话为例。
+
+```bash
+python3 tools/import/embedded_backup.py --episodes 23 58 --inspect
+python3 tools/import/embedded_backup.py --episodes 23 58
+python3 tools/import/embedded_backup.py --episodes 23 58 --apply "$NEW_PRIVATE_DIR"
+python3 tools/import/embedded_backup.py --rollback "$NEW_PRIVATE_DIR/after.json" "$RECEIPT_SHA256"
+```
+
+首条命令只核对数据库。正式写入会重新验播，在同一事务中复查主线、保存快照并追加备线。上下篇需要全部通过，切到备线后可手选分篇。回滚仅停用本次新增且未发生变化的备线，保留验播记录、原有线路和分集时长。
 
 ## 运行 GitHub Actions 交付包
 

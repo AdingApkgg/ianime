@@ -54,7 +54,7 @@ export function switchOnError(fatal: boolean, details: string, ready: boolean, d
 
 function hostFor(line: Line) {
   // 同文件镜像由字节流服务自行切换。浏览器只记直连主机，不存路径或签名。
-  if (line.asset_key) return;
+  if (line.asset_key || line.quality === "EMBED") return;
   try {
     const url = new URL(line.manifest);
     if (url.protocol === "https:") return url.hostname;
@@ -92,7 +92,8 @@ export function nextLine(lines: Line[], tried: ReadonlySet<number> = new Set()) 
   for (const [i, line] of lines.entries()) {
     if (tried.has(i)) continue;
     const host = hostFor(line);
-    let rank = 1;
+    // 跨站播放器需要点播，不能继承站内进度。所有可续播线路都失败后才切过去。
+    let rank = line.quality === "EMBED" ? 5 : 1;
     if (host) {
       const key = "ianime:failed-host:" + host;
       let until = fallback.get(key) ?? 0;

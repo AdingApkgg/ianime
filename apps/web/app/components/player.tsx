@@ -48,7 +48,9 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
   const choice = useRef(0);
   const tried = useRef(new Set<number>());
   const line = lines[selected];
-  const frame = embeddedSource(slug, episode.episode_key, line);
+  const [part, setPart] = useState(0);
+  const external = embeddedSource(slug, episode.episode_key, line);
+  const frame = external?.parts[part] ?? external;
   const embedded = !!frame;
   useEffect(() => { onEmbedded?.(embedded); }, [onEmbedded, embedded]);
   const stream = line.asset_key ? "/online/" + slug + "/" + episode.episode_key + "/" + line.id + "/" + sid + ".mp4" : "";
@@ -80,6 +82,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
     ready.current = false;
     ended.current = false;
     setError(false);
+    if (index !== selected) setPart(0);
     setSelected(index);
     setActive(index);
     setSid(sessionId());
@@ -135,7 +138,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
     };
     const mp4 = line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src));
     const budget = hlsBudgets(manual.current, lines.some((item, i) =>
-      !tried.current.has(i) && i !== selected && item.manifest !== src));
+      item.quality !== "EMBED" && !tried.current.has(i) && i !== selected && item.manifest !== src));
     const supported = mp4 || Hls.isSupported() || !!el.canPlayType("application/vnd.apple.mpegurl");
     const fail = () => {
       if (retired || switching.current || ended.current || el !== video.current) return;
@@ -274,7 +277,10 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
         {item.name} <small>{item.quality === "EMBED" ? "嵌入" : item.quality}</small>
       </button>)}
     </div>
-    {frame && <div className="embed-note">
+    {frame && external && <div className="embed-note">
+      {external.parts.length>1 && external.parts.map((piece,i)=>
+        <button type="button" key={piece.src} aria-pressed={i===part} disabled={i===part}
+          onClick={()=>setPart(i)}>{i===0?"前篇":"后篇"}</button>)}
       <span>请点播放器内的播放键。进度由哔哩哔哩管理。</span>
       <button type="button" onClick={() => restart(selected)}>重新加载</button>
       <a target="_blank" rel="noreferrer" href={frame.origin}>打开原视频</a>

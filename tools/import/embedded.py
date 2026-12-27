@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 import re
 import unicodedata
+from urllib.parse import parse_qs, urlsplit
 
 from psycopg.types.json import Jsonb
 
@@ -65,8 +66,19 @@ def probe(browser, item):
         page.set_default_timeout(25000)
         origin = "https://anime.saop.cc/"
         page.route(origin, lambda route: route.fulfill(content_type="text/html", body="<!doctype html><body>"))
-        blocked = []
-        page.on("response", lambda r: blocked.append(r.status) if r.status in webview.DENIED else None)
+        blocked, cids = [], set()
+
+        def observe(response):
+            if response.status in webview.DENIED or response.status == 412:
+                blocked.append(response.status)
+            # 只核对播放器自身使用的公开分 P 编号。不要记录完整请求、签名或媒体地址。
+            elif response.status == 200 and response.request.resource_type in ("xhr","fetch"):
+                url = urlsplit(response.url)
+                if url.scheme == "https" and url.hostname in ("api.bilibili.com","player.bilibili.com"):
+                    cids.update(int(v) for v in parse_qs(url.query).get("cid",[])
+                                if re.fullmatch(r"[1-9][0-9]{0,13}",v))
+
+        page.on("response", observe)
         page.goto(origin)
         page.evaluate("""src=>{
           const f=document.createElement('iframe');
@@ -98,6 +110,9 @@ def probe(browser, item):
         proof = dict(episode=item.episode, chapter=item.chapter, manifest=item.manifest, mode="embed",
                      token=item.token, height=height, frames=frames, duration=duration,
                      middle=points[0], time=points[1])
+        if len(cids)==1:
+            proof["cid"]=next(iter(cids))
+        require(not blocked, "站外播放器拒绝访问")
         item.check(proof)
         return proof
 

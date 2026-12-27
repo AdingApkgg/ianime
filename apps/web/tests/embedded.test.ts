@@ -31,3 +31,34 @@ test("接口不能指定站外页面、冒用已审地址或切到其他分 P", 
     expect(usableLines("bgm-40388","93",[{...first,...diff}])).toEqual([]);
   }
 });
+
+test("合集按固定 CID 和话号约束，保留同一集的直连主线", () => {
+  const clip = {...first,
+    origin:"https://www.bilibili.com/video/BV1Gx411U7vV/?p=26",
+    manifest:"https://player.bilibili.com/player.html?bvid=BV1Gx411U7vV&cid=16558797&p=26&autoplay=0&danmaku=0",
+  };
+  expect(usableLines("bgm-18692","23",[hls,clip])).toEqual([hls,clip]);
+  expect(embeddedSource("bgm-18692","26",clip)).toBeUndefined();
+  expect(embeddedSource("bgm-40388","23",clip)).toBeUndefined();
+  for (const diff of [
+    {manifest:clip.manifest.replace("cid=16558797","cid=16558798")},
+    {manifest:clip.manifest.replace("p=26","p=27")},
+    {manifest:clip.manifest.replace("&cid=16558797","")},
+    {origin:clip.origin.replace("26","23")},
+  ]) expect(usableLines("bgm-18692","23",[hls,{...clip,...diff}])).toEqual([hls]);
+});
+
+test("分篇共用一条线路，只能从已核定的前篇进入", () => {
+  const part = (p:number, cid:number) => ({
+    src:`https://player.bilibili.com/player.html?bvid=BV1St411X7QL&cid=${cid}&p=${p}&autoplay=0&danmaku=0`,
+    origin:`https://www.bilibili.com/video/BV1St411X7QL/?p=${p}`,
+  });
+  const a = part(22,65414481);
+  const b = part(23,65414503);
+  const head = {...first,manifest:a.src,origin:a.origin};
+  const tail = {...second,manifest:b.src,origin:b.origin};
+  expect(embeddedSource("bgm-18692","213",head)?.parts).toEqual([a,b]);
+  expect(usableLines("bgm-18692","213",[head,tail])).toEqual([head]);
+  expect(usableLines("bgm-18692","214",[head,tail])).toEqual([]);
+  expect(usableLines("bgm-18692","213",[{...head,origin:b.origin}])).toEqual([]);
+});

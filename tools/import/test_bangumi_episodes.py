@@ -12,6 +12,7 @@ import psycopg
 import bangumi_episodes as bgm
 import chapter_editions as editions
 import embedded
+import embedded_backup as backup
 import provider_feed as feed
 import reviewed_repair as repair
 import resolve_worker as resolver
@@ -31,6 +32,21 @@ def ep(i, **kwargs):
 
 
 class CatalogTest(unittest.TestCase):
+    def test_cid_required_even_when_the_position_and_length_match(self):
+        clip = backup.BACKUPS[23][0]
+        self.assertEqual(clip.chapter,103326)
+        self.assertIn("&cid=16558797&p=26&",clip.manifest)
+        proof = self.proof(clip)
+        with self.assertRaisesRegex(ValueError,"分 P"):
+            clip.check(proof)
+        with self.assertRaisesRegex(ValueError,"分 P"):
+            clip.check(dict(proof,cid=clip.cid+1))
+        clip.check(dict(proof,cid=clip.cid))
+        for parts in ([[1,1,630],[2,1,621]],[[2,1,630],[1,2,621]],[[1,True,635]],[]):
+            with self.assertRaises(ValueError):
+                backup.catalog([dict(subject=clip.subject,id=clip.id,token=clip.token,episodes=[
+                    dict(episode=clip.episode,chapter=clip.chapter,title=clip.title,parts=parts)])])
+
     def test_embedded_proof_requires_the_exact_episode_and_both_seeks(self):
         item = embedded.PLAYERS[0]
         proof = self.proof(item)
@@ -104,6 +120,54 @@ class BindTest(unittest.TestCase):
 
     def bind(self):
         index.bind(self.db,self.cfg,self.item,self.row,self.links,dict(useWebview=True))
+
+    def test_backup_requires_exact_primary_and_both_halves(self):
+        slug = f"bgm-{SID}"
+        self.sql("UPDATE directory_title SET slug=%s WHERE subject_id=%s", (slug,SID))
+        self.row["series"]["slug"] = slug
+        bgm.store(self.db,self.row,[ep(1,sort=1),ep(2,sort=2)],"api")
+        self.links = {n-28: links for n,links in self.links.items()}
+        self.bind()
+        self.sql("UPDATE series SET published=true WHERE anilist_id=%s",(AID,))
+        self.sql("""INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes)
+                     VALUES(%s,'maccms','量子',%s,true,600)""",(slug+"-lzizy",slug))
+        entries = {}
+        for n,eid in self.sql("SELECT ep,episode_id FROM bangumi_chapter WHERE subject_id=%s",(SID,)):
+            self.sql("UPDATE episode SET published=true,duration_seconds=1500 WHERE id=%s",(eid,))
+            url = f"https://media.invalid/{n}.m3u8"
+            self.sql("""INSERT INTO playback_line(episode_id,name,priority,manifest,provider,quality)
+                        VALUES(%s,'量子',20,%s,%s,'HLS')""",(eid,url,slug+"-lzizy"))
+            entries[n] = editions.Entry(n,8000000+n,1500,1480000,editions.digest([("lzm3u8",url)]))
+        cut = replace(backup.CUT,subject=SID,anilist=AID,entries=entries)
+        clips = {n:tuple(replace(backup.BACKUPS[23][0],subject=SID,episode=n,title=f"旅{n}",
+                                 chapter=8000000+n,part=10*n+i,cid=100*n+i) for i in range(n))
+                 for n in (1,2)}
+        proofs = {n:[dict(CatalogTest.proof(c),cid=c.cid) for c in group] for n,group in clips.items()}
+        with patch.object(backup,"CUT",cut), patch.object(backup,"BACKUPS",clips), TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            before = [backup.inspect(self.db,n) for n in (1,2)]
+            with self.assertRaisesRegex(ValueError,"分篇"):
+                backup.publish(self.db,before,{1:proofs[1],2:proofs[2][:1]},folder)
+            with self.db.transaction(force_rollback=True):
+                self.sql("UPDATE playback_line SET enabled=false WHERE id=%s",(before[1]["primary"]["id"],))
+                with self.assertRaisesRegex(ValueError,"正片"):
+                    backup.publish(self.db,before,proofs,folder)
+            sha = backup.publish(self.db,before,proofs,folder)
+            def active():
+                return self.sql("""SELECT quality,count(*) FROM playable_line WHERE episode_id=ANY(%s)
+                    GROUP BY quality ORDER BY quality""",([r["eid"] for r in before],)).fetchall()
+            self.assertEqual(active(),[("EMBED",2),("HLS",2)])
+            with self.assertRaisesRegex(ValueError,"主线"):
+                backup.inspect(self.db,1)
+            with self.db.transaction(force_rollback=True):
+                self.sql("UPDATE playback_line SET priority=40 WHERE id=%s",(before[1]["primary"]["id"],))
+                with self.assertRaisesRegex(ValueError,"原线已变化"):
+                    backup.rollback(self.db,folder/"after.json",sha)
+                self.assertEqual(active(),[("EMBED",2),("HLS",2)])
+            backup.rollback(self.db,folder/"after.json",sha)
+            self.assertEqual(active(),[("HLS",2)])
+            self.assertEqual([p[0] for p in self.sql("""SELECT to_jsonb(l) FROM playback_line l
+                WHERE provider=%s ORDER BY episode_id""",(slug+"-lzizy",))],[r["primary"] for r in before])
 
     def test_embedded_publish_only_missing_and_conditional_rollback(self):
         slug = f"bgm-{SID}"

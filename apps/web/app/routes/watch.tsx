@@ -91,7 +91,8 @@ export default function Watch({loaderData}: Route.ComponentProps) {
           <Follow slug={series.slug}/>
         </div>
         <EpisodeActions lines={sources} title={series.title} key={watchPath(series.slug,ep.episode_key)}
-          slug={series.slug} episode={ep.episode_key} onDownload={setDownload}/>
+          slug={series.slug} episode={ep.episode_key} onDownload={setDownload}
+          embedded={embedded} packing={download==="packing"}/>
         {ep.synopsis && ep.synopsis!==series.synopsis && ep.synopsis!==row?.synopsis && <p>{ep.synopsis}</p>}
         {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
           {series.license_url && <a href={series.license_url}>原作许可</a>}

@@ -8,8 +8,9 @@ import type {card} from "../lib/popular.server";
 import {historyPath} from "../lib/library-filters";
 type Card=ReturnType<typeof card>;
 
-export function EpisodeActions({slug,episode,lines,title,onDownload}:{
+export function EpisodeActions({slug,episode,lines,title,onDownload,embedded,packing}:{
   slug:string;episode:string;lines:Line[];title:string;onDownload:(state:DownloadState)=>void;
+  embedded:boolean;packing:boolean;
 }) {
   const {ready}=useAccount();
   const path=watchPath(slug,episode);
@@ -30,8 +31,9 @@ export function EpisodeActions({slug,episode,lines,title,onDownload}:{
       <ThumbsUp size={16}/>{liked?"已赞":"点赞"}
     </button>
     <button onClick={share}>{copied?<Check size={16}/>:<Share2 size={16}/>}{copied?"链接已复制":"分享"}</button>
-    {direct.length>0 ? <DownloadPanel episode={path} lines={direct} title={title} onDownload={onDownload}/>
-      : <button disabled={!ready || lib.episodes[path]?.ended}
+    {direct.length>0 && (!embedded || packing) &&
+      <DownloadPanel episode={path} lines={direct} title={title} onDownload={onDownload}/>}
+    {embedded && <button disabled={!ready || lib.episodes[path]?.ended}
           onClick={()=>remember(slug,episode,0,true)}>
           <Check size={16}/>{lib.episodes[path]?.ended?"已看完":"标记看完"}
         </button>}

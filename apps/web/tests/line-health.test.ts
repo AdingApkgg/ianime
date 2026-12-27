@@ -6,6 +6,17 @@ function line(host: string, id: number): Line {
   return {id, name: host, quality: "HLS", manifest: `https://${host}/${id}.m3u8?token=private`};
 }
 
+test("站外备线不挤掉可续播的直连，即使直连上次失败", () => {
+  const external = {...line("player.bilibili.com",1),quality:"EMBED"};
+  const direct = line("direct-video.invalid",2);
+  recordLine(direct,true);
+  recordLine(external,false);
+  expect(nextLine([external,direct])).toBe(1);
+  expect(nextLine([external,direct], new Set([1]))).toBe(0);
+  expect(nextLine([external])).toBe(0);
+  expect(nextLine([external],new Set([0]))).toBe(-1);
+});
+
 test("有备线时保留快速切换，手选和最后一条线路给冷清单留足时间", () => {
   expect(hlsBudgets(false, true)).toEqual({firstByte:4500, manifest:6000, startup:8000, stall:9000});
   for (const budget of [hlsBudgets(true, true), hlsBudgets(false, false), hlsBudgets(true, false)]) {
