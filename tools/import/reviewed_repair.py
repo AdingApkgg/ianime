@@ -200,7 +200,7 @@ def swap(db, browser, review, folder, *, slow=False, lines_only=False):
         first = inspect(db, review)
         eid, cid, revision, sid, old, url = first
     # 先验播，再取写锁。任何失败都不切换。
-    state = webview.decode(browser, url, "HLS", entry.seconds, slow_retry=slow)
+    state = webview.decode(browser, url, "HLS", cut.playback_reference(review.number), slow_retry=slow)
     require(state.get("height",0) > 0 and state.get("frames",0) >= 2
             and min(60, entry.seconds/2) < state.get("time", 0) <= state["duration"]
             and abs(state["duration"] * 1000 - entry.measured_ms) <= 1500,

@@ -77,6 +77,8 @@ class Cut:
     story: Story | None = None
     # 已逐段对齐的额外片段，单位毫秒。节目时长和播放清单总时长分开核对。
     inserts: dict[int, int] = field(default_factory=dict)
+    # 少数核过正片首尾的剪辑版按本线路片长验播。正篇目录及同话其他线路保持原值。
+    playback_seconds: dict[int, int] = field(default_factory=dict)
 
     def agrees(self, row, title, year):
         if not row:
@@ -102,6 +104,9 @@ class Cut:
 
     def previous_seconds(self, n):
         return self.entries[n].original or self.previous
+
+    def playback_reference(self, n):
+        return self.playback_seconds.get(n, self.entries[n].seconds)
 
     def align(self, row, item, links, refs):
         if not self.agrees(row, item.title, item.year) or item.area != "日本":
@@ -212,15 +217,17 @@ CUTS = {
             story=_stories["dytt", "/index.php/vod/detail/id/21060.html"], inserts={209:19066}),
     # 柯南的海外拆分版。只收逐话核对过的片内标题和清单。
     # https://www.conanpedia.com/zh-hans/TV235 和 https://www.conanpedia.com/zh-hans/TV327
+    # https://www.ytv.co.jp/conan/archive/k20220312.html
+    # 第 1038 话伊达航篇对应国际版 1095，以下两版均以父子通话淡出结束。
     ("lzizy", "32475"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南日语版", 1285, 1500,
-            _entries("lzizy-32475"), ongoing=True),
+            _entries("lzizy-32475"), ongoing=True, playback_seconds={1038:1380}),
     ("bfzy", "23260"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
             _entries("bfzy-23260"), ongoing=True, backups=frozenset({235,327})),
     ("chang", "562"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
-            _entries("chang-562"), ongoing=True),
+            _entries("chang-562"), ongoing=True, playback_seconds={1038:1380}),
     ("hongniu", "144009"):
         Cut(899, 235, 1996, "名侦探柯南", "名侦探柯南", 1285, 1500,
             _entries("hongniu-144009"), ongoing=True),
@@ -263,7 +270,7 @@ def probe_seconds(cfg, episode, evidence=None):
     if key in TRACKS:
         if not tracks.check_track(cfg, episode, evidence):
             return episode["duration"]
-    elif tracks and n in tracks.inserts:
+    elif tracks and (n in tracks.inserts or n in tracks.playback_seconds):
         tracks.check(cfg, episode, evidence)
     else:
         return episode["duration"]
@@ -274,4 +281,6 @@ def probe_seconds(cfg, episode, evidence=None):
             raise ValueError("分集入口与验播记录不符")
     if n in tracks.inserts:
         return episode["duration"] + tracks.inserts[n] / 1000
+    if n in tracks.playback_seconds:
+        return tracks.playback_reference(n)
     return tracks.entries[n].measured_ms / 1000

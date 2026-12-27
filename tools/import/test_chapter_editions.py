@@ -67,10 +67,32 @@ class EditionsTest(unittest.TestCase):
             positions = {(v.position, n if cut.story and n in cut.story.episodes else 0)
                          for n, v in cut.entries.items()}
             self.assertEqual(len(positions), len(cut.entries))
+            self.assertTrue(cut.playback_seconds.keys() <= cut.entries.keys())
+            self.assertFalse(cut.playback_seconds.keys() & cut.inserts.keys())
             for n, v in cut.entries.items():
                 self.assertTrue(0 < v.position <= cut.total and n > 0 and v.chapter > 0)
                 self.assertRegex(v.signature, r"^[0-9a-f]{64}$")
-                self.assertTrue(webview.duration_matches((v.measured_ms-cut.inserts.get(n,0))/1000, v.seconds))
+                self.assertTrue(webview.duration_matches((v.measured_ms-cut.inserts.get(n,0))/1000,
+                                                         cut.playback_reference(n)))
+
+    def test_short_edit_requires_the_same_episode_and_source(self):
+        entry = replace(self.entry, seconds=1500, measured_ms=1375650)
+        cut = replace(self.cut, entries={1:entry}, playback_seconds={1:1380})
+        cfg = dict(self.cfg, edition=asdict(entry))
+        ep = dict(self.ep, duration=1500, lines=[{"manifest":self.links[3][0][1]}])
+        proof = dict(episode=1, duration=1375.65, road="正片")
+        self.assertFalse(webview.duration_matches(proof["duration"],entry.seconds))
+        with patch.dict(CUTS,{cfg["binding"]:cut}):
+            self.assertEqual(cut.check(cfg,ep,proof),1500)
+            self.assertEqual(probe_seconds(cfg,ep,proof),1380)
+            self.assertEqual(probe_seconds(cfg,dict(ep,number=2)),1500)
+            self.assertEqual(probe_seconds(dict(cfg,binding=("other","99")),ep),1500)
+            for bad in (dict(proof,episode=2),dict(proof,road="备用"),dict(proof,duration=1373)):
+                with self.assertRaises(ValueError):
+                    probe_seconds(cfg,ep,bad)
+            for stale in (dict(ep,links=self.links[2]),dict(ep,lines=[]),dict(ep,duration=1380)):
+                with self.assertRaises(ValueError):
+                    probe_seconds(cfg,stale,proof)
 
     def test_line_timing_does_not_change_the_catalog_or_other_lines(self):
         entry = replace(self.entry, position=1, seconds=1140, measured_ms=1021100,
