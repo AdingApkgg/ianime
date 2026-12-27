@@ -2,6 +2,10 @@
 
 线上站点为 [anime.saop.cc](https://anime.saop.cc)。在 Arch 的 `~/ianime` 下运行独立 Compose 项目。Cloudflare Tunnel 只把这个域名送入 Caddy，未匹配的主机返回 404。Web 和 API 走容器网络，Caddy 和 PostgreSQL 的宿主机端口只监听回环地址。
 
+发布后用 `python3 scripts/check_chapters.py` 只读验收线上正篇目录。它检查四部重排作品的 JSON、章节唯一性、顺序及重点话号，不登录、不触发解析和播放。公网实测与 CI 的本地测试分开运行。
+
+Cloudflare 的 [Browser Integrity Check](https://developers.cloudflare.com/waf/tools/browser-integrity-check/) 可能对默认的 Python 请求返回 HTTP 403 和错误码 1010。巡检使用带项目地址的真实客户端标识。若仍被拒绝，保留状态和 Ray ID 排查，勿以其他客户端重试代替巡检通过。浏览器验收应在详情页加载完成后展开“Bangumi 正篇目录”，核对目录内容及同源请求的状态。
+
 ## 发布包与数据
 
 在 Linux 构建机按 CI 完成 Rust 和 Web 构建。用 `bash scripts/bundle-web.sh /path/to/new-build` 产生精简 Web 包，目标目录需要是新目录。通过 rsync 将 API、Web 包和校验文件传到发布目录并核验 SHA-256。

@@ -121,6 +121,21 @@ def check_chapters(browser, site, mobile):
         expect(rows.first.locator('[aria-current="page"]')).to_have_attribute("href",path+"/1")
         assert len(queries)==2 and not resolves
         assert page.evaluate("document.documentElement.scrollWidth<=screen.width+1")
+        # 模拟首屏 HTML 已出现、React 尚未接管时点击原生展开按钮。
+        page.add_init_script("""(() => {
+          const observer = new MutationObserver(() => {
+            const el = document.querySelector('details.chapter-guide summary');
+            if (!el) return;
+            observer.disconnect();
+            el.click();
+            window.earlyGuide = el.parentElement.open;
+          });
+          observer.observe(document, {childList:true, subtree:true});
+        })()""")
+        assert page.goto(site+path,wait_until="networkidle").ok
+        assert page.evaluate("window.earlyGuide === true")
+        expect(rows).to_have_count(4)
+        assert len(queries)==3 and not resolves
     finally:
         ctx.close()
 

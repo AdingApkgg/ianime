@@ -74,6 +74,7 @@ jobs:
         run: |
           target/release/ianime-api --seed-demo
           python3 -m unittest discover -s tools/import -p 'test_*.py' -v
+          python3 -m unittest discover -s scripts -p 'test_check_chapters.py' -v
       - name: Verify OpenAPI and TypeScript 7
         run: |
           target/release/ianime-api --openapi > packages/openapi.json

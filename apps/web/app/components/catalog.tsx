@@ -1,5 +1,5 @@
 import { Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, Check, ExternalLink, Play, ListVideo, ArrowDownUp } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { clock, resumeEpisode, toggle, useAccount, useLibrary, watchPath, type Detail, type Episode, type Series } from "../lib/library";
 import { statusLabels } from "../lib/library-filters";
@@ -180,10 +180,13 @@ function EpisodeRange<T>({items, size, label, number, active, children}: {
 function ChapterGuide({slug, live, pending, reverse, current, resume}: {
   slug:string; live:string[]; pending:string[]; reverse:boolean; current?:string; resume?:string;
 }) {
+  const guide = useRef<HTMLDetailsElement>(null);
   const [open,setOpen] = useState(false);
   const [chapters,setChapters] = useState<Chapter[]>();
   const [missing,setMissing] = useState(false);
   const [failed,setFailed] = useState(false);
+  // 首屏的原生 details 在 React 接管前就能展开，此时 toggle 事件可能已经结束。
+  useEffect(()=>{ setOpen(guide.current?.open ?? false); },[]);
   useEffect(()=>{
     if (!open || chapters || failed) return;
     const controller=new AbortController();
@@ -206,7 +209,7 @@ function ChapterGuide({slug, live, pending, reverse, current, resume}: {
   const gaps = all.filter(row=>row.mode==="missing");
   const onlyGaps = missing && gaps.length>0;
   const focus = current || (!reverse ? resume : undefined);
-  return <details className="chapter-guide" onToggle={e=>setOpen(e.currentTarget.open)}>
+  return <details ref={guide} className="chapter-guide" onToggle={e=>setOpen(e.currentTarget.open)}>
     <summary>Bangumi 正篇目录</summary>
     {failed ? <div role="alert">目录暂时不可用，仍可正常选集。
       <button type="button" onClick={()=>setFailed(false)}>重试</button></div>
