@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import psycopg
 
@@ -32,6 +32,36 @@ def ep(i, **kwargs):
 
 
 class CatalogTest(unittest.TestCase):
+    def test_embed_waits_for_media_duration_but_rechecks_after_seeking(self):
+        clip = backup.BACKUPS[145][0]
+        video = Mock()
+        video.evaluate.side_effect = [1290, 1290, 1288.793, 1290]
+        self.assertEqual(embedded._duration(video, clip, [], initial=True), 1288.793)
+        self.assertEqual(video.page.wait_for_timeout.call_count, 2)
+        with self.assertRaisesRegex(ValueError, "片长不符"):
+            embedded._duration(video, clip, [])
+        self.assertEqual(video.evaluate.call_count, 4)
+        for wrong in (1290, 1288, float("nan"), None, True):
+            video = Mock()
+            video.evaluate.return_value = wrong
+            with self.assertRaisesRegex(ValueError, "片长不符"):
+                embedded._duration(video, clip, [], initial=True)
+            self.assertEqual(video.page.wait_for_timeout.call_count, 25)
+
+    def test_refusal_cannot_be_reported_as_duration_change_or_timeout(self):
+        clip = backup.BACKUPS[145][0]
+        video = Mock()
+        video.evaluate.return_value = 1290
+        with self.assertRaisesRegex(embedded.webview.Blocked, "HTTP 412"):
+            with embedded._watch_refusals(clip) as blocked:
+                video.page.wait_for_timeout.side_effect = lambda ms: blocked.append(412)
+                embedded._duration(video, clip, blocked, initial=True)
+        self.assertEqual(video.evaluate.call_count, 1)
+        with self.assertRaisesRegex(embedded.webview.Blocked, "HTTP 429"):
+            with embedded._watch_refusals(clip) as blocked:
+                blocked.append(429)
+                raise TimeoutError
+
     def test_cid_required_even_when_the_position_and_length_match(self):
         clip = backup.BACKUPS[23][0]
         self.assertEqual(clip.chapter,103326)

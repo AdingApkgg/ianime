@@ -1,5 +1,6 @@
 """公开站外播放器。只处理已逐篇核实的静态目录，不提取、代理或缓存平台的视频地址。"""
 import argparse
+from contextlib import contextmanager
 from dataclasses import dataclass, asdict
 from hashlib import sha256
 import json
@@ -58,15 +59,45 @@ PLAYERS = tuple(Player(**item) for item in json.loads(
     Path(__file__).with_name("embedded_players.json").read_bytes()))
 
 
+def _check_status(item, blocked):
+    if blocked:
+        raise webview.Blocked(f"站外播放器第 {item.episode} 集 HTTP {blocked[0]}") from None
+
+
+@contextmanager
+def _watch_refusals(item):
+    blocked = []
+    try:
+        yield blocked
+    finally:
+        _check_status(item, blocked)
+
+
+def _duration(video, item, blocked, *, initial=False):
+    # 播放器可能先报整秒目录时长，挂好媒体后才发 durationchange。只观察同一个
+    # video，不重载、不重试请求。中段和片尾须再次满足原来的 1 秒以内要求。
+    for attempt in range(26 if initial else 1):
+        _check_status(item, blocked)
+        if attempt:
+            video.page.wait_for_timeout(200)
+            _check_status(item, blocked)
+        seconds = video.evaluate("v=>v.duration")
+        _check_status(item, blocked)
+        if (type(seconds) in (int, float) and math.isfinite(seconds)
+                and abs(seconds - item.seconds) < 1):
+            return seconds
+    raise ValueError(f"站外播放器第 {item.episode} 集片长不符，预期 {item.seconds} 秒，实测 {seconds} 秒")
+
+
 def probe(browser, item):
     """只让官方 iframe 自行加载。按真实母页的来源、沙箱和权限验证跳播。"""
     with browser.new_context(viewport={"width":1280,"height":800}, accept_downloads=False,
-                             service_workers="block") as context:
+                             service_workers="block") as context, _watch_refusals(item) as blocked:
         page = context.new_page()
         page.set_default_timeout(25000)
         origin = "https://anime.saop.cc/"
         page.route(origin, lambda route: route.fulfill(content_type="text/html", body="<!doctype html><body>"))
-        blocked, cids = [], set()
+        cids = set()
 
         def observe(response):
             if response.status in webview.DENIED or response.status == 412:
@@ -89,15 +120,14 @@ def probe(browser, item):
         frame = page.locator("iframe").element_handle().content_frame()
         video = frame.locator("video").first
         video.wait_for()
-        require(not blocked and frame.url == item.manifest, "站外播放器被拒绝或重定向")
+        require(not blocked and frame.url == item.manifest, "站外播放器发生重定向")
         video.evaluate("v=>{v.muted=true;v.play().catch(()=>{})}")
         frame.wait_for_function("""()=>{const v=document.querySelector("video");
           return !v.paused && v.currentTime > 1 && v.videoHeight > 0 && v.readyState>=2}""")
         video.hover()
         frame.wait_for_function("t=>document.body.textContent.normalize('NFKC').includes(t)",
                                 arg=unicodedata.normalize("NFKC", item.token))
-        duration = video.evaluate("v=>v.duration")
-        require(not blocked and abs(duration-item.seconds)<1, "站外播放器拒绝或片长已改变")
+        duration = _duration(video, item, blocked, initial=True)
         points = []
         for target in (duration * .55, duration - 15):
             video.evaluate("(v,t)=>{v.currentTime=t}",target)
@@ -106,6 +136,7 @@ def probe(browser, item):
             points.append(video.evaluate("v=>v.currentTime"))
             require(not blocked and frame.url == item.manifest and target < points[-1] < target+6,
                     "站外播放器跳转未通过")
+            duration = _duration(video, item, blocked)
         height, frames = video.evaluate("v=>[v.videoHeight,v.getVideoPlaybackQuality().totalVideoFrames]")
         proof = dict(episode=item.episode, chapter=item.chapter, manifest=item.manifest, mode="embed",
                      token=item.token, height=height, frames=frames, duration=duration,
