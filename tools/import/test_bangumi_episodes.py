@@ -356,6 +356,16 @@ class BindTest(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         repair.swap(self.db, None, multi, folder)
                     with self.db.transaction(force_rollback=True):
+                        sibling = self.sql("""INSERT INTO playback_line(episode_id,name,priority,manifest,quality)
+                            SELECT episode_id,'另一版',9,'https://alt.invalid/index.m3u8','HLS'
+                            FROM bangumi_chapter WHERE id=8000001 RETURNING id""").fetchone()[0]
+                        self.assertEqual(repair.fixed_line(self.db,multi).priority, 8)
+                        self.assertEqual(self.sql("SELECT priority FROM playback_line WHERE id=%s",
+                                                  (sibling,)).fetchone()[0], 9)
+                        self.sql("UPDATE playback_line SET priority=1 WHERE id=%s", (sibling,))
+                        with self.assertRaisesRegex(ValueError,"首选位置"):
+                            repair.fixed_line(self.db,multi)
+                    with self.db.transaction(force_rollback=True):
                         self.sql("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
                             SELECT episode_id,'ci-old','后半段',1,%s,'HLS' FROM bangumi_chapter WHERE id=8000002""",
                             (links[3][0][1],))

@@ -191,14 +191,20 @@ def fixed_line(db, review, *, lock=False):
     require(not any(any(r) for r in candidates), "该集正在解析、暂停或等待重试")
     label = name + " · " + road
     others = db.execute("""SELECT l.provider,l.name,l.manifest,l.id,l.enabled AND l.available,
-            lower(coalesce(a.rule_name,b.provider,l.provider))
+            lower(coalesce(a.rule_name,b.provider,l.provider)),l.priority
         FROM playback_line l LEFT JOIN anime_source a ON a.id=l.provider
-        LEFT JOIN source_binding b ON b.source_id=l.provider WHERE l.episode_id=%s""", (eid,))
+        LEFT JOIN source_binding b ON b.source_id=l.provider WHERE l.episode_id=%s""", (eid,)).fetchall()
     require(not any(owner == sid or key == label or
                     (lid != review.old_id and live and
                      (site == cfg["rule"].lower() or media_host(raw) == (pair.host if pair else media_host(url))))
-                    for owner,key,raw,lid,live,site in others), "该集已有同名或同源线路")
-    return FixedLine(old, sid, revision, label, cfg["priority"], origin, url)
+                    for owner,key,raw,lid,live,site,_ in others), "该集已有同名或同源线路")
+    priority = cfg["priority"]
+    if pair:
+        # 完整特别篇优先于尚未逐段核验的旧版。只设置本次新增行，不改其他线路的排序。
+        priority = min([priority] + [rank-1 for _,_,_,lid,live,_,rank in others
+                                    if live and lid != review.old_id])
+        require(priority > 0, "没有可用的首选位置")
+    return FixedLine(old, sid, revision, label, priority, origin, url)
 
 
 def swap(db, browser, review, folder, *, slow=False, lines_only=False):
