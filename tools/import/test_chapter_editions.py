@@ -210,6 +210,22 @@ class EditionsTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             cut.check(dict(self.cfg, edition=asdict(record)), self.ep)
 
+    def test_multi_part_reserves_each_consecutive_position(self):
+        sections = tuple((p, 1200000, digest(self.links[p])) for p in range(1, 5))
+        pair = Pair(sections, "b"*64)
+        program = [("正片", pair.playlist())]
+        first = replace(self.entry, position=1, signature=digest(program))
+        cut = replace(self.cut, pairs={1: pair}, entries={1: first})
+        refs = {1: cut.reference(1)}
+        self.assertEqual(cut.align(self.row, self.item, self.links, refs), {1: program})
+        for bad in [sections[1:], sections[:1], sections[::2], sections[::-1], sections[:2]*2]:
+            with self.assertRaises(ValueError):
+                replace(pair, sources=bad).group(self.links, first)
+        with self.assertRaisesRegex(ValueError, "重复"):
+            replace(cut, entries={1: first, 2: self.entry}).align(self.row, self.item, self.links, refs)
+        with self.assertRaises(ValueError):
+            replace(pair, checksum="../path").playlist()
+
     def test_two_stories_reserve_one_source_and_never_publish_the_unsplit_file(self):
         pin = sha256(self.links[3][0][1].encode()).hexdigest()
         story = Story(self.cut.subject, 3, (1, 3), pin, "media.invalid")

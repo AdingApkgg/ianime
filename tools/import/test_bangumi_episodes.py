@@ -341,6 +341,41 @@ class BindTest(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError,"来源版本"):
                         repair.fixed_line(self.db,r)
                 decode.return_value["duration"]=1440
+                # 无法用前半段替换整话，也不能借站内清单隐藏后半段的跨集占用。
+                pair = editions.Pair(tuple((i, 1400000, editions.digest(links[i])) for i in (2,3)),
+                                     "e"*64, "media.invalid")
+                joined = replace(records[1], measured_ms=2800000,
+                                 signature=editions.digest([("main", pair.playlist())]))
+                composite = replace(cut, entries={1: joined}, pairs={1:pair}, playback_seconds={1:2800})
+                multi = replace(r, assembly=pair.checksum)
+                with patch.dict(editions.CUTS, {("lzizy", item.source):composite}), \
+                        patch.object(repair, "SPECIALS", ("lzizy", item.source)), \
+                        self.db.transaction(force_rollback=True):
+                    with self.assertRaises(ValueError):
+                        repair.fixed_line(self.db, r)
+                    with self.assertRaises(ValueError):
+                        repair.swap(self.db, None, multi, folder)
+                    with self.db.transaction(force_rollback=True):
+                        self.sql("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+                            SELECT episode_id,'ci-old','后半段',1,%s,'HLS' FROM bangumi_chapter WHERE id=8000002""",
+                            (links[3][0][1],))
+                        with self.assertRaisesRegex(ValueError,"占用"):
+                            repair.fixed_line(self.db, multi)
+                    prior = catalog_state()
+                    out = folder/"multi"
+                    out.mkdir()
+                    result = dict(decode.return_value, duration=2800)
+                    with patch.object(repair.webview, "decode", return_value=result):
+                        with self.assertRaises(ValueError):
+                            repair.swap(self.db, None, multi, out, lines_only=True)
+                        result["checksum"] = pair.checksum
+                        new, check = repair.swap(self.db, None, multi, out, lines_only=True)
+                    self.assertEqual(live(), [new])
+                    self.assertEqual(self.sql("SELECT manifest FROM playback_line WHERE id=%s",
+                                              (new,)).fetchone()[0], pair.playlist())
+                    repair.rollback(self.db, out/f"{old}.after.json", check)
+                    self.assertEqual(live(), [old])
+                    self.assertEqual(catalog_state(), prior)
                 with self.db.transaction(force_rollback=True):
                     def drift(*args,**kwargs):
                         self.sql("UPDATE playback_line SET priority=20 WHERE id=%s",(old,))

@@ -74,6 +74,31 @@ class ProbeTest(unittest.TestCase):
         with self.assertRaisesRegex(webview.Blocked, "HTTP 403"):
             webview.decode(None, url, "MP4", 1200)
 
+    @patch("webview.hls_probe", return_value=("", None))
+    @patch("webview.isolated")
+    def test_pinned_program_checks_actual_response(self, isolated, _):
+        from contextlib import nullcontext
+        from hashlib import sha256
+        page = Mock()
+        isolated.side_effect = lambda *args, **kwargs: nullcontext(page)
+        state = {"height": 720, "duration": 5400, "time": 60.8, "frames": 19}
+        url = "https://media.invalid/title.m3u8"
+        raw = b"#EXTM3U\n"
+        code = sha256(raw).hexdigest()
+        response = Mock(url=url, status=200)
+        response.body.return_value = raw
+        page.on.side_effect = lambda event, fn: fn(response) if event == "response" else None
+        page.evaluate.side_effect = [None, dict(state), None, dict(state)]
+        self.assertEqual(webview.decode(None, url, "HLS", 5400, checksum=code)["checksum"], code)
+        response.body.return_value = raw + b"#changed\n"
+        page.evaluate.side_effect = [None, dict(state), None, dict(state)]
+        with self.assertRaisesRegex(ValueError, "索引已变化"):
+            webview.decode(None, url, "HLS", 5400, checksum=code)
+        response.status = 412
+        page.evaluate.side_effect = [None, None]
+        with self.assertRaisesRegex(webview.Blocked, "HTTP 412"):
+            webview.decode(None, url, "HLS", 5400, checksum=code)
+
     def test_duration_samples_only_contain_bounded_numbers(self):
         self.assertEqual(webview.duration_sample(385.12389, 660), (385.124, 660))
         for bad in (0, -1, .00001, 86401, 10**500, float("inf"), float("-inf"), float("nan"),

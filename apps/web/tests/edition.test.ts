@@ -33,6 +33,14 @@ test("复核版打包保留跨段标记，只允许指定 CDN 的无签名 TS", 
     const list=readList(text,parent);
     expect(list.files).toEqual([a,b]);
     expect(list.index).toContain("#EXT-X-DISCONTINUITY");
+    for (const host of ["vip1.lz-cdn.com","lzcdnv8.com"]) {
+      const multi = text.replaceAll("vip.lz-cdn17.com",host);
+      expect(readList(multi,parent).files).toHaveLength(2);
+      for (const bad of [host+".invalid","other."+host,host+"/..",host+":8080"])
+        expect(()=>readList(multi.replaceAll(host,bad),parent)).toThrow();
+      expect(()=>readList(multi,parent+"?mode=1")).toThrow();
+      expect(()=>readList(multi.replace("01.ts","01.ts?key"),parent)).toThrow();
+    }
     for (const bad of [a+"?token",a.replace("vip.","not."),a.replace("https:","http:"),a.replace("01.ts","01.txt")])
       expect(()=>readList(text.replace(a,bad),parent)).toThrow();
     expect(()=>readList(text,site+"/media/other.m3u8")).toThrow();

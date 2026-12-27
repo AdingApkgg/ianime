@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
 from chapter_editions import CUTS, digest, media_host
+from edition_playlists import SPECIALS, specials
 import identity
 import provider_feed
 from public_net import public_url
@@ -35,6 +36,7 @@ class Review:
     external: str
     position: int
     new_card: str
+    assembly: str | None = None
 
     def entry(self):
         cut = CUTS.get((self.provider, self.external))
@@ -42,6 +44,7 @@ class Review:
         if (not item or self.subject != cut.subject or self.chapter != item.chapter
                 or self.position != item.position or self.observed_chapter == self.chapter
                 or self.old_card == self.new_card or self.old_id <= 0
+                or self.assembly != (cut.pairs[self.number].checksum if self.number in cut.pairs else None)
                 or not all(re.fullmatch("[0-9a-f]{64}", v) for v in
                            (self.old_hash, self.old_card, self.new_card))):
             raise ValueError("缺少独立的错集与替代集复核证据")
@@ -126,12 +129,14 @@ class FixedLine:
 
 
 def fixed_line(db, review, *, lock=False):
-    """从现有永久绑定只读取证。仅处理一条直链，不创建来源、分集或解析候选。"""
+    """从现有永久绑定只读取证。仅处理一条完整清单，不创建来源、分集或解析候选。"""
     cut, entry = review.entry()
+    pair = cut.pairs.get(review.number)
     cfg = next((c for c in provider_feed.load_providers() if c["id"] == review.provider), None)
-    require(cfg and cfg["kind"] == "maccms" and not cut.story and not cut.pairs
+    require(cfg and cfg["kind"] == "maccms" and not cut.story
+            and (not pair or ((review.provider, review.external) == SPECIALS and pair.host))
             and not cut.inserts and entry.seconds == cut.previous_seconds(review.number),
-            "只支持同片长的独立直链")
+            "只支持不改目录时长的已核实清单")
     row = db.execute("""SELECT to_jsonb(l), s.homepage, a.id, a.name, i.title, i.year,
                               i.revision, i.payload, d.catalog, d.media
         FROM playback_line l
@@ -165,13 +170,20 @@ def fixed_line(db, review, *, lock=False):
     chapters.guard(db, dict(chapter=cut.reference(review.number), indexed_episode_id=eid,
                             series=dict(anilist_id=cut.anilist)), review.number, lock=lock)
     links = source_index.links_for(cfg, item, show, {})
-    group = links.get(entry.position, [])
+    group = pair.group(links, entry) if pair else links.get(entry.position, [])
     require(len(group) == 1 and digest(group) == entry.signature, "替代集指纹不符")
     road, url = group[0]
-    require(public_url(url) and resolver.media_path(url) == url and urlsplit(url).path.endswith(".m3u8")
-            and urlsplit(url).hostname not in resolver.unresolved_hosts(), "替代线不是固定公开清单")
-    if lock:
-        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (url,))
+    # 全部组成段与合成清单共用路径锁。其他话占用了其中任何一段都不能切线。
+    paths = [url]
+    if pair:
+        paths.extend(links[pos][0][1] for pos, _, _ in pair.sources)
+    require(len(paths) == len(set(paths)), "组成段地址重复")
+    for path in sorted(paths):
+        require(public_url(path) and resolver.media_path(path) == path and urlsplit(path).path.endswith(".m3u8")
+                and urlsplit(path).hostname not in resolver.unresolved_hosts(), "替代线不是固定公开清单")
+        if lock:
+            db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (path,))
+        require(not db.execute(resolver.Occupied.query, (path, eid, sid)).fetchone(), "替代线已被占用")
     candidates = db.execute("""SELECT lease_id,lease_until,requested_at,
             source_id=%s AND (NOT active OR last_error IS NOT NULL OR retry_at>now())
             FROM source_candidate WHERE episode_id=%s ORDER BY id""" + (" FOR SHARE" if lock else ""),
@@ -184,14 +196,15 @@ def fixed_line(db, review, *, lock=False):
         LEFT JOIN source_binding b ON b.source_id=l.provider WHERE l.episode_id=%s""", (eid,))
     require(not any(owner == sid or key == label or
                     (lid != review.old_id and live and
-                     (site == cfg["rule"].lower() or media_host(raw) == media_host(url)))
+                     (site == cfg["rule"].lower() or media_host(raw) == (pair.host if pair else media_host(url))))
                     for owner,key,raw,lid,live,site in others), "该集已有同名或同源线路")
-    require(not db.execute(resolver.Occupied.query,(url,eid,sid)).fetchone(), "替代线已被占用")
     return FixedLine(old, sid, revision, label, cfg["priority"], origin, url)
 
 
 def swap(db, browser, review, folder, *, slow=False, lines_only=False):
     cut, entry = review.entry()
+    pair = cut.pairs.get(review.number)
+    require(not pair or lines_only, "多段节目只允许逐条替换")
     if lines_only:
         first = fixed_line(db, review)
         eid, cid, revision = first.old["episode_id"], None, first.revision
@@ -200,8 +213,10 @@ def swap(db, browser, review, folder, *, slow=False, lines_only=False):
         first = inspect(db, review)
         eid, cid, revision, sid, old, url = first
     # 先验播，再取写锁。任何失败都不切换。
-    state = webview.decode(browser, url, "HLS", cut.playback_reference(review.number), slow_retry=slow)
+    limits = dict(hosts=[pair.host, urlsplit(url).hostname], checksum=pair.checksum) if pair else {}
+    state = webview.decode(browser, url, "HLS", cut.playback_reference(review.number), slow_retry=slow, **limits)
     require(state.get("height",0) > 0 and state.get("frames",0) >= 2
+            and (not pair or state.get("checksum") == pair.checksum)
             and min(60, entry.seconds/2) < state.get("time", 0) <= state["duration"]
             and abs(state["duration"] * 1000 - entry.measured_ms) <= 1500,
             "替代片跳播或片长未通过")
@@ -278,12 +293,18 @@ def main():
     mode.add_argument("--rollback", help="逐条回滚，传入切换回执的 SHA-256")
     parser.add_argument("--slow", action="store_true", help="给冷分片更多加载时间，保持解码和跳播检查")
     parser.add_argument("--lines-only", action="store_true", help="只交换两条播放记录，不写来源、绑定或候选")
+    parser.add_argument("--specials", type=Path, help="用私有快照复算组合清单，只能与 --lines-only 配合")
     args = parser.parse_args()
     with source_index.connect() as db:
         if args.rollback:
             rollback(db, args.file, args.rollback)
             return
         reviews = [Review(**r) for r in json.loads(args.file.read_bytes())]
+        if args.specials:
+            require(args.lines_only and all((r.provider, r.external) == SPECIALS and r.assembly
+                                            for r in reviews), "特别篇只能用已复核的合并清单")
+            # 仅限当前命令。禁止用这份表重新绑定整部、重置已有候选或修改目录时长。
+            CUTS[SPECIALS], _ = specials(args.specials)
         require(reviews and len({r.old_id for r in reviews})==len(reviews)
                 and len({(r.subject,r.number,r.provider) for r in reviews})==len(reviews),
                 "复核记录为空或重复")

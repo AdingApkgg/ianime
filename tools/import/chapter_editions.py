@@ -3,6 +3,7 @@ from dataclasses import asdict, dataclass, field
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,12 +24,27 @@ class Entry:
 
 @dataclass(frozen=True)
 class Pair:
-    # 前后半话的来源位置、实测毫秒数、入口摘要。两段及最终清单分别校验。
+    # 同一话各段的位置、实测毫秒数、入口摘要。各段及最终清单分别校验。
     sources: tuple
     checksum: str
+    host: str | None = None
 
     def playlist(self):
+        if not re.fullmatch(r"[a-f0-9]{64}", self.checksum):
+            raise ValueError("节目索引摘要无效")
         return f"https://anime.saop.cc/media/editions/{self.checksum}.m3u8"
+
+    def group(self, links, record):
+        positions = [p for p, _, _ in self.sources]
+        if (not 2 <= len(positions) <= 5
+                or positions != list(range(record.position, record.position + len(positions)))
+                or any(len(links.get(p, ())) != 1 or digest(links[p]) != expected
+                       for p, _, expected in self.sources)):
+            raise ValueError("拆分话的入口已变更")
+        road = links[record.position][0][0]
+        if any(links[p][0][0] != road for p in positions):
+            raise ValueError("拆分话不能跨线路拼接")
+        return [(road, self.playlist())]
 
 
 @dataclass(frozen=True)
@@ -135,12 +151,8 @@ class Cut:
                 group = [(group[0][0], story.playlist(n))]
             elif pair := self.pairs.get(n):
                 positions = [p for p, _, _ in pair.sources]
-                if (len(positions) != 2 or positions[0] != record.position
-                        or positions[0] >= positions[1]
-                        or any(digest(links.get(p)) != expected for p, _, expected in pair.sources)):
-                    raise ValueError("拆分话的入口已变更")
                 # 绝不能将前半话作为整话发给播放器。合并清单也要经过正式解码验播。
-                group = [(group[0][0], pair.playlist())]
+                group = pair.group(links, record)
             if used.intersection(positions):
                 raise ValueError("拆分话与已收录分集重复")
             used.update(positions)

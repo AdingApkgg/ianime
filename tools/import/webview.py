@@ -1,6 +1,7 @@
 """按需打开隔离的 Chromium，嗅探完成即销毁站点上下文。"""
 from contextlib import ExitStack, contextmanager
 from functools import lru_cache, wraps
+from hashlib import sha256
 from pathlib import Path
 import os
 import re
@@ -229,14 +230,22 @@ def duration_sample(actual, expected):
 
 
 @retry_network_change
-def decode(browser, link, kind, duration, hosts=None, *, slow_retry=False):
+def decode(browser, link, kind, duration, hosts=None, *, slow_retry=False, checksum=None):
     """在全新站点来源下检验 CORS、首帧、时长与跳转后的时间推进。"""
     if not public_url(link) or (hosts is not None and not kazumi.allowed(link, hosts)):
         raise ValueError("媒体域名未获允许")
     refused = []
     with isolated(browser, probe=True, hosts=hosts, entry=urlsplit(link).hostname, hls=kind == "HLS") as page:
         changed = observe_network(page, hosts or [urlsplit(link).hostname])
-        page.on("response", lambda r: refused.append(r.status) if r.status in DENIED else None)
+        manifests = []
+
+        def observed(response):
+            if response.status in DENIED or response.status == 412:
+                refused.append(response.status)
+            if checksum is not None and response.url == link:
+                manifests.append(response)
+
+        page.on("response", observed)
         page.goto(PROBE)
         if kind == "HLS" and (script := hls_probe()[1]) is not None:
             page.add_script_tag(content=script)
@@ -282,6 +291,12 @@ def decode(browser, link, kind, duration, hosts=None, *, slow_retry=False):
                     error = ValueError("视频时长不符")
                     error.duration_sample = duration_sample(state["duration"], duration)
                     raise error
+            if checksum is not None:
+                # 验证浏览器实际解码的那一次响应，不能另发一次请求替代。
+                if (kind != "HLS" or len(manifests) != 1 or manifests[0].status != 200
+                        or sha256(manifests[0].body()).hexdigest() != checksum):
+                    raise ValueError("实际播放的节目索引已变化")
+                state["checksum"] = checksum
         except Error:
             if changed:
                 raise NetworkChanged("播放连接网络切换") from None
