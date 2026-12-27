@@ -325,6 +325,75 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(self.execute("SELECT last_error FROM source_candidate WHERE id=%s",
                                       (task.id,)).fetchone(), ("视频解码或跳转超时",))
 
+    def _reordered(self, subject=2166):
+        self.execute("UPDATE series SET slug=%s WHERE id=%s", (f"bgm-{subject}", self.series))
+        self.execute("UPDATE anime_source SET slug=%s WHERE slug='ci-resolver'", (f"bgm-{subject}",))
+
+    def test_unreviewed_orders_cannot_enter_either_queue_or_commit(self):
+        first, second = self.ids
+        earlier = resolver.claim(self.db, first)
+        self._reordered()
+        self.execute("UPDATE source_candidate SET requested_at=now() WHERE episode_id=%s", (second,))
+        self.assertNotIn(second, resolver.pending(self.db, True))
+        self.assertNotIn(second, resolver.pending(self.db, False))
+        self.assertIsNone(resolver.claim(self.db, second))
+        self.assertFalse(resolver.finish(self.db, earlier, {}, {}))
+        self.assertEqual(self.execute("SELECT lease_id FROM source_candidate WHERE id=%s",
+                                      (earlier.id,)).fetchone(), (None,))
+        self.assertEqual(self.execute("SELECT count(*) FROM playback_line WHERE episode_id=ANY(%s)",
+                                      (self.ids,)).fetchone(), (0,))
+
+    def test_source_needs_its_own_matching_chapter_and_edition(self):
+        self._reordered(40388)
+        eid = self.ids[0]
+        def mark(subject, ep, chapter):
+            desc = dict(chapter=dict(subject=subject, ep=ep, chapter=123),
+                        edition=dict(chapter=chapter, signature='c'*64), source_numbers=dict(hls=2))
+            self.execute("""UPDATE source_candidate SET descriptor=descriptor || %s
+                WHERE episode_id=%s AND source_id='ci-res-b'""", (Jsonb(desc), eid))
+        for wrong in [(899,1,123), (40388,2,123), (40388,1,456)]:
+            mark(*wrong)
+            self.assertIsNone(resolver.claim(self.db, eid))
+        mark(40388,1,123)
+        self.assertIn(eid, resolver.pending(self.db, False))
+        self.assertEqual(resolver.claim(self.db, eid).provider, "ci-res-b")
+
+    def test_only_existing_temporary_media_can_renew_without_an_edition(self):
+        self._reordered()
+        eid = self.ids[0]
+        path = 'https://fixture.invalid/ci-res-a/1.mp4'
+        self.execute("""INSERT INTO playback_line(episode_id,provider,name,manifest,quality,priority,expires_at)
+            VALUES (%s,'ci-res-a','原名',%s,'MP4',1,now()+interval '1 minute')""",
+            (eid, path+'?token=before'))
+        task = resolver.claim(self.db, eid)
+        self.assertEqual(task.provider, 'ci-res-a')
+        for url in (path.replace('1.mp4','2.mp4')+'?token=abc', path+'?ep=2', path):
+            with self.assertRaisesRegex(ValueError, '分集编号待复核'):
+                cfg = dict(task.cfg)
+                resolver.expiry(cfg, url)
+                resolver.renewal_name(self.db, cfg, [dict(quality='MP4',manifest=url)])
+        self.assertTrue(resolver.process(self.db, None, task))
+        self.assertEqual(self.execute("""SELECT name,manifest,expires_at>now()+interval '15 minutes'
+            FROM playback_line WHERE episode_id=%s""", (eid,)).fetchall(),
+            [('原名', path+'?token=abc', True)])
+        self.assertIsNone(resolver.claim(self.db, eid))
+
+    def test_expiring_line_does_not_grant_another_episode_or_source_a_pass(self):
+        self._reordered(899)
+        first, second = self.ids
+        self.execute("""INSERT INTO playback_line(episode_id,provider,name,manifest,quality,priority,expires_at)
+            VALUES (%s,'ci-res-b','限时','https://fixture.invalid/1.mp4?ep=1','MP4',1,now())""", (first,))
+        self.assertIn(first, resolver.pending(self.db, False))
+        self.assertIsNone(resolver.claim(self.db, second))
+        cid, = self.execute("""SELECT id FROM source_candidate WHERE episode_id=%s
+            AND source_id='ci-res-a'""", (first,)).fetchone()
+        self.assertIsNone(resolver.claim(self.db, first, candidate_id=cid))
+        task = resolver.claim(self.db, first)
+        self.assertEqual(task.provider, 'ci-res-b')
+        self.execute("UPDATE playback_line SET enabled=false WHERE episode_id=%s", (first,))
+        self.assertFalse(resolver.finish(self.db, task, {}, {}))
+        self.assertIsNone(resolver.claim(self.db, first))
+
     def test_demand_then_warmup_and_refresh(self):
         first, second = self.ids
         self.execute("UPDATE source_candidate SET requested_at=now() WHERE episode_id=%s", (second,))

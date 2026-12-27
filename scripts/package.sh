@@ -16,6 +16,7 @@ cp tools/import/{archive_source.py,kazumi.py,public_net.py,webview.py,worker.py,
 cp tools/import/{chart_index.py,chart_snapshot.py,schedule.py,discovery.py,cover_cache.py,episode_match.py,episode_match.json} "$root/tools/import/"
 cp tools/import/{bangumi_episodes.py,online_sources.py,chapter_editions.py,chapter_editions.json,story_editions.json,edition_playlists.py,reviewed_repair.py} "$root/tools/import/"
 cp tools/import/{embedded.py,embedded_players.json,embedded_backup.py,embedded_backups.json} "$root/tools/import/"
+cp tools/import/candidate_mode.sql "$root/tools/import/"
 cp scripts/{smoke.sh,check_playback.py,check_catalog.py} "$root/scripts/"
 (cd "$root/apps/web" && bun install --production --frozen-lockfile)
 tar -C "$out" -czf "$out/ianime-linux-x64.tar.gz" ianime

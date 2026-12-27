@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
 import os
+from pathlib import Path
 import re
 from threading import Lock
 import time
@@ -15,7 +16,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
-from chapter_editions import CUTS, media_host
+from chapter_editions import CUTS, TRACKS, media_host
 import episode_match
 import kazumi
 import online_sources
@@ -24,6 +25,7 @@ import webview
 import worker
 
 
+CANDIDATE_MODE = Path(__file__).with_name("candidate_mode.sql").read_text()
 CANDIDATES = """
     FROM source_candidate c
     JOIN anime_source a ON a.id=c.source_id AND a.enabled
@@ -32,9 +34,10 @@ CANDIDATES = """
     JOIN episode e ON e.id=c.episode_id AND e.published
     JOIN series s ON s.id=e.series_id AND s.published AND s.slug=a.slug
                  AND s.country_code='JP' AND s.anilist_id=b.anilist_id
+    CROSS JOIN LATERAL (SELECT (""" + CANDIDATE_MODE + """) AS mode) gate
 """
 READY = """
-    WHERE c.active AND c.retry_at<=now()
+    WHERE c.active AND c.retry_at<=now() AND gate.mode IS NOT NULL
       AND (p.paused_until IS NULL OR p.paused_until<=now()
            OR p.last_error IN ('SSLError','SSLCertVerificationError'))
       AND e.episode_key ~ '^[1-9][0-9]{0,5}$'
@@ -401,21 +404,45 @@ def age_duplicates(db, task):
             if provider=="age" else provider.removesuffix("-film") for provider,name in rows}
 
 
+def renewal_name(db, cfg, lines):
+    """无版本凭据的旧临时线只能换签。保留原行，禁止换主机、改媒体参数或发布多条。"""
+    def identity(url):
+        query = parse_qs(urlsplit(url).query, keep_blank_values=True)
+        volatile = {"expire", "expires", "exp", "deadline", "signature", "sign", "token"}
+        return media_path(url), {k:v for k,v in query.items() if k.lower() not in volatile}
+
+    rows = db.execute("""SELECT name, manifest, quality, enabled AND available AND expires_at IS NOT NULL
+        FROM playback_line WHERE episode_id=%s AND provider=%s FOR UPDATE""",
+        (cfg["indexed_episode_id"], cfg["id"])).fetchall()
+    if (len(lines)!=1 or len(rows)!=1 or not rows[0][3] or rows[0][2]!=lines[0]["quality"]
+            or identity(rows[0][1])!=identity(lines[0]["manifest"])
+            or not worker.line_expiry(cfg, lines[0]["manifest"])):
+        raise ValueError("分集编号待复核")
+    return rows[0][0]
+
+
 def finish(db, task, ep, evidence):
     cfg = task.cfg
     with db.transaction():
-        current = db.execute("SELECT lines.avoid " + ELIGIBLE + """
+        current = db.execute("SELECT lines.avoid,gate.mode,b.external_id " + ELIGIBLE + """
             AND c.id=%s AND c.revision=%s AND c.lease_id=%s AND c.lease_until>now()
             AND c.source_id=%s AND c.episode_id=%s AND b.provider=%s
-            FOR UPDATE OF a,e,c""", (task.id, task.revision, task.lease, cfg["id"],
+            FOR UPDATE OF a,e,c FOR SHARE OF b""", (task.id, task.revision, task.lease, cfg["id"],
                                       cfg["indexed_episode_id"], task.provider)).fetchone()
         if not current:
             db.execute("""UPDATE source_candidate SET lease_until=NULL,lease_id=NULL
                 WHERE id=%s AND lease_id=%s""", (task.id, task.lease))
             return False
+        if cfg.get("binding") != (task.provider, current[2]):
+            raise ValueError("分集编号待复核")
         chapters.guard(db,cfg,task.episode["number"],lock=True)
         number = task.episode["number"]
         cut = CUTS.get(cfg.get("binding"))
+        if current[1]=="reviewed" and not cut:
+            track = TRACKS.get(cfg["binding"])
+            if not track or number not in track.entries:
+                raise ValueError("分集编号待复核")
+            track.check_track(cfg, task.episode, evidence)
         if cut:
             expected = cut.check(cfg, task.episode, evidence)
             previous, aid = cut.previous_seconds(number), cut.anilist
@@ -454,11 +481,13 @@ def finish(db, task, ep, evidence):
         if occupied:
             raise ValueError("媒体地址已用于另一集或另一线路")
         # 不同播放页可能解析到同一地址。发布按名称更新，只沿用本集本源该地址的旧名称。
-        if name is not None:
-            if not enabled:
-                raise ValueError("线路已暂停")
-            ep = {**ep, "lines": [{**ep["lines"][0], "name": name}, *ep["lines"][1:]]}
         expiry(cfg, url)
+        if current[1]=="renew":
+            name = renewal_name(db, cfg, ep["lines"])
+        elif name is not None and not enabled:
+            raise ValueError("线路已暂停")
+        if name is not None:
+            ep = {**ep, "lines": [{**ep["lines"][0], "name": name}, *ep["lines"][1:]]}
         if not worker.publish_verified(db, cfg, ep, evidence):
             raise ValueError("来源已暂停")
         db.execute("""WITH done AS (
