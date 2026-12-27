@@ -166,12 +166,20 @@ class BindTest(unittest.TestCase):
                 embedded.rollback(self.db,after,sha)
 
     def test_reviewed_replacement_and_conditional_rollback(self):
+        self.check_replacement(False)
+
+    def test_line_only_repair_never_mutates_catalog_or_queues(self):
+        self.check_replacement(True)
+
+    def check_replacement(self, only):
         slug = f"bgm-{SID}"
         self.sql("UPDATE directory_title SET slug=%s WHERE subject_id=%s", (slug, SID))
         self.row["series"]["slug"] = slug
         cfg = next(p for p in feed.load_providers() if p["id"]=="lzizy")
         self.sql("INSERT INTO provider_cursor(provider) VALUES ('lzizy')")
-        item = feed.FeedItem("987654321", CAT["title"], 2025, "日本", "", "v1")
+        item = feed.FeedItem("987654321", CAT["title"], 2025, "日本", "", "v1",
+            dict(vod_play_from="main",vod_play_url="#".join(
+                f"第{i}集$https://media.invalid/{i}.m3u8" for i in (1,2,3))))
         index.save_page(self.db, "lzizy", feed.FeedPage([item],1,1,False,1), False)
         bgm.store(self.db,self.row,[ep(1,sort=1),ep(2,sort=2)],"api")
         links = {i:[("main", f"https://media.invalid/{i}.m3u8")] for i in (1,2,3)}
@@ -195,12 +203,52 @@ class BindTest(unittest.TestCase):
             for bad in [replace(r,old_hash="c"*64),replace(r,position=1),replace(r,observed_chapter=8000001),
                         replace(r,old_card=r.new_card),replace(r,observed_chapter=9999999)]:
                 with self.assertRaises(ValueError):
-                    repair.swap(self.db,None,bad,folder)
+                    repair.swap(self.db,None,bad,folder,lines_only=only)
             decode.assert_not_called()
             decode.return_value=dict(height=720,duration=1450,time=60.8,frames=50)
             with self.assertRaises(ValueError):
-                repair.swap(self.db,None,r,folder)
+                repair.swap(self.db,None,r,folder,lines_only=only)
             self.assertEqual(live(),[old])
+            if only:
+                def catalog_state():
+                    return [self.sql(f"SELECT to_jsonb(t) FROM {tbl} t ORDER BY 1").fetchall()
+                            for tbl in ("source_binding","source_candidate","provider_item",
+                                        "anime_source","import_job","episode","bangumi_chapter")]
+                with self.db.transaction(force_rollback=True):
+                    self.sql("UPDATE source_candidate SET requested_at=now() WHERE source_id=%s",
+                             (slug+"-lzizy",))
+                    with self.assertRaisesRegex(ValueError,"等待重试"):
+                        repair.fixed_line(self.db,r)
+                with self.db.transaction(force_rollback=True):
+                    self.sql("UPDATE provider_item SET title='另一季' WHERE provider='lzizy'")
+                    with self.assertRaisesRegex(ValueError,"来源版本"):
+                        repair.fixed_line(self.db,r)
+                decode.return_value["duration"]=1440
+                with self.db.transaction(force_rollback=True):
+                    def drift(*args,**kwargs):
+                        self.sql("UPDATE playback_line SET priority=20 WHERE id=%s",(old,))
+                        return decode.return_value
+                    (folder/"stale").mkdir()
+                    with patch.object(repair.webview,"decode",side_effect=drift), self.assertRaisesRegex(
+                            ValueError,"已变化"):
+                        repair.swap(self.db,None,r,folder/"stale",lines_only=True)
+                    self.assertEqual(live(),[old])
+                for existing in (True,False):
+                    with self.db.transaction(force_rollback=True):
+                        if not existing:
+                            # 只在回滚的测试事务内模拟没有候选的目标集。
+                            self.sql("UPDATE source_candidate SET source_id='ci-old' WHERE source_id=%s",
+                                     (slug+"-lzizy",))
+                        prior = catalog_state()
+                        out = folder/str(existing)
+                        out.mkdir()
+                        new, sha = repair.swap(self.db,None,r,out,lines_only=True)
+                        self.assertEqual(live(),[new])
+                        self.assertEqual(catalog_state(),prior)
+                        repair.rollback(self.db,out/f"{old}.after.json",sha)
+                        self.assertEqual(live(),[old])
+                        self.assertEqual(catalog_state(),prior)
+                return
             decode.return_value["duration"]=1440
             (folder/"failed").mkdir()
             with patch("resolve_worker.finish",return_value=False), self.assertRaises(ValueError):

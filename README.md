@@ -25,6 +25,8 @@ python3 tools/import/reviewed_repair.py "$PLAN" --apply "$NEW_PRIVATE_DIR"
 python3 tools/import/reviewed_repair.py "$NEW_PRIVATE_DIR/$OLD_ID.after.json" --rollback "$RECEIPT_SHA256"
 ```
 
+如果来源已有永久绑定，替代集是片长基准不变的单条公开 HLS，可以在预检和提交时都加 `--lines-only`。它会直接对照现有目录和地址摘要，验播后只停用清单指定的旧播放记录，插入同集的新播放记录。两步共用一次事务。来源、绑定、候选、章节和分集时长保持不变。未绑定、来源暂停、地址已占用或有在途任务时会中止该条。回滚仍使用上述命令。
+
 ### 核验公开站外播放器
 
 站外线路只接受 [哔哩哔哩官方外链播放器](https://player.bilibili.com/) 和 `tools/import/embedded_players.json` 中逐篇核对的条目。播放器由对方托管，站内只保存公开页面、分集和验播信息。用户需要手动点播和选集。站内不提供这类线路的下载、自动续播或自动连播，可手动标记看完。

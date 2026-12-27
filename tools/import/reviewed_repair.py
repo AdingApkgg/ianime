@@ -12,7 +12,8 @@ from urllib.parse import urlsplit
 from psycopg.types.json import Jsonb
 
 import bangumi_episodes as chapters
-from chapter_editions import CUTS, digest
+from chapter_editions import CUTS, digest, media_host
+import identity
 import provider_feed
 from public_net import public_url
 import resolve_worker as resolver
@@ -113,13 +114,95 @@ def inspect(db, review, lock=False):
     return eid, cid, revision, sid, old, url
 
 
-def swap(db, browser, review, folder, *, slow=False):
+@dataclass(frozen=True)
+class FixedLine:
+    old: dict
+    source: str
+    revision: str
+    name: str
+    priority: int
+    origin: str
+    url: str
+
+
+def fixed_line(db, review, *, lock=False):
+    """从现有永久绑定只读取证。仅处理一条直链，不创建来源、分集或解析候选。"""
     cut, entry = review.entry()
-    first = inspect(db, review)
-    eid, cid, revision, sid, old, url = first
+    cfg = next((c for c in provider_feed.load_providers() if c["id"] == review.provider), None)
+    require(cfg and cfg["kind"] == "maccms" and not cut.story and not cut.pairs
+            and not cut.inserts and entry.seconds == cut.previous_seconds(review.number),
+            "只支持同片长的独立直链")
+    row = db.execute("""SELECT to_jsonb(l), s.homepage, a.id, a.name, i.title, i.year,
+                              i.revision, i.payload, d.catalog, d.media
+        FROM playback_line l
+        JOIN anime_source old ON old.id=l.provider AND old.enabled
+        JOIN episode e ON e.id=l.episode_id AND e.published
+        JOIN series s ON s.id=e.series_id AND s.slug=old.slug AND s.country_code='JP' AND s.published
+        JOIN directory_title d ON d.slug=s.slug AND d.subject_id=%s
+        JOIN bangumi_chapter other ON other.subject_id=d.subject_id AND other.kind=0
+            AND other.id=%s AND other.episode_id<>e.id AND other.state='matched'
+        JOIN source_binding b ON b.anilist_id=s.anilist_id AND b.provider=%s AND b.external_id=%s
+        JOIN anime_source a ON a.id=b.source_id AND a.enabled AND a.slug=s.slug AND a.rule_name=%s
+            AND (a.kind='maccms' OR (a.kind='kazumi' AND a.rule_indexed))
+        JOIN provider_cursor pc ON pc.provider=b.provider
+        JOIN provider_item i ON i.provider=b.provider AND i.external_id=b.external_id AND i.status='bound'
+        WHERE l.id=%s AND l.provider=%s AND l.enabled AND l.available AND l.quality='HLS'
+          AND l.expires_at IS NULL AND l.asset_key IS NULL AND e.duration_seconds=%s
+          AND e.sort_order=%s AND e.episode_key=%s AND s.slug=%s AND s.anilist_id=%s
+          AND s.year=%s AND s.title=%s AND (pc.paused_until IS NULL OR pc.paused_until<=now())"""
+        + (" FOR UPDATE OF e,l FOR SHARE OF old,s,d,other,b,a,pc,i" if lock else ""),
+        (cut.subject, review.observed_chapter, review.provider, review.external, cfg["rule"],
+         review.old_id, review.old_provider, entry.seconds, review.number, str(review.number),
+         f"bgm-{cut.subject}", cut.anilist, cut.year, cut.title)).fetchone()
+    require(row, "原线、作品或已绑定来源已变更")
+    old, origin, sid, name, title, year, revision, payload, catalog, media = row
+    eid = old["episode_id"]
+    require(public_url(old["manifest"]) and resolver.media_path(old["manifest"]) == old["manifest"]
+            and fingerprint(old["manifest"]) == review.old_hash, "旧线与复核地址不符")
+    show = identity.candidate(identity.reviewed(catalog), media)
+    item = provider_feed.FeedItem(review.external, title, year, revision=revision, **payload)
+    require(cut.agrees(show, title, year) and item.area == "日本", "来源版本不符")
+    chapters.guard(db, dict(chapter=cut.reference(review.number), indexed_episode_id=eid,
+                            series=dict(anilist_id=cut.anilist)), review.number, lock=lock)
+    links = source_index.links_for(cfg, item, show, {})
+    group = links.get(entry.position, [])
+    require(len(group) == 1 and digest(group) == entry.signature, "替代集指纹不符")
+    road, url = group[0]
+    require(public_url(url) and resolver.media_path(url) == url and urlsplit(url).path.endswith(".m3u8")
+            and urlsplit(url).hostname not in resolver.unresolved_hosts(), "替代线不是固定公开清单")
+    if lock:
+        db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (url,))
+    candidates = db.execute("""SELECT lease_id,lease_until,requested_at,
+            source_id=%s AND (NOT active OR last_error IS NOT NULL OR retry_at>now())
+            FROM source_candidate WHERE episode_id=%s ORDER BY id""" + (" FOR SHARE" if lock else ""),
+            (sid,eid)).fetchall()
+    require(not any(any(r) for r in candidates), "该集正在解析、暂停或等待重试")
+    label = name + " · " + road
+    others = db.execute("""SELECT l.provider,l.name,l.manifest,l.id,l.enabled AND l.available,
+            lower(coalesce(a.rule_name,b.provider,l.provider))
+        FROM playback_line l LEFT JOIN anime_source a ON a.id=l.provider
+        LEFT JOIN source_binding b ON b.source_id=l.provider WHERE l.episode_id=%s""", (eid,))
+    require(not any(owner == sid or key == label or
+                    (lid != review.old_id and live and
+                     (site == cfg["rule"].lower() or media_host(raw) == media_host(url)))
+                    for owner,key,raw,lid,live,site in others), "该集已有同名或同源线路")
+    require(not db.execute(resolver.Occupied.query,(url,eid,sid)).fetchone(), "替代线已被占用")
+    return FixedLine(old, sid, revision, label, cfg["priority"], origin, url)
+
+
+def swap(db, browser, review, folder, *, slow=False, lines_only=False):
+    cut, entry = review.entry()
+    if lines_only:
+        first = fixed_line(db, review)
+        eid, cid, revision = first.old["episode_id"], None, first.revision
+        sid, old, url = first.source, first.old, first.url
+    else:
+        first = inspect(db, review)
+        eid, cid, revision, sid, old, url = first
     # 先验播，再取写锁。任何失败都不切换。
     state = webview.decode(browser, url, "HLS", entry.seconds, slow_retry=slow)
-    require(state.get("time", 0) > min(60, entry.seconds/2)
+    require(state.get("height",0) > 0 and state.get("frames",0) >= 2
+            and min(60, entry.seconds/2) < state.get("time", 0) <= state["duration"]
             and abs(state["duration"] * 1000 - entry.measured_ms) <= 1500,
             "替代片跳播或片长未通过")
     proof = dict(state, episode=review.number, mode="direct", host=urlsplit(url).hostname)
@@ -129,10 +212,21 @@ def swap(db, browser, review, folder, *, slow=False):
     before = receipt(prefix.with_suffix(".before.json"), data)
     with db.transaction():
         db.execute("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='12s'")
-        require(inspect(db, review, lock=True) == first, "验播期间旧线路或候选已变化")
-        cur = db.execute("UPDATE playback_line SET enabled=false WHERE id=%s AND enabled AND available",
-                         (review.old_id,))
+        check = fixed_line if lines_only else inspect
+        require(check(db, review, lock=True) == first, "验播期间旧线路或候选已变化")
+        cur = db.execute("UPDATE playback_line l SET enabled=false WHERE id=%s AND to_jsonb(l)=%s",
+                         (review.old_id,Jsonb(old)))
         require(cur.rowcount == 1, "旧线已变更")
+        if lines_only:
+            # 仅插入。任何名称冲突都中止本条事务，不覆盖、改绑或触发整部重新采集。
+            row = db.execute("""INSERT INTO playback_line AS l
+                    (episode_id,provider,name,priority,manifest,quality,origin)
+                VALUES (%s,%s,%s,%s,%s,'HLS',%s) RETURNING to_jsonb(l)""",
+                (eid,sid,first.name,first.priority,url,first.origin)).fetchone()
+            require(row and db.execute("SELECT 1 FROM playable_line WHERE id=%s",
+                                        (row[0]["id"],)).fetchone(), "替代线没有进入可播视图")
+            after = receipt(prefix.with_suffix(".after.json"), dict(before=before, new=row[0]))
+            return row[0]["id"], after
         task = resolver.claim(db, eid, candidate_id=cid)
         require(task and task.id == cid and task.revision == revision and task.cfg["id"] == sid,
                 "指定候选暂时不能领取")
@@ -183,16 +277,19 @@ def main():
     mode.add_argument("--apply", type=Path, help="提交并将每条切换前后的凭据写入新目录")
     mode.add_argument("--rollback", help="逐条回滚，传入切换回执的 SHA-256")
     parser.add_argument("--slow", action="store_true", help="给冷分片更多加载时间，保持解码和跳播检查")
+    parser.add_argument("--lines-only", action="store_true", help="只交换两条播放记录，不写来源、绑定或候选")
     args = parser.parse_args()
     with source_index.connect() as db:
         if args.rollback:
             rollback(db, args.file, args.rollback)
             return
         reviews = [Review(**r) for r in json.loads(args.file.read_bytes())]
-        require(len({r.old_id for r in reviews})==len(reviews), "重复的旧线")
+        require(reviews and len({r.old_id for r in reviews})==len(reviews)
+                and len({(r.subject,r.number,r.provider) for r in reviews})==len(reviews),
+                "复核记录为空或重复")
         if not args.apply:
             for r in reviews:
-                inspect(db, r)
+                (fixed_line if args.lines_only else inspect)(db, r)
             print("复核通过",len(reviews))
             return
         args.apply.mkdir(mode=0o700)
@@ -200,7 +297,8 @@ def main():
         with resolver.browser_session() as browser:
             for r in reviews:
                 try:
-                    print("切换",r.number,r.old_id,*swap(db,browser,r,args.apply,slow=args.slow),flush=True)
+                    print("切换",r.number,r.old_id,*swap(db,browser,r,args.apply,slow=args.slow,
+                          lines_only=args.lines_only),flush=True)
                 except webview.Blocked:
                     raise
                 except ValueError as exc:
