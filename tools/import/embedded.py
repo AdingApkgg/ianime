@@ -73,20 +73,39 @@ def _watch_refusals(item):
         _check_status(item, blocked)
 
 
-def _duration(video, item, blocked, *, initial=False):
-    # 播放器可能先报整秒目录时长，挂好媒体后才发 durationchange。只观察同一个
-    # video，不重载、不重试请求。中段和片尾须再次满足原来的 1 秒以内要求。
-    for attempt in range(26 if initial else 1):
+def _duration(video, item, blocked, *, initial=False, tail=False):
+    # 同一个播放器可能到最后一个媒体段才修正目录时长。分 P 读到片尾后，时长和
+    # 缓冲终点都要符合实测值。普通单集的起播校验仍只等待 durationchange。
+    for attempt in range(26 if initial else 9 if tail else 1):
         _check_status(item, blocked)
         if attempt:
             video.page.wait_for_timeout(200)
             _check_status(item, blocked)
-        seconds = video.evaluate("v=>v.duration")
+        if tail:
+            seconds, end = video.evaluate("""v=>[v.duration,
+                v.buffered.length ? v.buffered.end(v.buffered.length - 1) : null]""")
+        else:
+            seconds = end = video.evaluate("v=>v.duration")
         _check_status(item, blocked)
-        if (type(seconds) in (int, float) and math.isfinite(seconds)
-                and abs(seconds - item.seconds) < 1):
+        if all(type(t) in (int, float) and math.isfinite(t)
+               and abs(t - item.seconds) < 1 for t in (seconds, end)):
             return seconds
-    raise ValueError(f"站外播放器第 {item.episode} 集片长不符，预期 {item.seconds} 秒，实测 {seconds} 秒")
+    detail = f"，缓冲终点 {end} 秒" if tail else ""
+    raise ValueError(f"站外播放器第 {item.episode} 集片长不符，预期 {item.seconds} 秒，实测 {seconds} 秒{detail}")
+
+
+def _targets(video, item, blocked, cids):
+    if not getattr(item, "cid", None):
+        duration = _duration(video, item, blocked, initial=True)
+        return duration * .55, duration - 15
+    _check_status(item, blocked)
+    require(cids == {item.cid}, "播放器分 P 不符")
+    # 目录整秒只用于决定能否试播。不能写进验收记录。
+    start = video.evaluate("v=>v.duration")
+    _check_status(item, blocked)
+    require(type(start) in (int, float) and math.isfinite(start)
+            and abs(start - item.seconds) <= 2, "站外播放器初始时长异常")
+    return item.seconds * .55, item.seconds - 15, item.seconds - 5
 
 
 def probe(browser, item):
@@ -127,20 +146,23 @@ def probe(browser, item):
         video.hover()
         frame.wait_for_function("t=>document.body.textContent.normalize('NFKC').includes(t)",
                                 arg=unicodedata.normalize("NFKC", item.token))
-        duration = _duration(video, item, blocked, initial=True)
+        targets = _targets(video, item, blocked, cids)
         points = []
-        for target in (duration * .55, duration - 15):
+        for target in targets:
             video.evaluate("(v,t)=>{v.currentTime=t}",target)
             frame.wait_for_function("""t=>{let v=document.querySelector("video");
               return !v.paused && !v.seeking && v.currentTime>t+.6 && v.readyState>=2}""",arg=target)
             points.append(video.evaluate("v=>v.currentTime"))
             require(not blocked and frame.url == item.manifest and target < points[-1] < target+6,
                     "站外播放器跳转未通过")
-            duration = _duration(video, item, blocked)
+            if len(targets) == 2:
+                duration = _duration(video, item, blocked)
+        if len(targets) == 3:
+            duration = _duration(video, item, blocked, tail=True)
         height, frames = video.evaluate("v=>[v.videoHeight,v.getVideoPlaybackQuality().totalVideoFrames]")
         proof = dict(episode=item.episode, chapter=item.chapter, manifest=item.manifest, mode="embed",
                      token=item.token, height=height, frames=frames, duration=duration,
-                     middle=points[0], time=points[1])
+                     middle=points[0], time=points[-1])
         if len(cids)==1:
             proof["cid"]=next(iter(cids))
         require(not blocked, "站外播放器拒绝访问")

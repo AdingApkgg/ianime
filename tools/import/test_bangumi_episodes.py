@@ -62,6 +62,29 @@ class CatalogTest(unittest.TestCase):
                 blocked.append(429)
                 raise TimeoutError
 
+    def test_part_duration_comes_from_the_last_media_segment(self):
+        clip = backup.BACKUPS[150][0]
+        video = Mock()
+        video.evaluate.side_effect = [1290, [1290, 1289.04], [1289.04, 1289.04]]
+        self.assertEqual(embedded._targets(video, clip, [], {clip.cid}),
+                         (1289 * .55, 1274, 1284))
+        self.assertEqual(embedded._duration(video, clip, [], tail=True), 1289.04)
+        for pair in ([1290,1289], [1289,1290], [1288,1289], [1289,None], [1289,float("nan")]):
+            video = Mock()
+            video.evaluate.return_value = pair
+            with self.assertRaisesRegex(ValueError, "片长不符"):
+                embedded._duration(video, clip, [], tail=True)
+        for cids in (set(), {clip.cid + 1}, {clip.cid,clip.cid + 1}):
+            with self.assertRaisesRegex(ValueError, "分 P"):
+                embedded._targets(video, clip, [], cids)
+        video.evaluate.return_value = 1300
+        with self.assertRaisesRegex(ValueError, "初始时长"):
+            embedded._targets(video, clip, [], {clip.cid})
+        single = embedded.PLAYERS[0]
+        video.evaluate.return_value = single.seconds
+        self.assertEqual(embedded._targets(video,single,[],set()),
+                         (single.seconds * .55, single.seconds - 15))
+
     def test_cid_required_even_when_the_position_and_length_match(self):
         clip = backup.BACKUPS[23][0]
         self.assertEqual(clip.chapter,103326)
