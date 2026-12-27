@@ -9,6 +9,7 @@ from chapter_editions import CUTS, TRACKS, Cut, Entry, Pair, Story, digest, medi
 import episode_match
 import online_sources
 import webview
+from chapter_editions import position_tracks
 
 
 class EditionsTest(unittest.TestCase):
@@ -166,6 +167,39 @@ class EditionsTest(unittest.TestCase):
             self.assertEqual(probe_seconds(self.cfg, other), 1140)
             with self.assertRaises(ValueError):
                 episode_match.check_episode(dict(self.cfg, source_numbers={"正片":1}), self.ep)
+
+    def test_sparse_sources_map_independently_and_preserve_holes(self):
+        def version(site, total, positions):
+            return dict(provider=site, external="9", subject=98001, anilist=123, year=2024,
+                        title="小镇", source_title="小镇 TV", total=total, seconds=1140,
+                        episodes=[[n,p,91000+n,1078500,digest(self.links[p]),ok,1080]
+                                  for n,p,ok in positions])
+        a = version("a",4,[(1,3,True),(2,4,False),(3,1,True)])
+        b = version("b",2,[(1,1,True),(3,2,True)])
+        tracks = position_tracks([a,b], {})
+        left, right = tracks["a","9"], tracks["b","9"]
+        refs = {n:dict(subject=98001, chapter=91000+n, ep=n, sort=n) for n in (1,2,3)}
+        self.assertEqual(left.observed[2].position,4)
+        self.assertNotIn(2,left.entries)
+        with self.assertRaises(ValueError):
+            left.check_track(self.cfg,dict(self.ep, number=2, links=self.links[4]))
+        # 缺失位置 2，位置 4 只有题名观测，仍能取到位置 3 对应的第一话。
+        raw = {n:self.links[n] for n in (1,3,4)}
+        self.assertEqual(left.tracked_links(self.row,self.item,raw,refs),{1:raw[3],3:raw[1]})
+        self.assertEqual(right.tracked_links(self.row,self.item,{1:raw[1],2:raw[3]},refs),{1:raw[1]})
+        self.assertEqual(right.tracked_links(self.row,self.item,dict(list(self.links.items())[:2]),refs),
+                         {1:self.links[1],3:self.links[2]})
+        dup = {**raw,2:[("正片",raw[3][0][1]+"?s=1")]}
+        self.assertEqual(left.tracked_links(self.row,self.item,dup,refs),{3:raw[1]})
+        changed = {**refs,3:dict(refs[3],chapter=123)}
+        self.assertEqual(left.tracked_links(self.row,self.item,raw,changed),{1:raw[3]})
+        self.assertEqual(left.tracked_links(self.row,self.item,{**raw,1:raw[1]*2},refs),{1:raw[3]})
+        with self.assertRaises(ValueError):
+            left.tracked_links(self.row,SimpleNamespace(title="小镇 TV",year=2024,area="美国"),raw,refs)
+        for bad in ([a,a], [version("c",3,[(1,1,True),(2,1,False)])],
+                    [version("c",2,[(1,3,True)])], [version("c",4,[(1,1,1)])]):
+            with self.assertRaises(ValueError):
+                position_tracks(bad,{})
 
     def test_kochikame_uses_reviewed_titles_only(self):
         cut = TRACKS["lzizy","72344"]

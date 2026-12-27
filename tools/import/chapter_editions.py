@@ -1,5 +1,6 @@
 """长篇发行版的逐话复核记录。每项锁定来源位置、正篇 ID、播放组和已核实的时间线。"""
-from dataclasses import asdict, dataclass, field
+from collections import Counter
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import json
 import math
@@ -95,6 +96,8 @@ class Cut:
     inserts: dict[int, int] = field(default_factory=dict)
     # 少数核过正片首尾的剪辑版按本线路片长验播。正篇目录及同话其他线路保持原值。
     playback_seconds: dict[int, int] = field(default_factory=dict)
+    # 逐源复核的稀疏目录。observed 只定位内容，不授予播放资格。
+    observed: dict[int, Entry] = field(default_factory=dict)
 
     def agrees(self, row, title, year):
         if not row:
@@ -105,7 +108,7 @@ class Cut:
                 and title == self.source_title and year == (self.source_year or self.year)
                 and m.get("id") == self.anilist and m.get("format") == "TV"
                 and m.get("isAdult") is False and m.get("countryOfOrigin") == "JP"
-                and row["max_episode"] >= max(self.entries))
+                and row["max_episode"] >= max(self.observed or self.entries))
 
     def reference(self, n):
         entry = self.entries[n]
@@ -181,9 +184,25 @@ class Cut:
 
     def tracked_links(self, row, item, links, refs):
         """只改已复核的话。错位的源位置不能再以原序号生成第二个候选。"""
-        verified = self.align(row, item, links, refs)
         if self.pairs or self.story:
             raise ValueError("合并与拆分须经完整目录核验")
+        if self.observed:
+            if not self.agrees(row, item.title, item.year) or item.area != "日本":
+                raise ValueError("分集版本身份不符")
+            if any(not 1 <= p <= self.total for p in links):
+                raise ValueError("来源编号超出复核范围")
+            # 缺话不压缩序号。地址重复或单话漂移仅隔离受影响的条目。
+            paths = Counter(url.split("#", 1)[0].split("?", 1)[0]
+                            for group in links.values() for _, url in group)
+            result = {}
+            for n, entry in self.entries.items():
+                group = links.get(entry.position)
+                if (group and len(group) == 1 and refs.get(n) == self.reference(n)
+                        and digest(group) == entry.signature
+                        and paths[group[0][1].split("#", 1)[0].split("?", 1)[0]] == 1):
+                    result[n] = group
+            return result
+        verified = self.align(row, item, links, refs)
         reserved = {record.position for record in self.entries.values()}
         return {n: group for n, group in links.items() if n not in reserved} | verified
 
@@ -194,7 +213,7 @@ class Cut:
             return self.entries[n]
         # 旧库可能仍有按旧序号排队或失败待重试的候选，不能借用已纠正的入口。
         signature = digest(episode.get("links"))
-        if any(n == e.position or signature == e.signature for e in self.entries.values()):
+        if self.observed or any(n == e.position or signature == e.signature for e in self.entries.values()):
             raise ValueError("分集编号待复核")
 
 
@@ -272,6 +291,45 @@ TRACKS = {
             167: Entry(165, 432859, 1500, 1371967, "c619dd41d6adbaf41c04145a3b50defeb7a6a8f81c579a393d84c78844e7d5ea"),
         }),
 }
+
+
+def position_tracks(records, tracks):
+    """以来源和发行版分别建立正篇索引。只接收部署端的复核记录，不读取上游自报映射。"""
+    result = dict(tracks)
+    seen = set()
+    for row in records:
+        key = row["provider"], row["external"]
+        if (key in seen or key in CUTS or not all(type(x) is str and x.strip() for x in key)
+                or not row["episodes"]):
+            raise ValueError("重复或无效的来源版本")
+        seen.add(key)
+        base = Cut(row["subject"], row["anilist"], row["year"], row["title"], row["source_title"],
+                   row["total"], row["seconds"], {})
+        old = tracks.get(key, base)
+        if (replace(old, entries={}) != base or not all(type(x) is int and x > 0 for x in
+                (base.subject, base.anilist, base.year, base.total, base.previous))):
+            raise ValueError("来源版本与已有目录冲突")
+        allowed = dict(old.entries)
+        observed = dict(allowed)
+        for n, pos, chapter, measured, signature, published, seconds in row["episodes"]:
+            if (not all(type(x) is int and x > 0 for x in (n, pos, chapter, measured, seconds))
+                    or pos > base.total or type(published) is not bool
+                    or not re.fullmatch("[0-9a-f]{64}", signature) or n in observed
+                    or measured > 86400000 or seconds > 86400):
+                raise ValueError("无效或重复的正篇映射")
+            observed[n] = Entry(pos, chapter, seconds, measured, signature, seconds)
+            if published:
+                allowed[n] = observed[n]
+        for attr in ("position", "chapter", "signature"):
+            if len({getattr(entry, attr) for entry in observed.values()}) != len(observed):
+                raise ValueError("同一发行版重复占用位置、章节或入口")
+        result[key] = replace(base, entries=allowed, observed=observed)
+    return result
+
+
+_positions = Path(__file__).with_name("chapter_positions.local.json")
+if _positions.is_file():
+    TRACKS = position_tracks(json.loads(_positions.read_bytes()), TRACKS)
 
 
 def probe_seconds(cfg, episode, evidence=None):

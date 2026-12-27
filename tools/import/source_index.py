@@ -289,6 +289,17 @@ def reviewed_sequence(cfg, item, row, part):
 def links_for(cfg, item, row, rule, *, new_binding=False):
     links = defaultdict(list)
     key = (cfg["id"], item.source)
+    if (track := TRACKS.get(key)) and track.observed:
+        if cfg["kind"] != "maccms" or not track.agrees(row, item.title, item.year):
+            raise ValueError("分集版本身份不符")
+        try:
+            groups = feed.roads(item, track.total, reject_overflow=True)
+        except feed.DetailConflict as exc:
+            raise ValueError("来源版本集数已变化") from exc
+        for road, group in groups:
+            for label, url in group:
+                links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((road, url))
+        return links
     if cfg["id"] in online_sources.CHAPTER_SITES:
         # 保留所有原始话号和重复标签，在作品锁内对照官方章节，不按 max_episode 截掉跨季号。
         for number,name,url in feed.html_links(cfg,item,row):
@@ -434,6 +445,14 @@ def bind(db, cfg, item, row, links, rule):
             if strict:
                 raise ValueError("分集版本身份不符")
             links = tracks.tracked_links(row, item, links, refs)
+            if not links:
+                # 只有错位观测也可保留原绑定，不把错误位置当作新候选或新绑定。
+                if not tracks.entries and db.execute("""UPDATE provider_item i SET status='bound',error=NULL
+                    FROM source_binding b WHERE i.provider=b.provider AND i.external_id=b.external_id
+                      AND i.provider=%s AND i.external_id=%s AND b.anilist_id=%s AND i.revision=%s""",
+                    (pid, item.source, aid, item.revision)).rowcount == 1:
+                    return
+                raise ValueError("分集编号待复核")
         if strict:
             labels = {(name,url):n for n,group in links.items() for name,url in group}
             entries = ((n,name,url) for n,group in links.items() for name,url in group)
