@@ -9,6 +9,9 @@ cp -r build/client "$out/web/build/"
 if [[ -n "${IANIME_EDITIONS:-}" ]]; then
   mkdir -p "$out/web/build/client/media/editions"
   find "$IANIME_EDITIONS" -maxdepth 1 -type f -name '*.m3u8' -exec cp -t "$out/web/build/client/media/editions" {} +
+  if [[ -f "$IANIME_EDITIONS/editionPrograms.json" ]]; then
+    install -m 600 "$IANIME_EDITIONS/editionPrograms.json" "$out/web/editionPrograms.json"
+  fi
 fi
 if [[ -n "${IANIME_DISCOVERY:-}" ]]; then
   cp "$IANIME_DISCOVERY" "$out/web/discovery.json"

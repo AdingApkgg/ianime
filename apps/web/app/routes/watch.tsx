@@ -8,6 +8,7 @@ import { Link, redirect, useNavigate } from "react-router";
 import { SkipBack, SkipForward } from "lucide-react";
 import { EpisodePicker, Follow, Related, SeriesExtras, SeriesInfo } from "../components/catalog";
 import { detail, lines, pending } from "../lib/api.server";
+import { programEpisodes } from "../lib/edition.server";
 import { subject } from "../lib/popular.server";
 import { officialVideos } from "../lib/official";
 import { adjacentEpisode, watchPath, useAccount } from "../lib/library";
@@ -24,6 +25,7 @@ export async function loader({ params }: Route.LoaderArgs) {
   });
   const index = data.episodes.findIndex(ep => ep.episode_key === params.key);
   if (index < 0 || sources.length === 0) throw new Response(null, { status: 404 });
+  data.episodes = programEpisodes(params.slug, data.episodes, {key: params.key, lines: sources});
   const live = new Set(data.episodes.map(e => e.episode_key));
   const row = subject(params.slug);
   if (row) for (const ep of data.episodes) {

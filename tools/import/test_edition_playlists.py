@@ -119,6 +119,10 @@ class ProgramTest(unittest.TestCase):
             self.assertEqual(cut.playback_reference(n), 2528)
             pair = cut.pairs[n]
             self.assertEqual(lists.sha(programs[pair.checksum]), pair.checksum)
+            self.assertEqual(lists.program_index(cut), [
+                dict(slug="bgm-899", key=str(n), checksum=pair.checksum,
+                     parts=2, baseline=original.previous, ms=2528480)
+            ])
             self.assertEqual(pair.host, "example.invalid")
             self.assertEqual([s[0] for s in pair.sources], [start,start+1])
             for field in ("position", "episode", "chapter", "subject"):

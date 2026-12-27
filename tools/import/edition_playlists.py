@@ -163,6 +163,16 @@ def write_programs(output, data):
         (output / (key+".m3u8")).write_text(text, encoding="ascii")
 
 
+def program_index(cut):
+    """只列出合并成一个节目的话。原有时长供采集复核，节目时长供播放和续播。"""
+    return [
+        dict(slug=f"bgm-{cut.subject}", key=str(n), checksum=pair.checksum,
+             parts=len(pair.sources), baseline=cut.entries[n].seconds,
+             ms=cut.entries[n].measured_ms)
+        for n, pair in sorted(cut.pairs.items())
+    ]
+
+
 def generate(folder, output):
     cut = CUTS[SOURCE]
     data = {}
@@ -198,7 +208,8 @@ if __name__ == "__main__":
     parser.add_argument("--specials", action="store_true", help="核对已确认的多段特别篇快照")
     args = parser.parse_args()
     if args.specials:
-        _, programs = specials(args.folder)
+        cut, programs = specials(args.folder)
         write_programs(args.output, programs)
+        (args.output / "editionPrograms.json").write_text(json.dumps(program_index(cut))+"\n", encoding="ascii")
     else:
         generate(args.folder, args.output)

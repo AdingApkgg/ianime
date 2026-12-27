@@ -99,6 +99,8 @@ export function nextLine(lines: Line[], tried: ReadonlySet<number> = new Set()) 
       let until = fallback.get(key) ?? 0;
       try { until = Number(sessionStorage.getItem(key)) || until; } catch { /* 使用内存记录。 */ }
       if (until > Date.now()) rank = backupHosts.has(host) ? 4 : 3;
+      // 其他集记住的上游不能抢在整话索引前面。冷却、失败重试和手动选线仍然生效。
+      else if (i === 0 && line.verifiedProgram) return i;
       else if (last === host) return i;
       else if (backupHosts.has(host)) rank = 2;
     }

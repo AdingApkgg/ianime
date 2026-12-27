@@ -3,6 +3,7 @@ import type { Route } from "./+types/detail";
 import { Link } from "react-router";
 import { ExternalLink, ListVideo, Play } from "lucide-react";
 import { detail, pending } from "../lib/api.server";
+import { programEpisodes } from "../lib/edition.server";
 import { subject } from "../lib/popular.server";
 import { officialVideos } from "../lib/official";
 import { resumeEpisode, useLibrary, watchPath } from "../lib/library";
@@ -21,6 +22,7 @@ export async function loader({params}: Route.LoaderArgs) {
     }),
     pending(slug).catch(() => []),
   ]);
+  if (data) data.episodes = programEpisodes(slug, data.episodes);
   if (row && data) {
     for (const ep of data.episodes) {
       if (ep.thumbnail===data.series.artwork || ep.thumbnail.startsWith("https://api.bgm.tv/")) ep.thumbnail=row.poster;

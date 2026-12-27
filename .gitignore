@@ -5,6 +5,7 @@
 /sources/
 tools/import/*.local.json
 windowOrigins.json
+editionPrograms.json
 .venv/
 
 # Build output and dependencies

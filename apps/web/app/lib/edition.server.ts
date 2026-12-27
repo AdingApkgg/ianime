@@ -1,13 +1,71 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
-import type { Line } from "./library";
+import { existsSync, readFileSync } from "node:fs";
+import type { Episode, Line } from "./library";
 
 export const editionPath = /^\/media\/editions\/[a-f0-9]{64}\.m3u8$/;
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
 
+type Program = {manifest: string; baseline: number; seconds: number};
+type Programs = Map<string, Program>;
+
+// 一次读取随发布生成的清单。既不按站内域名推测集号，也不在每次打开选集页时逐话请求线路。
+export function readPrograms(raw: unknown, read: (path: string) => string): Programs {
+  const result: Programs = new Map();
+  if (!Array.isArray(raw)) return result;
+  const seen = new Set<string>();
+  for (const row of raw) {
+    const {slug, key, checksum, baseline, ms, parts} = row ?? {};
+    if (typeof slug !== "string" || !/^bgm-[1-9]\d*$/.test(slug) ||
+        typeof key !== "string" || !/^[1-9]\d*$/.test(key) ||
+        typeof checksum !== "string" || !/^[a-f0-9]{64}$/.test(checksum) ||
+        !Number.isSafeInteger(baseline) || baseline < 1 || !Number.isSafeInteger(ms) ||
+        ms <= 0 || ms > 86_400_000 || !Number.isInteger(parts) || parts < 2 || parts > 5) continue;
+    const id = slug + "/" + key;
+    if (seen.has(id)) { result.delete(id); continue; }
+    seen.add(id);
+    const path = "/media/editions/" + checksum + ".m3u8";
+    let body: string;
+    try { body = read("./build/client" + path); } catch { continue; }
+    if (sha(body) !== checksum || !body.startsWith("#EXTM3U\n") || !body.endsWith("#EXT-X-ENDLIST\n") ||
+        body.split("\n#EXT-X-DISCONTINUITY\n").length !== parts) continue;
+    let total = 0;
+    for (const match of body.matchAll(/^#EXTINF:(\d+(?:\.\d+)?),$/gm)) total += Number(match[1]);
+    if (Math.abs(Math.round(total * 1000) - ms) > parts / 2) continue;
+    result.set(id, {manifest: "https://anime.saop.cc" + path, baseline, seconds: Math.round(ms / 1000)});
+  }
+  return result;
+}
+
+function configuredPrograms(): Programs {
+  const file = "./editionPrograms.json";
+  if (!existsSync(file)) return new Map();
+  try {
+    return readPrograms(JSON.parse(readFileSync(file, "utf8")), path => readFileSync(path, "utf8"));
+  } catch {
+    console.warn("节目时长索引不可读，沿用原分集目录");
+    return new Map();
+  }
+}
+const programs = configuredPrograms();
+
+export function programEpisodes(slug: string, episodes: Episode[], active?: {key: string; lines: Line[]},
+                                index = programs) {
+  if (!index.size) return episodes;
+  return episodes.map(ep => {
+    const item = index.get(slug + "/" + ep.episode_key);
+    if (!item || item.baseline !== ep.duration_seconds) return ep;
+    if (active?.key === ep.episode_key && !active.lines.some(line =>
+      line.quality === "HLS" && line.manifest === item.manifest)) return ep;
+    return {...ep, duration_seconds: item.seconds};
+  });
+}
+
 // 只读发布时核验的索引。来源更新或索引缺失时，单段节目沿用原线路。
 // 两段节目由采集器直接验播完整索引，前半段不会作为备用播放地址。
-export function editionLines(slug: string, key: string, lines: Line[], exists = existsSync) {
+export function editionLines(slug: string, key: string, lines: Line[], exists = existsSync, index = programs): Line[] {
+  const item = index.get(slug + "/" + key);
+  if (item) return lines.map(line => line.quality === "HLS" && line.manifest === item.manifest
+    ? {...line, verifiedProgram: true} : line);
   if (slug !== "bgm-18692" || !/^[1-9]\d*$/.test(key)) return lines;
   return lines.map(line => {
     if (line.quality !== "HLS" || !line.manifest.startsWith("https://vip.lz-cdn17.com/")) return line;

@@ -1,6 +1,7 @@
 import {expect, test} from "bun:test";
 import {createHash} from "node:crypto";
-import {editionLines, editionPath} from "../app/lib/edition.server";
+import {editionLines, editionPath, programEpisodes, readPrograms} from "../app/lib/edition.server";
+import {nextLine, recordLine} from "../app/lib/line-health";
 import {timeline, programTime, sourceTime} from "../app/lib/program-time";
 import {readList} from "../app/lib/archive";
 
@@ -8,6 +9,47 @@ const url = "https://vip.lz-cdn17.com/file/index.m3u8";
 const line = {id:1, name:"一", quality:"HLS", manifest:url};
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const path = "/media/editions/" + sha("bgm-18692/23/" + sha(url)) + ".m3u8";
+test("整话按核验后的清单计算进度，保留原目录时长及其他集的选线偏好", () => {
+  const body = "#EXTM3U\n#EXTINF:1503.125,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1545.1,\nb.ts\n#EXT-X-ENDLIST\n";
+  const row = {slug:"bgm-899", key:"52", checksum:sha(body), baseline:1500, ms:3048225, parts:2};
+  const path = "/media/editions/" + row.checksum + ".m3u8";
+  const index = readPrograms([row], file => {
+    expect(file).toBe("./build/client" + path);
+    return body;
+  });
+  const ep = {episode_key:"52", duration_seconds:1500, label:"52", title:"测试", thumbnail:"", synopsis:""};
+  const old = {...line, id:2, manifest:"https://last.example/1.m3u8"};
+  const full = {...line, manifest:"https://anime.saop.cc" + path};
+  const sources = editionLines(row.slug, row.key, [full, old], undefined, index);
+  const watch = {key:ep.episode_key, lines:sources};
+  const actual = programEpisodes(row.slug, [ep], watch, index)[0];
+  expect(actual.duration_seconds).toBe(3048);
+  expect(ep.duration_seconds).toBe(1500);
+  expect(programEpisodes(row.slug, [ep], undefined, index)[0]).toEqual(actual);
+  expect(programEpisodes("bgm-898", [ep], watch, index)[0]).toBe(ep);
+  expect(programEpisodes(row.slug, [ep], {...watch,lines:[old]}, index)[0]).toBe(ep);
+  expect(programEpisodes(row.slug, [{...ep,duration_seconds:1600}], watch, index)[0].duration_seconds).toBe(1600);
+  expect(programEpisodes(row.slug, [{...ep,episode_key:"51"}], watch, index)[0].duration_seconds).toBe(1500);
+  expect(1800 / actual.duration_seconds).toBeCloseTo(.59, 2);
+  recordLine(old, false);
+  try {
+    expect(nextLine([full, old])).toBe(1);
+    expect(nextLine(sources)).toBe(0);
+    expect(nextLine(sources,new Set([0]))).toBe(1);
+    recordLine(sources[0], true);
+    expect(nextLine(sources)).toBe(1);
+  } finally {
+    recordLine(sources[0], false);
+    recordLine(old, false);
+  }
+  expect(editionLines(row.slug,"53",[full],undefined,index)).toEqual([full]);
+  expect(editionLines(row.slug,"52",[old],undefined,index)).toEqual([old]);
+  expect(readPrograms([row,row],()=>body).size).toBe(0);
+  expect(readPrograms([row],()=>body+"\n").size).toBe(0);
+  expect(readPrograms([row],()=>{throw new Error("missing");}).size).toBe(0);
+  for (const bad of [{key:"0"},{parts:3},{ms:2000},{checksum:"../a"},{slug:"bgm-899/52"}])
+    expect(readPrograms([{...row,...bad}],()=>body).size).toBe(0);
+});
 test("索引同时绑定作品、分集和原始入口，找不到时保留单段原线路", () => {
   const has = (p: unknown) => p === "./build/client" + path;
   const lookup = (slug:string, key:string, manifest:string) =>
