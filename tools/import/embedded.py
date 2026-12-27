@@ -76,7 +76,8 @@ def _watch_refusals(item):
 def _duration(video, item, blocked, *, initial=False, tail=False):
     # 同一个播放器可能到最后一个媒体段才修正目录时长。分 P 读到片尾后，时长和
     # 缓冲终点都要符合实测值。普通单集的起播校验仍只等待 durationchange。
-    for attempt in range(26 if initial else 9 if tail else 1):
+    # 个别分 P 最后一段要等播放到片尾才会追加。最多等 5 秒，不能放宽时长误差。
+    for attempt in range(26 if initial or tail else 1):
         _check_status(item, blocked)
         if attempt:
             video.page.wait_for_timeout(200)
@@ -87,8 +88,9 @@ def _duration(video, item, blocked, *, initial=False, tail=False):
         else:
             seconds = end = video.evaluate("v=>v.duration")
         _check_status(item, blocked)
-        if all(type(t) in (int, float) and math.isfinite(t)
-               and abs(t - item.seconds) < 1 for t in (seconds, end)):
+        if (all(type(t) in (int, float) and math.isfinite(t)
+                and abs(t - item.seconds) < 1 for t in (seconds, end))
+                and abs(seconds - end) < .65):
             return seconds
     detail = f"，缓冲终点 {end} 秒" if tail else ""
     raise ValueError(f"站外播放器第 {item.episode} 集片长不符，预期 {item.seconds} 秒，实测 {seconds} 秒{detail}")
@@ -103,8 +105,11 @@ def _targets(video, item, blocked, cids):
     # 目录整秒只用于决定能否试播。不能写进验收记录。
     start = video.evaluate("v=>v.duration")
     _check_status(item, blocked)
+    directory = getattr(item, "directory_seconds", None)
     require(type(start) in (int, float) and math.isfinite(start)
-            and abs(start - item.seconds) <= 2, "站外播放器初始时长异常")
+            and (abs(start - item.seconds) <= 2 if directory is None
+                 else min(abs(start - directory), abs(start - item.seconds)) < 1),
+            "站外播放器初始时长异常")
     return item.seconds * .55, item.seconds - 15, item.seconds - 5
 
 

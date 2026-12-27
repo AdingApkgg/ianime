@@ -1,6 +1,8 @@
 """分集目录、跨季编号和上架前二次核验。使用 CI 的独立数据库。"""
 from datetime import date
-from dataclasses import replace
+from dataclasses import asdict, replace
+from hashlib import sha256
+import json
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -84,6 +86,49 @@ class CatalogTest(unittest.TestCase):
         video.evaluate.return_value = single.seconds
         self.assertEqual(embedded._targets(video,single,[],set()),
                          (single.seconds * .55, single.seconds - 15))
+
+    def test_calibration_pins_directory_and_tail_separately(self):
+        clip = backup.BACKUPS[150][0]
+        end = clip.seconds-4
+        observations = [dict(start=clip.seconds, duration=end+.01*i, buffered=end,
+                             cid=clip.cid, part=clip.part, sha=str(i)*64) for i in range(1,4)]
+        row = dict(episode=150, original=asdict(clip), primary=backup.CUT.entries[150].signature,
+                   observations=observations, seconds=end, comparison="a"*64)
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)/"timings.json"
+
+            def load(*records):
+                raw = json.dumps(records).encode()
+                path.write_bytes(raw)
+                return backup.calibrated(path, sha256(raw).hexdigest())
+
+            item, = load(row)[150]
+            self.assertEqual(backup.BACKUPS[150], (clip,))
+            self.assertEqual((item.seconds, item.directory_seconds, item.manifest),
+                             (end,clip.seconds,clip.manifest))
+            video = Mock()
+            video.evaluate.return_value = clip.seconds
+            self.assertEqual(embedded._targets(video, item, [], {clip.cid})[-1], end-5)
+            video.evaluate.return_value = clip.seconds-2
+            with self.assertRaises(ValueError):
+                embedded._targets(video, item, [], {clip.cid})
+            video.evaluate.side_effect = [[end, end-2]]*13 + [[end,end]]
+            self.assertEqual(embedded._duration(video, item, [], tail=True), end)
+            for bad in [dict(row, original=asdict(replace(clip, part=5))),
+                        dict(row, primary="b"*64), dict(row, seconds=end-1),
+                        dict(row, observations=observations[:2]),
+                        dict(row, observations=observations[:1]*3), dict(row, comparison="")]:
+                with self.assertRaises(ValueError):
+                    load(bad)
+            for bad in [dict(cid=clip.cid+1),dict(part=clip.part+1),dict(buffered=end-2),
+                        dict(duration=end+.35),dict(start=end-3)]:
+                rows = observations[:2]+[dict(observations[-1],**bad)]
+                with self.assertRaises(ValueError):
+                    load(dict(row,observations=rows))
+            with self.assertRaises(ValueError):
+                load(row,row)
+            with self.assertRaises(ValueError):
+                backup.calibrated(path, "c"*64)
 
     def test_cid_required_even_when_the_position_and_length_match(self):
         clip = backup.BACKUPS[23][0]

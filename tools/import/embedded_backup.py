@@ -3,6 +3,7 @@ import argparse
 from dataclasses import asdict, dataclass
 from hashlib import sha256
 import json
+import math
 from pathlib import Path
 import re
 import time
@@ -66,6 +67,44 @@ def catalog(groups):
 
 
 BACKUPS = catalog(json.loads(Path(__file__).with_name("embedded_backups.json").read_bytes()))
+
+
+@dataclass(frozen=True)
+class MeasuredPart(Part):
+    # 仅用于核实起播。片尾和验播回执永远按实际节目长度检查。
+    directory_seconds: int
+
+
+def calibrated(path, checksum):
+    """仅用经过内容比对和三次独立观测的校时表，不改变分 P、正篇目录和既有回执格式。"""
+    raw = path.read_bytes()
+    require(sha256(raw).hexdigest() == checksum, "校时表摘要不符")
+    entries = {}
+    for r in json.loads(raw):
+        n = r["episode"]
+        require(n not in entries and n in BACKUPS and len(BACKUPS[n]) == 1, "校时记录重复或分篇")
+        part, = BACKUPS[n]
+        stop = r["seconds"]
+        require(r["original"] == asdict(part) and type(stop) is int and 60 < stop <= 7200
+                and 0 < abs(stop - part.seconds) <= 4 and r["primary"] == CUT.entries[n].signature,
+                "校时记录不属于原节目")
+        records = r["observations"]
+        require(len(records) >= 3 and len({s["sha"] for s in records}) == len(records)
+                and all(re.fullmatch("[0-9a-f]{64}", s["sha"]) for s in records)
+                and re.fullmatch("[0-9a-f]{64}", r["comparison"]),
+                "缺少独立的片尾观测和画面复核")
+        for s in records:
+            a, b, c = s["start"], s["duration"], s["buffered"]
+            require(s["cid"] == part.cid and s["part"] == part.part
+                    and all(type(t) in (float, int) and math.isfinite(t) for t in (a,b,c))
+                    and min(abs(a - part.seconds), abs(a - stop)) < 1
+                    and round(b) == stop and abs(b - c) < .65 and abs(c - stop) < 1,
+                    "片长复核不一致")
+        values = [s["duration"] for s in records]
+        require(max(values)-min(values) < .3, "片尾实测时长漂移")
+        entries[n] = (MeasuredPart(**{**asdict(part), "seconds":stop}, directory_seconds=part.seconds),)
+    require(entries, "校时表为空")
+    return entries
 
 
 def inspect(db, n, *, lock=False, rollback_line=None):
@@ -153,11 +192,15 @@ def rollback(db, path, checksum):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--episodes",nargs="+",type=int)
+    parser.add_argument("--timings",nargs=2,metavar=("RECEIPT","SHA256"),
+                        help="按核验时使用的校时表重现验播和回滚")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply",type=Path)
     mode.add_argument("--rollback",nargs=2,metavar=("RECEIPT","SHA256"))
     mode.add_argument("--inspect",action="store_true")
     args = parser.parse_args()
+    if args.timings:
+        BACKUPS.update(calibrated(Path(args.timings[0]), args.timings[1]))
     with source_index.connect() as conn:
         if args.rollback:
             require(not args.episodes,"只能按原始回执回滚")
