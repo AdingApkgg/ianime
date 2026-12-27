@@ -19,7 +19,7 @@ WITH published AS (
     )
 ), live AS (
     -- 暂停采集不下架既有线路。旧线路没有绑定时沿用采集器的规则名/来源 ID。
-    SELECT l.episode_id, lower(coalesce(b.provider,a.rule_name,l.provider)) AS owner,
+    SELECT l.episode_id, l.quality, lower(coalesce(b.provider,a.rule_name,l.provider)) AS owner,
            regexp_replace(lower(coalesce(a.rule_name,b.provider,l.provider)),'-film$','') AS site,
            lower(substring(l.manifest FROM '^https://([^/:?#]+)')) AS host,
            split_part(split_part(l.manifest,'?',1),'#',1) AS media
@@ -27,19 +27,26 @@ WITH published AS (
     LEFT JOIN source_binding b ON b.source_id=l.provider
     LEFT JOIN anime_source a ON a.id=l.provider
 ), independent AS (
-    SELECT DISTINCT x.episode_id, x.owner
+    -- 只在通过独立性检查的两条线路之间判断。第三条恰好是站外播放器时不能算成必须站外点播。
+    SELECT x.episode_id, x.owner,
+           bool_or(x.quality='HLS' AND y.quality='HLS') AS hls_pair,
+           bool_or(x.quality<>'EMBED' AND y.quality<>'EMBED') AS direct_pair
     FROM live x JOIN live y ON y.episode_id=x.episode_id AND x.owner<>y.owner AND x.site<>y.site
                               AND x.host<>y.host AND x.media<>y.media
+    GROUP BY x.episode_id, x.owner
 ), playable AS (
-    SELECT DISTINCT l.episode_id, i.episode_id IS NOT NULL AS dual
-    FROM live l LEFT JOIN (SELECT DISTINCT episode_id FROM independent) i USING (episode_id)
+    SELECT DISTINCT l.episode_id, i.episode_id IS NOT NULL AS dual, i.dual_hls, i.dual_embed_required
+    FROM live l LEFT JOIN (
+        SELECT episode_id, bool_or(hls_pair) AS dual_hls, NOT bool_or(direct_pair) AS dual_embed_required
+        FROM independent GROUP BY episode_id
+    ) i USING (episode_id)
 ), by_episode AS (
     SELECT episode_id, count(DISTINCT site) AS origins,
            bool_or(result='failed') AS failed, bool_or(resolved_at IS NOT NULL) AS resolved,
            bool_or(working) AS working, bool_or(requested_at IS NOT NULL) AS requested
     FROM candidates GROUP BY episode_id
 ), coverage AS (
-    SELECT e.series_id, a.origins, a.working, a.requested, l.dual,
+    SELECT e.series_id, a.origins, a.working, a.requested, l.dual, l.dual_hls, l.dual_embed_required,
            CASE WHEN l.episode_id IS NOT NULL THEN 'playable'
                 WHEN a.failed THEN 'failed'
                 WHEN a.resolved THEN 'stale' ELSE 'untested' END AS state
@@ -56,6 +63,8 @@ WITH published AS (
            count(*) FILTER (WHERE state='playable') AS playable,
            count(DISTINCT series_id) FILTER (WHERE state='playable') AS playable_shows,
            count(*) FILTER (WHERE dual) AS dual,
+           count(*) FILTER (WHERE dual_hls) AS dual_hls,
+           count(*) FILTER (WHERE dual_embed_required) AS dual_embed_required,
            count(*) FILTER (WHERE working) AS working,
            count(*) FILTER (WHERE requested) AS requested
     FROM coverage

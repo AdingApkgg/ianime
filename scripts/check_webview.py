@@ -1,5 +1,6 @@
 """用合成 HLS 在离线 Chromium 中验证 iframe、异步请求和实际解码。"""
 from contextlib import contextmanager
+import os
 from pathlib import Path
 import re
 import sys
@@ -61,7 +62,7 @@ def offline(*args, **kwargs):
 
 
 with sync_playwright() as pw, patch.object(webview, "isolated", offline):
-    browser = pw.chromium.launch()
+    browser = pw.chromium.launch(executable_path=os.environ.get("TEST_CHROMIUM_PATH"))
     try:
         found = webview.sniff(browser, "https://show.invalid/watch")
         assert found == {"https://cdn.invalid/index.m3u8": "HLS"}, found

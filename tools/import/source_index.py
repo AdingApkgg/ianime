@@ -27,6 +27,9 @@ import provider_feed as feed
 from public_net import public_network, public_url
 
 
+EDITION_PENDING = "等待分集版本复核"
+
+
 def connect():
     return psycopg.connect(os.environ["DATABASE_URL"], connect_timeout=6, autocommit=True)
 
@@ -731,15 +734,21 @@ def index_specials(db, pid):
 def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     pid = cfg["id"]
     reviewed = [key for provider, key in identity._PINS if provider == pid and key.isdecimal()] if revisit else []
+    chapter_site = pid in online_sources.CHAPTER_SITES
+    editions = {key for provider,key in (*CUTS, *online_sources.PARTS)
+                if provider == pid} if chapter_site else set()
     valid_ranges = index_specials(db, pid) if cfg["kind"] == "maccms" else set()
     pending = db.execute("""SELECT p.external_id,p.title,p.year,p.revision,p.payload,b.anilist_id
         FROM provider_item p LEFT JOIN source_binding b USING(provider,external_id)
         WHERE p.provider=%s AND (
             (p.status IN ('new','retry','unmatched') AND p.retry_at<=now())
             OR (%s AND p.status='unmatched' AND b.source_id IS NULL)
+            OR (p.status='unmatched' AND p.error=%s
+                AND b.source_id IS NULL AND p.external_id=ANY(%s))
             OR (p.status IN ('conflict','retry') AND b.source_id IS NULL AND p.external_id=ANY(%s)))
-        ORDER BY b.anilist_id IS NULL, p.retry_at, p.external_id""", (pid,revisit,reviewed)).fetchall()
-    skipped, matched = [], []
+        ORDER BY b.anilist_id IS NULL, p.retry_at, p.external_id""",
+        (pid,revisit,EDITION_PENDING,list(editions),reviewed)).fetchall()
+    skipped, waiting, matched = [], [], []
     for source, title, year, revision, payload, aid in pending:
         if ":range:" in source and source not in valid_ranges:
             continue
@@ -774,12 +783,21 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
                        and "target_episode" not in identity._PARTS.get((pid,source), {})):
             skipped.append(("unmatched",pid,source))
             continue
+        # 这些入口不能自动按号对齐。先让出详情额度，登记该来源的版本后再按正常流程验明身份。
+        if aid is None and chapter_site and source not in editions and online_sources.requires_edition(row):
+            waiting.append((EDITION_PENDING,pid,source,revision))
+            continue
         matched.append((row,feed.FeedItem(source,title,year,revision=revision,**payload),aid is None))
     with db.transaction(), db.cursor() as cur:
+        cur.executemany("""UPDATE provider_item p SET status='unmatched',error=%s,
+            retry_at=now()+interval '7 days'
+            WHERE provider=%s AND external_id=%s AND revision=%s AND status IN ('new','retry','unmatched')
+              AND NOT EXISTS (SELECT 1 FROM source_binding b
+                  WHERE b.provider=p.provider AND b.external_id=p.external_id)""", waiting)
         cur.executemany("""UPDATE provider_item SET status=%s,retry_at=now()+interval '7 days'
             WHERE provider=%s AND external_id=%s""", skipped)
         if matched and cfg["kind"] == "html":
-            db.execute("""UPDATE provider_item SET status='new',retry_at=now()
+            db.execute("""UPDATE provider_item SET status='new',retry_at=now(),error=NULL
                 WHERE provider=%s AND status='unmatched' AND external_id=ANY(%s)""",
                 (pid,[item.source for _,item,_ in matched]))
     rule = {}

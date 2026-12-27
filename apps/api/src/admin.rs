@@ -270,7 +270,8 @@ mod tests {
             data["coverage"],
             serde_json::json!({
                 "episodes":6,"shows":1,"indexed":6,"multi_candidate":4,
-                "playable":3,"playable_shows":1,"dual":1,"untested":1,
+                "playable":3,"playable_shows":1,"dual":1,"dual_hls":0,
+                "dual_embed_required":0,"untested":1,
                 "failed":1,"stale":1,"requested":1,"working":1
             })
         );
@@ -312,6 +313,28 @@ mod tests {
         assert!(running["started_at"].is_string());
         assert_eq!(running["hours"], 9);
         assert_eq!(running["next_page"], 3);
+        // 第 1 集有两条独立 HLS 和一个站外入口。第 2 集的两条 HLS 同主机，
+        // 第 3 集只有同站镜像，均不能计入。过期线路和隐藏分集同样排除。
+        sqlx::query(
+            "UPDATE playback_line SET quality=CASE WHEN name='duplicate' THEN 'EMBED' ELSE 'HLS' END",
+        )
+        .execute(&pool)
+        .await?;
+        let mixed = stats(db()).await.unwrap().0;
+        assert_eq!(mixed["coverage"]["dual"], 1);
+        assert_eq!(mixed["coverage"]["dual_hls"], 1);
+        assert_eq!(mixed["coverage"]["dual_embed_required"], 0);
+        sqlx::query(
+            "UPDATE playback_line SET enabled=false WHERE name='one'
+             AND episode_id IN (SELECT id FROM episode WHERE sort_order=1)",
+        )
+        .execute(&pool)
+        .await?;
+        let embedded = stats(db()).await.unwrap().0;
+        assert_eq!(embedded["coverage"]["dual"], 1);
+        assert_eq!(embedded["coverage"]["dual_hls"], 0);
+        assert_eq!(embedded["coverage"]["dual_embed_required"], 1);
+        assert_eq!(embedded["providers"][0]["dual"], 1);
         sqlx::query("UPDATE series SET published=false")
             .execute(&pool)
             .await?;

@@ -36,6 +36,8 @@ python3 tools/import/source_index.py --catalog /path/to/new-snapshot/catalog.jso
 
 旧目录已上线时保留原来的 `position` 和作品 ID，新条目只追加。首页和番剧库的 `board=trends|rank|collects` 分别使用热度、排名和收藏名次。每榜按输入顺序去重、排除非日漫及成人内容，再顺延取满 240、1200、1200。三榜共享同一个作品页和分集库。
 
+配置 `IANIME_POPULAR` 后，Web 进程只缓存公开列表。12 秒内复用上次结果，12 至 30 秒内访问可先读上一份列表，同时触发一次更新。30 秒后请求会等待更新完成。多个请求共享同一次更新。目录接口返回 5xx 时，可在原结果 90 秒的有效期内沿用旧列表并退避 5 秒。过期或首次失败时展示已审核的离线目录。分集详情、播放地址和用户数据均不使用这份缓存。
+
 三榜快照同时从 bangumi-data 补充放送资料。单独升级旧快照可运行 `python3 tools/import/schedule.py previous/popular.json data.json snapshot/popular.json`。只接受日语、Bangumi ID 唯一且日本首播年份吻合的记录。此步骤不改作品、榜单、播放绑定或数据库，发布时将新目录和 Web 构建放入同一个版本。
 
 首页和 `/library?season=current` 以日本首播日划分季度。`/weekly` 以北京时间周一为起点，按作品的 P7D 周播规则计算本周预计时间。没有完结日期的周播作品只在首播季推算。放送平台是历史收录信息，站内可看集数取自验播结果。测试包的 `scripts/smoke.sh` 同时检查演示播放和三榜页面，避免只测到演示分支。
@@ -72,7 +74,25 @@ python3 tools/import/source_index.py --chapter-archive /path/to/archive --chapte
 
 保留 `sort`（累计号）、`ep`（季内号）、章节 ID、类型、放送日期与来源位置。仅把唯一、已播的正篇关联到原有站内分集，SP 和重号分别留作参考与复核。归档缺少季内号时，只对从 1 开始且与完整季总数一致的目录同号关联。更新失败保留上一次完整目录。已绑定的条目保留站内 ID、评论与播放进度。
 
+采集和目录 API 共用[放送日期核对表](../tools/import/broadcast_dates.json)。作品与章节 ID 下依次记录季内号、累计号、归档旧日期和日本节目表日期。仅在这四项身份和旧日期全部吻合时，才用核对日期判断是否已播并在目录展示。保留数据库中的原始日期，上游更改日期或编号后旧规则自动失效。更新表时同步构建 API 和打包采集脚本。
+
+日期以电视台当地节目表为准，凌晨节目沿用节目表标注日。《军曹》参考[东京电视台](https://www.tv-tokyo.co.jp/anime/keroro2/story01_26.html)和[制作方月表](https://www.bn-pictures.co.jp/keroro/schedule/index.html)，第七季两种长度的播出版取最早排期。第 250 话采用[分集记录](https://www.mau2.com/anime/kerorogunsou-5/ep/250)和[季度表](https://thetvdb.com/series/sgt-frog/seasons/official/5)一致的 2009-02-14。其余个别勘误见[朝日电视台](https://www.tv-asahi.co.jp/doraemon/story/0026/)、[东京电视台第 362 话](https://www.tv-tokyo.co.jp/anime/naruto/sp/episodes/episodes13/)、[第 664 话](https://www.tv-tokyo.co.jp/anime/naruto/sp/episodes/episodes37/index.html)及[读卖电视台](https://www.ytv.co.jp/conan/archive/k20270109.html)。
+
+详情页和播放页展开「Bangumi 正篇目录」时才请求 `GET /api/v1/series/{slug}/chapters`。接口核对已上架日漫、目录身份和所属作品。已经关联的正篇须对应同一站内分集和季内号。尚无站内记录的已确认正篇可显示为「暂无入口」。隐藏、重号、撤回、未播和其他类型的章节不进入菜单。目录未初始化时接口返回空列表，旧 API 缺少此接口时仍可照常选集。
+
+选择「播放」或「解析」只使用站内已有的季内号。累计号用于对照，章节 ID 链接到 Bangumi。展开目录、筛选暂无入口或切换顺序均不触发验播，连播和续播也不会越过空缺。目录里的正篇数量只表示可核对编号的条目数，不代表作品总集数或可播集数。
+
+[《乌龙派出所》](https://animestore.docomo.ne.jp/animestore/ci_pc?workId=20622)和[《我们这一家》旧版](https://animestore.docomo.ne.jp/animestore/ci_pc?workId=11092)有部分正篇与日本 d 动画商店编号不同。仅在同部作品内日文题名双向唯一对应，且章节 ID、季内号与累计号均相符时，[对照表](../apps/web/app/lib/official-number.ts)才会提示异号。题名比较采用 NFKC、忽略大小写与标点，保留数字。更新时按官方分卷逐话核实，不从相邻记录推算缺项。提示不生成播放地址，不参与线路统计。
+
 AGE 和电影天堂各自维护增量游标。AGE 只解析公开、未受限的播放组，同时检查日文原名、作品类型、所选线路和页面话号。电影天堂只取日本动画详情中的 `dyttm3u8` 组。两者都要通过章节、上游去重、跨域、实际片长、首帧和跳转解码检查。用户手动选线及最后一条 HLS 线路为冷清单预留较长时间，自动首选仍可快速切走。
+
+对于 HTML 来源，`reviewed_repair.py --lines-only` 仅接受已复核的电影天堂整话直链。预检和正式执行各自会联网读取一次对应的公开详情页，同批同一作品共用该次快照。工具核对完整播放组、已审章节与固定入口，再在写锁内复查绑定和来源版本。详情拒绝访问时停止。详情变化或分集有歧义时保留原线。AGE 播放页、临时地址和未核实的拆分段不能走这条路径。
+
+《柯南》修复归档含原始播放线快照、索引、前后回执和 `regular-after-48.json`。在备份原机运行 `python3 -I -B tools/import/check_repair_backup.py "$BACKUP" "$ARCHIVE_SHA256" --baseline "$BASELINE"`，传入预先留存的归档摘要和对应版本的 `chapter_editions.json`。脚本只读内存，校验包内文件清单、逐行回执关联和第 48 批后的常规正篇增量，不解包、不连接数据库。归档与旁置摘要一起损坏或被替换时，单靠旁置摘要无法证明来源。请将原始清单地址与回执保留在私有目录。
+
+单条回滚前，保留同目录下的 `.before.json` 和 `.after.json`，用切换时记录的后者摘要运行 `python3 tools/import/reviewed_repair.py "$AFTER_FILE" --check-rollback "$AFTER_SHA256"`。此命令在只读事务内核对两份回执、分集发布状态、来源开关和新旧线路的完整记录，不请求媒体。通过只代表查询当时符合回滚条件。获准实际回滚时用同一文件和摘要，将选项换成 `--rollback`，写入事务仍会再次核对。
+
+后台的“独立双线”要求两条有效线路的来源方、站点、清单主机和去掉临时参数后的地址均不同。`coverage.dual_hls` 只计至少有一对独立 HLS 的分集。`coverage.dual_embed_required` 只计所有独立组合都依赖站外播放器的分集。其他格式的直连组合也可能满足独立性，因此这两项之和可以小于总数。额外的站外入口不影响已有双 HLS 的分类。两份清单都经过本站代理时，后台按相同主机处理，实际分片来源需另查。新 Web 遇到旧 API 会隐藏拆分数字。
 
 重复播出、拆条或错序的长篇使用 `chapter_editions.json` 逐话记录。数组依次为来源位置、Bangumi 章节 ID、当前发行版参考秒数、实测毫秒数、播放组 SHA-256、可选的原自动片长。目录、入口摘要或实测时长不符时暂停该候选。未登记的片段不得按位置顺推。可参考[电视台水田版分集表](https://www.tv-asahi.co.jp/doraemon/story/bk/?y=2009)。
 
@@ -143,6 +163,8 @@ AniList 明确返回空时长时，只有双侧 ID、日文原名、首播年、
 
 更新复核表后可单次传入 `--reviewed-media media.json --revisit-unmatched`，使用 catalog_snapshot.py 生成的受信任 AniList 快照补充身份，提前重查尚未绑定的未命中条目。这个开关不解除站点暂停或失败退避。常规任务无需传入。
 
+AGE 和电影天堂的未绑定条目如果必须逐话核对拆分、合篇或特别篇版本，会标记为 `unmatched`，原因为「等待分集版本复核」。条目每七天重新检查一次本地版本表，来源修订时提前检查。缺少对应版本时不请求详情，也不占用 `--details` 名额。补齐同一来源和条目 ID 的 `CUTS` 或 `PARTS` 后，下一轮即可重验身份和分集，仍要通过正常验播。这个流程保留已有绑定及线路。
+
 ## 解析与核验
 
 - 前端通过 `POST /api/v1/series/{slug}/episodes/{key}/resolve` 请求单集。204 表示已可播，202 表示等待，429 表示队列已满或暂时退避。单集同时只允许一份解析租约。地址、请求头和规则不由访客指定。
@@ -153,6 +175,7 @@ AniList 明确返回空时长时，只有双侧 ID、日文原名、首播年、
 - 后台每批先按集汇总可用线路，再选出 256 集。领单和发布时重新校验租约、来源、集数及线路。对同一来源并发降权，优先复用该绑定上次成功的入口名。每集仍独立解码，同一次验播中相同的媒体地址仅试一次，签名变化后重验。连续两次时长不符退避 6 小时，第三次起退避 24 小时，入口修订后重置。
 - 同一绑定有两集以上时长异常且没有成功样本时，先试其他来源。静音验播页用四倍速，首帧及跳转后的解码、时间推进和片长均需通过。播放器保留用户播放速度。后台排队和领取均跳过尚在冷却的单入口直链。DNS 明确无地址时只冷却该域名 5 分钟，正常解析后可提前恢复。其他入口继续验播。
 - 如果一集的可播线路全部位于 `svip.jijiplay14.com`、`ukzyvod3.ukubf5.com`、`play.hhuus.com`、`1080p.huyall.com`、`svip.jijiplay18.com` 或 `v.gsuus.com`，后台优先寻找独立来源和主机，即使已有两条线路也会再补一条。前端优先本标签页播过的主机，保留手动选线，收到明确的播放请求 403 时停止重试并按当前进度切线。官方站点入口按作品 ID、年份和 slug 单独展示，不计入站内验播。
+- 播放页的分集外链还须精确匹配本站正篇键。《我们这一家》按日文两篇原题、台版双标题和木棉花官方合辑的时间点逐集对照，外站连播按台版编排。例如[台版 52 话](https://www.youtube.com/watch?v=u8D9tiOqAZE&t=1065s)对应本站第 51 话。日本 [Apple TV 第 183 话](https://tv.apple.com/jp/episode/%E3%83%A6%E3%82%B9%E3%81%AF%E3%81%A3%E3%81%8F%E3%81%97%E3%82%87%E3%82%93/umc.cmc.1938hmob87v7w0o0to7bnq7wi?showId=umc.cmc.p9o72582jxqpc9regcxv4dnt)对应[正篇 93](https://bgm.tv/ep/1085417)，同日的 [SP3](https://bgm.tv/ep/1085416) 独立。外链不参与自动换线、同步进度或视频下载。
 - iKun、光速、豪华、红牛、虎牙的 HLS 验播仅给对应页面开放 `public_net.SEGMENT_TARGETS` 登记的单一 HTTPS 分片主机和端口，只允许 GET 或 OPTIONS 访问 TS。入口、普通页面和其他来源不能借用该端口。更新白名单前要核对播放清单、分片响应和实际解码。
 - 对照[日本分集目录](https://animestore.docomo.ne.jp/animestore/ci_pc?workId=23871)，《游戏王 ZEXAL II》按总第 74–146 话编号。限已复核的 9 条缺尾目录使用 `missing_tail`，严格核对整组标签，未提供的末尾集数保持缺失。《热带雨林的爆笑生活 FINAL》按[发行卷](https://a-onstore.jp/item/item-1000183054/)映射，只有已确认的连续两话一卷标签才生效。
 - 解析器按近期验播成功率调整站点顺序。同一媒体域名在 15 分钟内连续出现三个不同分集解码失败或超时，暂停尝试该域名 15 分钟。可用 IANIME_EXCLUDE_MEDIA_HOSTS 显式排除媒体域名，逗号分隔，设为空字符串清除默认排除项。IANIME_PROBE_ORIGIN 指定模拟播放页的公开站点根地址，包含结尾的斜杠，部署到其他域名时一并调整。

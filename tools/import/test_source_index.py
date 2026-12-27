@@ -181,6 +181,63 @@ class SourceIndexTest(unittest.TestCase):
     def match(self, revisit=False):
         return sync.reconcile(self.db,self.cfg,self.titles,self.index,None,0,revisit=revisit)
 
+    def test_unreviewed_edition_waits_without_details_and_wakes_on_exact_mapping(self):
+        for pid, editions, change in (("age",sync.CUTS,dict(full_acts=True)),
+                                      ("dytt",sync.online_sources.PARTS,dict(id=18692))):
+            with self.subTest(provider=pid), self.db.transaction(force_rollback=True):
+                cfg = next(p for p in feed.load_providers() if p["id"] == pid)
+                self.sql("INSERT INTO provider_cursor(provider) VALUES (%s)",(pid,))
+                sync.save_page(self.db,pid,self.page(),False)
+                self.sql("""INSERT INTO provider_item(provider,external_id,title,year,revision,payload,status,retry_at,error)
+                    SELECT provider,'10',title,year,revision,payload,'retry',now()+interval '1 day','TimeoutError'
+                    FROM provider_item WHERE provider=%s AND external_id='9'""",(pid,))
+                row = dict(self.titles[990100],**change)
+                reviewed = SimpleNamespace(anilist=990100,agrees=lambda *args: True)
+
+                def scan(revisit=False):
+                    return sync.reconcile(self.db,cfg,self.titles,self.index,None,1,revisit=revisit)
+
+                def state():
+                    return self.sql("""SELECT external_id,status,error,retry_at>now() FROM provider_item
+                        WHERE provider=%s ORDER BY external_id::int""",(pid,)).fetchall()
+
+                with patch.object(identity,"match",return_value=row), patch("source_index.time.sleep"), \
+                     patch.object(sync,"links_for",return_value={1:[("a","https://cdn.invalid/1.mp4")]}) as fetch, \
+                     patch.object(sync,"bind") as bind:
+                    self.assertEqual(scan(),0)
+                    self.assertEqual(state(),[("9","unmatched","等待分集版本复核",True),
+                                              ("10","retry","TimeoutError",True)])
+                    with patch.dict(editions,{(pid,"10"):reviewed,("other","9"):reviewed}):
+                        self.assertEqual(scan(),0)
+                        self.assertEqual(scan(revisit=True),0)
+                    fetch.assert_not_called()
+                    bind.assert_not_called()
+                    with patch.dict(editions,{(pid,"9"):reviewed}):
+                        self.assertEqual(scan(),1)
+                    self.assertEqual(state(),[("9","new",None,False),("10","retry","TimeoutError",True)])
+                    self.assertEqual(fetch.call_count,1)
+                    self.assertEqual(fetch.call_args.args[1].source,"9")
+                    bind.assert_called_once()
+
+    def test_missing_edition_leaves_detail_budget_for_the_next_title(self):
+        cfg = next(p for p in feed.load_providers() if p["id"]=="age")
+        self.sql("INSERT INTO provider_cursor(provider) VALUES ('age')")
+        page = self.page()
+        page.items.append(replace(page.items[0],source="91",title="星之旅 续"))
+        sync.save_page(self.db,"age",page,False)
+        row = self.titles[990100]
+        with patch.object(identity,"match",side_effect=[dict(row,id=899),row]), patch("source_index.time.sleep"), \
+             patch.object(sync,"links_for",return_value={}) as fetch:
+            self.assertEqual(sync.reconcile(self.db,cfg,self.titles,self.index,None,1),0)
+            self.assertEqual(fetch.call_count,1)
+            self.assertEqual(fetch.call_args.args[1].source,"91")
+        self.assertEqual(self.sql("""SELECT external_id,status,error FROM provider_item
+            WHERE provider='age' ORDER BY external_id""").fetchall(),
+            [("9","unmatched","等待分集版本复核"),("91","retry","ValueError")])
+        sync.save_page(self.db,"age",self.page(revision="b"),True)
+        self.assertEqual(self.sql("""SELECT revision,status,error,retry_at<=now() FROM provider_item
+            WHERE provider='age' AND external_id='9'""").fetchone(),("b","new",None,True))
+
     def test_special_label_keeps_parent_binding_and_cursor(self):
         original = self.page(end=3)
         item = original.items[0]

@@ -4,6 +4,7 @@ from datetime import date, datetime, timedelta, timezone
 import gzip
 import json
 import math
+from pathlib import Path
 import re
 import time
 
@@ -17,6 +18,7 @@ from public_net import public_network
 JST = timezone(timedelta(hours=9))
 API = "https://api.bgm.tv/v0/episodes"
 AGENT = "AdingApkgg/ianime (https://github.com/AdingApkgg/ianime)"
+_BROADCAST_DATES = json.loads(Path(__file__).with_name("broadcast_dates.json").read_bytes())
 
 
 def ensure(db):
@@ -63,6 +65,16 @@ def _date(value):
             pass
 
 
+def broadcast_day(subject, chapter):
+    """原日期保留在目录里。只有确认过的同章、同号和同一错误日期才能使用核实日。"""
+    original = chapter["air_date"]
+    if original and chapter["kind"] == 0:
+        change = _BROADCAST_DATES.get(f"bgm-{subject}", {}).get(str(chapter["id"]))
+        if change and change[:3] == [chapter["ep"], chapter["number"], original]:
+            return date.fromisoformat(change[3]).isoformat()
+    return original
+
+
 def seconds(e):
     n = e.get("duration_seconds")
     if _positive(n) and n < 86400:
@@ -107,11 +119,11 @@ def normalize(row, items, origin, today):
         if ordinary:
             e["ep"] = int(number)
         n = e["ep"]
+        day = broadcast_day(row["id"], e)
         if counts[number] != 1 or (n and local[n]>1):
             e["state"] = "conflict"
         elif (n and n <= row["max_episode"] and number > 0 and int(number)==number
-              and (e["air_date"] <= today.isoformat() if e["air_date"]
-                   else meta.get("status") == "FINISHED")):
+              and (day <= today.isoformat() if day else meta.get("status") == "FINISHED")):
             e["state"] = "eligible"
     return result
 

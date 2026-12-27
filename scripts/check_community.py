@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright, expect
 out = Path(os.environ.get("EVIDENCE", "verification")).resolve()
 out.mkdir(parents=True, exist_ok=True)
 slug = "sea-train"
+guide_slug = "bgm-900009"
 base = "/anime/"+slug
 episode = base+"/1"
 admin = secrets.token_urlsafe()
@@ -50,6 +51,14 @@ class Api(BaseHTTPRequestHandler):
                 value = {}
             elif path == "/api/v1/series":
                 value = [series]
+            elif path == "/api/v1/series/"+guide_slug:
+                value = dict(series=dict(series,slug=guide_slug,total_episodes=4,latest_episode=3),
+                             episodes=[episodes[0],dict(episodes[1],episode_key="3",label="第 3 集")])
+            elif path == "/api/v1/series/"+guide_slug+"/indexed":
+                value = ["4"]
+            elif path == "/api/v1/series/"+guide_slug+"/chapters":
+                value = [dict(chapter_id=3000+n,number=28+n,episode_key=str(n),
+                              title="仿真第"+str(n)+"集",air_date="2026-01-01") for n in range(1,5)]
             elif path.endswith("/indexed"):
                 value = ["2"] if self.server.pending else []
             elif path == "/api/v1/series/"+slug:
@@ -71,6 +80,49 @@ class Api(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def check_chapters(browser, site, mobile):
+    ctx = browser.new_context(viewport={"width":320 if mobile else 1366,"height":844},
+                              is_mobile=mobile,has_touch=mobile,service_workers="block")
+    page = ctx.new_page()
+    page.set_default_timeout(12000)
+    guide = page.locator(".chapter-guide")
+    path = "/anime/"+guide_slug
+    queries, resolves = [], []
+    def received(req):
+        if req.url.endswith("/chapters"):
+            queries.append(req.url)
+        if req.url.endswith("/resolve"):
+            resolves.append(req.url)
+    page.on("request",received)
+    try:
+        assert page.goto(site+path,wait_until="networkidle").ok
+        assert not queries
+        guide.locator("summary").click()
+        rows = guide.locator(".chapter-entry")
+        expect(rows).to_have_count(4)
+        expect(rows.first).to_contain_text("总第 29 话")
+        expect(rows.first.locator('a[href^="/"]')).to_have_attribute("href",path+"/1")
+        expect(rows.last.get_by_role("button")).to_have_text("解析第 4 集")
+        guide.get_by_role("button",name="只看暂无入口").click()
+        expect(rows).to_have_count(1)
+        expect(rows.locator("a")).to_have_attribute("href","https://bgm.tv/ep/3002")
+        expect(rows.get_by_role("button")).to_have_count(0)
+        guide.get_by_role("button",name="查看全部").click()
+        page.locator(".episode-picker .sort").click()
+        expect(rows.first).to_contain_text("总第 32 话")
+        assert len(queries)==1 and not resolves
+        assert page.evaluate("document.documentElement.scrollWidth<=screen.width+1")
+        guide.locator('a[href="'+path+'/1"]').click()
+        page.wait_for_url(site+path+"/1")
+        expect(page.locator(".playback-steps a,.playback-steps button")).to_have_count(0)
+        guide.locator("summary").click()
+        expect(rows.first.locator('[aria-current="page"]')).to_have_attribute("href",path+"/1")
+        assert len(queries)==2 and not resolves
+        assert page.evaluate("document.documentElement.scrollWidth<=screen.width+1")
+    finally:
+        ctx.close()
 
 
 def check_next(browser, site, mobile, temp, mock):
@@ -370,6 +422,7 @@ if __name__=="__main__":
                                            executable_path=os.environ.get("TEST_CHROMIUM_PATH"))
                 try:
                     for mobile in (False,True):
+                        check_chapters(browser,site,mobile)
                         check_next(browser,site,mobile,temp,mock)
                         run(browser,site,mobile,temp)
                 finally:

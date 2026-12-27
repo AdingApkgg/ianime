@@ -133,7 +133,7 @@ def film(episode):
         chord = "+".join(f"sin(2*PI*{hz*k}*t)" for k in (1, 1.5, 2, 2.5))
         audio = f"aevalsrc=0.014*({chord})*(1-cos(PI*t/3)):s=44100:d={DURATION}"
         with subprocess.Popen([
-            "ffmpeg", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
+            "ffmpeg", "-nostdin", "-loglevel", "error", "-f", "rawvideo", "-pix_fmt", "rgba",
             "-s", "1280x720", "-r", str(FPS), "-i", "-", "-f", "lavfi", "-i", audio,
             "-c:v", "libx264", "-threads", "3", "-preset", "veryfast", "-crf", "16",
             "-pix_fmt", "yuv420p", "-g", str(2*FPS), "-sc_threshold", "0",
@@ -148,7 +148,8 @@ def film(episode):
             video = ["-c:v", "copy"] if line == "a" else [
                 "-vf", "scale=854:480", "-c:v", "libx264", "-threads", "3",
                 "-preset", "fast", "-g", str(2*FPS), "-sc_threshold", "0"]
-            subprocess.run(["ffmpeg", "-loglevel", "error", "-y", "-i", str(movie),
+            # 在 tmux 中通过 timeout 运行时，后台进程读取控制终端会触发 SIGTTIN。
+            subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-y", "-i", str(movie),
                             *video, "-c:a", "copy", "-hls_time", "2", "-hls_playlist_type", "vod",
                             "-hls_flags", "independent_segments", str(out / line / "index.m3u8")], check=True)
     print(f"第 {episode} 集已生成", flush=True)

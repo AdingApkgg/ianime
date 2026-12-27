@@ -1,5 +1,48 @@
 import { expect, test } from "bun:test";
-import { officialVideos } from "../app/lib/official";
+import { officialEpisode, officialVideos } from "../app/lib/official";
+import { alternateNumber } from "../app/lib/official-number";
+
+test("官方目录异号提示只认逐话核对的作品、章节、季内号和累计号", () => {
+  const numberFor = (slug:string, number:number, chapter_id:number, key=String(number)) =>
+    alternateNumber(slug,{number,chapter_id,episode_key:key});
+  const family="bgm-40388", police="bgm-2166";
+  expect(numberFor(police,77,432769)).toBe(78);
+  expect(numberFor(police,78,432770)).toBe(77);
+  expect(numberFor(police,302,432994)).toBeNull();
+  expect(numberFor(family,55,1084403)).toBe(56);
+  expect(numberFor(family,92,1085415)).toBe(91);
+  expect(numberFor(family,93,1085417)).toBeNull();
+  expect(numberFor(family,94,1085418)).toBe(92);
+  expect(numberFor(family,311,1689481)).toBe(313);
+  expect(numberFor(family,330,1689500)).toBe(331);
+  expect(numberFor(family,77,432769)).toBeNull();
+  expect(numberFor(police,78,432769)).toBeNull();
+  expect(numberFor(family,55,1084403,"56")).toBeNull();
+  expect(numberFor("constructor",55,1084403)).toBeNull();
+});
+
+test("分集外站同时匹配作品、年份、正篇号和已核定的合辑时间", () => {
+  const row={id:40388, year:2002, slug:"bgm-40388"};
+  const get=(key:string)=>officialEpisode(row,key);
+  expect(get("3")?.href).toBe("https://www.youtube.com/watch?v=fTNozRP5BVM&t=2175s");
+  expect(get("51")?.label).toContain("台版第 52 话");
+  expect(get("51")?.href).toEndWith("u8D9tiOqAZE&t=1065s");
+  expect(get("60")?.href).toEndWith("PdSc3yEb3qU&t=0s");
+  expect(get("93")?.href).toStartWith("https://tv.apple.com/jp/episode/");
+  expect(get("93")?.note).toContain("SP3");
+  const all=Array.from({length:277},(_,i)=>get(String(i+1)));
+  const timed=all.filter(item=>item?.href.startsWith("https://www.youtube.com/"));
+  expect(timed).toHaveLength(29);
+  expect(new Set(timed.map(item=>item?.href)).size).toBe(29);
+  expect(all.filter(Boolean)).toHaveLength(30);
+  for (const key of ["", "03", "3.0", "SP3", "15", "36", "55", "62", "66", "183"]) {
+    expect(get(key)).toBeNull();
+  }
+  for (const change of [{slug:"bgm-4038"},{year:2015},{id:4038}]) {
+    expect(officialEpisode({...row,...change},"3")).toBeNull();
+    expect(officialEpisode({...row,...change},"93")).toBeNull();
+  }
+});
 
 test("外站链接只匹配完整的 Bangumi 身份", () => {
   expect(officialVideos({id:806, year:2003, slug:"bgm-806"})).toBeNull();
@@ -36,6 +79,7 @@ test("会员目录不按外站章节或全系列编号生成站内分集", () =>
     [320,2006,22231,"单部动画，平台分为 5 章"],
     [37138,2012,11560,"全 13 话"],
     [10243,2011,11158,"第一季全 12 话"],
+    [2166,1996,20622,"1996 年电视版 · 平台收录 344 话，话号与本站有差异，请按标题查找"],
   ] as const;
   for (const [id,year,workId,scope] of cases) {
     const row = {id,year,slug:"bgm-"+id};
@@ -47,6 +91,22 @@ test("会员目录不按外站章节或全系列编号生成站内分集", () =>
     expect(officialVideos({...row, year:year-1})).toBeNull();
     expect(officialVideos({...row, slug:"other-"+id})).toBeNull();
   }
+});
+
+test("我们这一家只列旧电视版官方分卷，提示按标题核对", () => {
+  const row = {id:40388,year:2002,slug:"bgm-40388"};
+  const entry = officialVideos(row)!;
+  expect(entry.platform).toBe("d 动画商店");
+  expect(entry.coverage).toContain("话号与本站有差异，请按标题查找");
+  expect(entry.coverage).toContain("仅限日本地区 · 需付费会员");
+  const ids = [11092,20404,22463,27469,27470,27471,27472,27473,27474,27475,27476,27477,27478];
+  expect(entry.links).toEqual(ids.map((id,i)=>({
+    label:"第 "+(i*26+1)+"–"+Math.min((i+1)*26,331)+" 话",
+    href:"https://animestore.docomo.ne.jp/animestore/ci_pc?workId="+id,
+  })));
+  expect(officialVideos({...row,year:2015})).toBeNull();
+  expect(officialVideos({...row,slug:"bgm-2166"})).toBeNull();
+  expect(officialVideos({...row,id:2166})).toBeNull();
 });
 
 test("U-NEXT 只链接已核准时长的电影版本", () => {

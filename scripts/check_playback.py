@@ -141,6 +141,39 @@ def cold_manifest(browser, manual):
         context.close()
 
 
+def paused_fallback(browser, mobile):
+    """暂停后拖到还没加载的分片。被拒转到另一路时，只有用户能继续播放。"""
+    context = browser.new_context(is_mobile=mobile, has_touch=mobile)
+    try:
+        page = context.new_page()
+        pending = []
+        page.route("**/1/a/index6.ts", lambda route: pending.append(route))
+        with page.expect_request("**/1/a/index6.ts", timeout=15000):
+            page.goto(WEB + SHOW + "/1", wait_until="domcontentloaded")
+            playing(page, 720)
+        video = page.locator("video")
+        video.evaluate("""v => {
+          v.muted = true;
+          v.playbackRate = 1.25;
+          v.pause();
+          v.currentTime = 13;
+        }""")
+        pending[0].fulfill(status=403)
+        page.wait_for_function("""() => {
+          const v = document.querySelector("video");
+          return v && v.videoHeight === 480 && v.readyState >= 2 && !v.seeking;
+        }""", timeout=12000)
+        expect(page.get_by_role("button", name="线路 2")).to_have_attribute("aria-pressed", "true")
+        page.wait_for_timeout(650)
+        assert video.evaluate("""v => v.paused && !v.played.length && Math.abs(v.currentTime - 13) < .15
+          && v.muted && v.playbackRate === 1.25"""), "暂停时自动换线改变了播放状态或进度"
+        video.evaluate("v => v.play()")
+        playing(page, 480, 13)
+        assert len(pending) == 1
+    finally:
+        context.close()
+
+
 def slow_and_offline(browser):
     context = browser.new_context()
     page = context.new_page()
@@ -183,11 +216,13 @@ def slow_and_offline(browser):
 if __name__ == "__main__":
     validate_api()
     with sync_playwright() as driver:
-        browser = driver.chromium.launch()
+        browser = driver.chromium.launch(executable_path=os.environ.get("TEST_CHROMIUM_PATH"))
         try:
             check(browser, False)
             check(browser, True)
             slow_and_offline(browser)
+            paused_fallback(browser, False)
+            paused_fallback(browser, True)
             cold_manifest(browser, True)
             cold_manifest(browser, False)
             check_catalog.run(browser)

@@ -1,12 +1,14 @@
 import { Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, Check, ExternalLink, Play, ListVideo, ArrowDownUp } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import { clock, resumeEpisode, toggle, useAccount, useLibrary, watchPath, type Detail, type Episode, type Series } from "../lib/library";
 import { statusLabels } from "../lib/library-filters";
 import { timeLabel, weekdays } from "../lib/schedule";
 import type { subject } from "../lib/popular.server";
 import type { officialVideos } from "../lib/official";
-import { OnDemand } from "./on-demand";
+import { alternateNumber } from "../lib/official-number";
+import { chapterList, readChapters, type Chapter } from "../lib/chapters";
+import { OnDemand, ResolveButton } from "./on-demand";
 import "./detail.css";
 
 export function updateLabel(series: Series) {
@@ -175,6 +177,71 @@ function EpisodeRange<T>({items, size, label, number, active, children}: {
   </>;
 }
 
+function ChapterGuide({slug, live, pending, reverse, current, resume}: {
+  slug:string; live:string[]; pending:string[]; reverse:boolean; current?:string; resume?:string;
+}) {
+  const [open,setOpen] = useState(false);
+  const [chapters,setChapters] = useState<Chapter[]>();
+  const [missing,setMissing] = useState(false);
+  const [failed,setFailed] = useState(false);
+  useEffect(()=>{
+    if (!open || chapters || failed) return;
+    const controller=new AbortController();
+    async function load() {
+      try {
+        const response=await fetch("/api/v1/series/"+encodeURIComponent(slug)+"/chapters", {
+          signal:AbortSignal.any([controller.signal,AbortSignal.timeout(6000)]),cache:"no-store",
+        });
+        if (!response.ok && response.status!==404) throw Error();
+        const rows=response.status===404 ? [] : readChapters(await response.json());
+        if (!controller.signal.aborted) setChapters(rows);
+      } catch {
+        if (!controller.signal.aborted) setFailed(true);
+      }
+    }
+    void load();
+    return ()=>controller.abort();
+  },[open,slug,chapters,failed]);
+  const all = open && chapters ? chapterList(chapters,live,pending,reverse) : [];
+  const gaps = all.filter(row=>row.mode==="missing");
+  const onlyGaps = missing && gaps.length>0;
+  const focus = current || (!reverse ? resume : undefined);
+  return <details className="chapter-guide" onToggle={e=>setOpen(e.currentTarget.open)}>
+    <summary>Bangumi 正篇目录</summary>
+    {failed ? <div role="alert">目录暂时不可用，仍可正常选集。
+      <button type="button" onClick={()=>setFailed(false)}>重试</button></div>
+    : !chapters ? <p role="status">正在读取正篇目录…</p>
+    : !chapters.length ? <p>暂时没有已确认编号的正篇。</p>
+    : open && <>
+      <div className="chapter-options">
+        <span>已核对编号 {all.length} 集</span>
+        {gaps.length>0 && <button type="button" aria-pressed={onlyGaps} onClick={()=>setMissing(!onlyGaps)}>
+          {onlyGaps ? "查看全部" : "只看暂无入口（"+gaps.length+"）"}
+        </button>}
+      </div>
+      <EpisodeRange key={[focus,reverse,onlyGaps].join("/")} items={onlyGaps ? gaps : all}
+        size={12} label="正篇" active={focus} number={row=>row.chapter.episode_key}>
+        {rows=>rows.map(({chapter:c,mode})=>{
+          const other = alternateNumber(slug,c);
+          const note = other && "d 动画商店标为第 "+other+" 话";
+          return <div className="chapter-entry" key={c.chapter_id}>
+            <a target="_blank" rel="noopener noreferrer" href={"https://bgm.tv/ep/"+c.chapter_id}
+              aria-label={"查看第 "+c.episode_key+" 集的 Bangumi 章节 "+c.title+(note ? "，"+note : "")}>
+              <span>第 {c.episode_key} 集{String(c.number)!==c.episode_key && " · 总第 "+c.number+" 话"}
+                {c.air_date && " · "+c.air_date} <ExternalLink size={12}/></span>
+              {c.title || "暂无标题"}
+              {note && <span>{note}</span>}
+            </a>
+            {mode==="live" ? <Link to={watchPath(slug,c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
+              aria-label={"播放第 "+c.episode_key+" 集"}>{current===c.episode_key ? "当前集" : "播放"}</Link>
+              : mode==="pending" ? <ResolveButton episode={c.episode_key} compact/> : <small>暂无入口</small>}
+          </div>;
+        })}
+      </EpisodeRange>
+    </>}
+  </details>;
+}
+
 export function EpisodePicker({slug, episodes, pending, current, resume}: {
   slug:string; episodes:Episode[]; pending:string[]; current?:string; resume?:string;
 }) {
@@ -191,6 +258,8 @@ export function EpisodePicker({slug, episodes, pending, current, resume}: {
         aria-pressed={reverse} onClick={()=>setReverse(!reverse)}><ArrowDownUp size={16}/>{reverse ? "倒序" : "正序"}</button>}
     </div>
     <div className="episode-totals">{episodes.length} 集可播{pending.length>0 && " · "+pending.length+" 集待验播"}</div>
+    {/^bgm-[1-9]\d*$/.test(slug) && <ChapterGuide key={slug} slug={slug} live={episodes.map(ep=>ep.episode_key)}
+      pending={pending} reverse={reverse} current={current} resume={resume}/>}
     {episodes.length>0 && <EpisodeRange key={"live"+group} items={ordered} size={current ? 24 : 48} label="可播"
       active={current || (!reverse ? resume : undefined)} number={ep=>ep.episode_key}>
       {items=><div className={"episodes"+(compact ? " ep-grid" : "")}>

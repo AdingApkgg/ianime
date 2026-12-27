@@ -15,6 +15,7 @@ import bangumi_episodes as chapters
 from chapter_editions import CUTS, digest, media_host
 from edition_playlists import SPECIALS, specials
 import identity
+import online_sources
 import provider_feed
 from public_net import public_url
 import resolve_worker as resolver
@@ -128,12 +129,42 @@ class FixedLine:
     url: str
 
 
-def fixed_line(db, review, *, lock=False):
+def _fixed_links(db, cfg, item, show, cut, *, lock, pages):
+    if cfg["id"] != "dytt":
+        return source_index.links_for(cfg, item, show, {})
+
+    # 电影天堂的目录是 HTML，但已核定的播放组直接给出固定 HLS。
+    # 同一批只在未取写锁时读一次详情，锁内对照来源版本、身份和章节。
+    key = (cfg["id"], item.source)
+    snapshot = (cfg, item, show)
+    if key not in pages:
+        require(not lock, "缺少写入前的电影天堂目录快照")
+        try:
+            links = source_index.links_for(cfg, item, show, {})
+        except ValueError as exc:
+            if str(exc) in {f"来源 HTTP {code}" for code in (*webview.DENIED, 412)}:
+                raise webview.Blocked("电影天堂详情页拒绝访问") from exc
+            raise
+        cut.align(show, item, links, chapters.references(db, show))
+        pages[key] = (snapshot, links)
+    previous, links = pages[key]
+    require(snapshot == previous, "电影天堂来源或作品身份已变化")
+    return links
+
+
+def fixed_line(db, review, *, lock=False, pages=None):
     """从现有永久绑定只读取证。仅处理一条完整清单，不创建来源、分集或解析候选。"""
     cut, entry = review.entry()
     pair = cut.pairs.get(review.number)
     cfg = next((c for c in provider_feed.load_providers() if c["id"] == review.provider), None)
-    require(cfg and cfg["kind"] == "maccms" and not cut.story
+    dytt = review.provider == "dytt"
+    if dytt:
+        require(cfg and cfg["kind"] == "html" and cfg["rule"] == "dytt" and not pair,
+                "电影天堂只允许已复核的整话直链")
+    else:
+        require(cfg and cfg["kind"] == "maccms" and review.provider not in online_sources.CHAPTER_SITES,
+                "不支持规则播放页切换")
+    require(not cut.story
             and (not pair or ((review.provider, review.external) == SPECIALS and pair.host))
             and not cut.inserts and entry.seconds == cut.previous_seconds(review.number),
             "只支持不改目录时长的已核实清单")
@@ -148,7 +179,7 @@ def fixed_line(db, review, *, lock=False):
             AND other.id=%s AND other.episode_id<>e.id AND other.state='matched'
         JOIN source_binding b ON b.anilist_id=s.anilist_id AND b.provider=%s AND b.external_id=%s
         JOIN anime_source a ON a.id=b.source_id AND a.enabled AND a.slug=s.slug AND a.rule_name=%s
-            AND (a.kind='maccms' OR (a.kind='kazumi' AND a.rule_indexed))
+            AND (a.kind='maccms' OR (b.provider<>'dytt' AND a.kind='kazumi' AND a.rule_indexed))
         JOIN provider_cursor pc ON pc.provider=b.provider
         JOIN provider_item i ON i.provider=b.provider AND i.external_id=b.external_id AND i.status='bound'
         WHERE l.id=%s AND l.provider=%s AND l.enabled AND l.available AND l.quality='HLS'
@@ -169,10 +200,13 @@ def fixed_line(db, review, *, lock=False):
     require(cut.agrees(show, title, year) and item.area == "日本", "来源版本不符")
     chapters.guard(db, dict(chapter=cut.reference(review.number), indexed_episode_id=eid,
                             series=dict(anilist_id=cut.anilist)), review.number, lock=lock)
-    links = source_index.links_for(cfg, item, show, {})
+    links = _fixed_links(db, cfg, item, show, cut, lock=lock, pages={} if pages is None else pages)
     group = pair.group(links, entry) if pair else links.get(entry.position, [])
     require(len(group) == 1 and digest(group) == entry.signature, "替代集指纹不符")
     road, url = group[0]
+    if dytt:
+        require(road == "dyttm3u8" and urlsplit(url).hostname in online_sources.DYTT_HOSTS,
+                "电影天堂播放组或媒体主机不符")
     # 全部组成段与合成清单共用路径锁。其他话占用了其中任何一段都不能切线。
     paths = [url]
     if pair:
@@ -207,12 +241,13 @@ def fixed_line(db, review, *, lock=False):
     return FixedLine(old, sid, revision, label, priority, origin, url)
 
 
-def swap(db, browser, review, folder, *, slow=False, lines_only=False):
+def swap(db, browser, review, folder, *, slow=False, lines_only=False, pages=None):
     cut, entry = review.entry()
     pair = cut.pairs.get(review.number)
     require(not pair or lines_only, "多段节目只允许逐条替换")
     if lines_only:
-        first = fixed_line(db, review)
+        pages = {} if pages is None else pages
+        first = fixed_line(db, review, pages=pages)
         eid, cid, revision = first.old["episode_id"], None, first.revision
         sid, old, url = first.source, first.old, first.url
     else:
@@ -233,8 +268,9 @@ def swap(db, browser, review, folder, *, slow=False, lines_only=False):
     before = receipt(prefix.with_suffix(".before.json"), data)
     with db.transaction():
         db.execute("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='12s'")
-        check = fixed_line if lines_only else inspect
-        require(check(db, review, lock=True) == first, "验播期间旧线路或候选已变化")
+        current = (fixed_line(db, review, lock=True, pages=pages) if lines_only
+                   else inspect(db, review, lock=True))
+        require(current == first, "验播期间旧线路或候选已变化")
         cur = db.execute("UPDATE playback_line l SET enabled=false WHERE id=%s AND to_jsonb(l)=%s",
                          (review.old_id,Jsonb(old)))
         require(cur.rowcount == 1, "旧线已变更")
@@ -266,7 +302,7 @@ def swap(db, browser, review, folder, *, slow=False, lines_only=False):
     return new[0]["id"], after
 
 
-def rollback(db, path, checksum):
+def _rollback_pair(path, checksum):
     raw = path.read_bytes()
     require(sha256(raw).hexdigest() == checksum, "切换回执摘要不符")
     after = json.loads(raw)
@@ -276,6 +312,27 @@ def rollback(db, path, checksum):
     old, new = json.loads(prev)["old"], after["new"]
     require(old["episode_id"] == new["episode_id"] and old["id"] != new["id"]
             and all(l["enabled"] and l["available"] for l in (old,new)), "回执关联不符")
+    return old, new
+
+
+def check_rollback(db, path, checksum):
+    """在同一条只读查询内核对回执和当前状态。真正回滚时仍在写锁内重新检查。"""
+    old, new = _rollback_pair(path, checksum)
+    valid = db.execute("""SELECT 1 FROM episode e
+        JOIN playback_line prior ON prior.episode_id=e.id AND prior.id=%s
+        JOIN anime_source a ON a.id=prior.provider AND a.enabled
+        JOIN playback_line current_line ON current_line.episode_id=e.id AND current_line.id=%s
+        JOIN playable_line live ON live.id=current_line.id
+        JOIN anime_source b ON b.id=current_line.provider AND b.enabled
+        WHERE e.id=%s AND e.published AND prior.available
+          AND (prior.expires_at IS NULL OR prior.expires_at>now())
+          AND to_jsonb(prior)=%s AND to_jsonb(current_line)=%s""",
+        (old["id"], new["id"], old["episode_id"], Jsonb(dict(old, enabled=False)), Jsonb(new)))
+    require(valid.fetchone(), "回滚条件已改变，请重新核对回执和线上记录")
+
+
+def rollback(db, path, checksum):
+    old, new = _rollback_pair(path, checksum)
     with db.transaction():
         db.execute("SET LOCAL lock_timeout='3s'; SET LOCAL statement_timeout='12s'")
         require(db.execute("SELECT 1 FROM episode WHERE id=%s AND published FOR UPDATE",
@@ -296,13 +353,20 @@ def main():
     parser.add_argument("file", type=Path, help="私有复核记录或切换回执")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--apply", type=Path, help="提交并将每条切换前后的凭据写入新目录")
+    mode.add_argument("--check-rollback", help="只读核对回滚条件，传入切换回执的 SHA-256")
     mode.add_argument("--rollback", help="逐条回滚，传入切换回执的 SHA-256")
     parser.add_argument("--slow", action="store_true", help="给冷分片更多加载时间，保持解码和跳播检查")
     parser.add_argument("--lines-only", action="store_true", help="只交换两条播放记录，不写来源、绑定或候选")
     parser.add_argument("--specials", type=Path, help="用私有快照复算组合清单，只能与 --lines-only 配合")
     args = parser.parse_args()
     with source_index.connect() as db:
-        if args.rollback:
+        if args.check_rollback is not None:
+            with db.transaction():
+                db.execute("SET TRANSACTION READ ONLY")
+                check_rollback(db, args.file, args.check_rollback)
+            print("回滚条件核对通过，未写入")
+            return
+        if args.rollback is not None:
             rollback(db, args.file, args.rollback)
             return
         reviews = [Review(**r) for r in json.loads(args.file.read_bytes())]
@@ -314,9 +378,13 @@ def main():
         require(reviews and len({r.old_id for r in reviews})==len(reviews)
                 and len({(r.subject,r.number,r.provider) for r in reviews})==len(reviews),
                 "复核记录为空或重复")
+        pages = {}
         if not args.apply:
             for r in reviews:
-                (fixed_line if args.lines_only else inspect)(db, r)
+                if args.lines_only:
+                    fixed_line(db, r, pages=pages)
+                else:
+                    inspect(db, r)
             print("复核通过",len(reviews))
             return
         args.apply.mkdir(mode=0o700)
@@ -325,7 +393,7 @@ def main():
             for r in reviews:
                 try:
                     print("切换",r.number,r.old_id,*swap(db,browser,r,args.apply,slow=args.slow,
-                          lines_only=args.lines_only),flush=True)
+                          lines_only=args.lines_only, pages=pages),flush=True)
                 except webview.Blocked:
                     raise
                 except ValueError as exc:

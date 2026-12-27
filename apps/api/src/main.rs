@@ -1,4 +1,5 @@
 mod admin;
+mod chapters;
 mod demand;
 
 use axum::{
@@ -66,11 +67,12 @@ struct PlaybackLine {
         catalog,
         detail,
         playback,
+        chapters::list,
         demand::indexed,
         demand::pending,
         demand::resolve
     ),
-    components(schemas(Series, Episode, Detail, PlaybackLine, IndexedCount))
+    components(schemas(Series, Episode, Detail, PlaybackLine, IndexedCount, chapters::Chapter))
 )]
 struct Spec;
 
@@ -89,12 +91,17 @@ async fn health(State(pool): State<PgPool>) -> Result<(), StatusCode> {
 
 #[utoipa::path(get, path = "/api/v1/series", responses((status = 200, body = [Series]), (status = 503)))]
 async fn catalog(State(pool): State<PgPool>) -> Result<Json<Vec<Series>>, StatusCode> {
+    // 先按作品汇总可播分集，避免每一集都带上完整简介和季度信息参与分组。
     sqlx::query_as::<_, Series>(
-        "SELECT s.*, count(e.id) AS episode_count, max(e.sort_order) AS latest_episode,
+        "SELECT s.*, c.episode_count, c.latest_episode,
                 w.season_name, w.total_episodes, w.next_air_at
-         FROM series s JOIN playable_episode e ON e.series_id = s.id
+         FROM (
+             SELECT series_id, count(*) AS episode_count, max(sort_order) AS latest_episode,
+                    max(id) AS last_id
+             FROM playable_episode GROUP BY series_id
+         ) c JOIN series s ON s.id=c.series_id
          LEFT JOIN season_watch w ON w.anilist_id=s.anilist_id
-         GROUP BY s.id, w.anilist_id ORDER BY max(e.id) DESC",
+         ORDER BY c.last_id DESC",
     )
     .fetch_all(&pool)
     .await
@@ -201,6 +208,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         .route("/api/v1/series", get(catalog))
         .route("/api/v1/indexed", get(demand::indexed))
         .route("/api/v1/series/{slug}", get(detail))
+        .route("/api/v1/series/{slug}/chapters", get(chapters::list))
         .route("/api/v1/series/{slug}/indexed", get(demand::pending))
         .route(
             "/api/v1/series/{slug}/episodes/{key}/resolve",
@@ -232,6 +240,43 @@ async fn main() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test]
+    async fn catalog_separates_episode_count_latest_number_and_added_order(
+        pool: PgPool,
+    ) -> sqlx::Result<()> {
+        sqlx::raw_sql(include_str!("../fixtures/demo.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(
+            "UPDATE series SET country_code='JP', anilist_id=1;
+             UPDATE episode SET sort_order=9 WHERE episode_key='2';
+             INSERT INTO series (slug,title,synopsis,year,artwork,published,country_code,anilist_id)
+                VALUES ('new-show','test','',2026,'',true,'JP',2);
+             INSERT INTO season_watch (anilist_id,native_title,season_year,season,season_name,
+                                       aired,total_episodes,finished)
+                VALUES (2,'test',2026,'FALL','2026年秋季',1,12,false);
+             INSERT INTO episode (series_id,episode_key,sort_order,label,title,synopsis,
+                                  thumbnail,duration_seconds,published)
+                SELECT id,'1',1,'1','','','',600,true FROM series WHERE slug='new-show';
+             INSERT INTO playback_line (episode_id,name,priority,manifest,quality)
+                SELECT e.id,'test',0,'/media/test.m3u8','HLS'
+                FROM episode e JOIN series s ON s.id=e.series_id WHERE s.slug='new-show';",
+        )
+        .execute(&pool)
+        .await?;
+        let Json(rows) = catalog(State(pool)).await.unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].slug, "new-show");
+        assert_eq!(rows[0].episode_count, 1);
+        assert_eq!(rows[0].latest_episode, 1);
+        assert_eq!(rows[0].total_episodes, Some(12));
+        assert_eq!(rows[1].slug, "sea-train");
+        assert_eq!(rows[1].episode_count, 2);
+        assert_eq!(rows[1].latest_episode, 9);
+        assert_eq!(rows[1].total_episodes, None);
+        Ok(())
+    }
 
     #[sqlx::test]
     async fn only_published_episodes_with_enabled_lines_are_visible(

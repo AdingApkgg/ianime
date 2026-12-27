@@ -14,7 +14,7 @@ cp apps/web/app/lib/{changes,edition.server,story.server}.ts "$root/apps/web/app
 mkdir -p "$root/tools/import"
 cp tools/import/{archive_source.py,kazumi.py,public_net.py,webview.py,worker.py,season.py,popular.py,popular_worker.py,catalog_snapshot.py,identity.py,identity_links.json,title_equivalents.json,provider_aliases.json,provider_feed.py,providers.json,source_index.py,resolve_worker.py,season.json,frieren.json,xpath.example.json,maccms.example.json,requirements.txt} "$root/tools/import/"
 cp tools/import/{chart_index.py,chart_snapshot.py,schedule.py,discovery.py,cover_cache.py,episode_match.py,episode_match.json} "$root/tools/import/"
-cp tools/import/{bangumi_episodes.py,online_sources.py,chapter_editions.py,chapter_editions.json,story_editions.json,edition_playlists.py,reviewed_repair.py} "$root/tools/import/"
+cp tools/import/{bangumi_episodes.py,broadcast_dates.json,online_sources.py,chapter_editions.py,chapter_editions.json,story_editions.json,edition_playlists.py,reviewed_repair.py,check_repair_backup.py} "$root/tools/import/"
 cp tools/import/{embedded.py,embedded_players.json,embedded_backup.py,embedded_backups.json} "$root/tools/import/"
 cp tools/import/candidate_mode.sql "$root/tools/import/"
 cp scripts/{smoke.sh,check_playback.py,check_catalog.py} "$root/scripts/"

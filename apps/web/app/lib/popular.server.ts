@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { catalog, indexed } from "./api.server";
+import { collectionCache } from "./collection-cache.server";
 import type { Series } from "./library";
 import { scheduleInfo, type Schedule } from "./schedule";
 export { currentSeason } from "./schedule";
@@ -120,22 +121,8 @@ async function collect() {
   return joinCatalog(available,waiting);
 }
 type Rows = ReturnType<typeof joinCatalog>;
-let cache:{at:number;rows:Rows}|undefined;
-let loading:Promise<Rows>|undefined;
-export async function collection() {
-  if (!file) return collect();
-  if (cache && Date.now()-cache.at<12_000) return cache.rows;
-  if (!loading) loading=collect().then(rows=>{
-    cache={at:Date.now(),rows};
-    return rows;
-  }).catch(e=>{
-    if (!(e instanceof Response) || e.status<500) throw e;
-    if (cache && Date.now()-cache.at<90_000) return cache.rows;
-    // 冷启动或长时间中断时只返回已审定的目录，不把接口故障当成没有线路。
-    return joinCatalog([],[],true);
-  }).finally(()=>{loading=undefined;});
-  return loading;
-}
+// 冷启动或长时间中断时只返回已审定的目录，不把接口故障当成没有线路。
+export const collection = file ? collectionCache(collect,()=>joinCatalog([],[],true)) : collect;
 
 export function byRating(a:Rows[number],b:Rows[number]) {
   return b.score-a.score || b.votes-a.votes || a.position-b.position;

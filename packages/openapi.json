@@ -94,6 +94,42 @@
         }
       }
     },
+    "/api/v1/series/{slug}/chapters": {
+      "get": {
+        "tags": [
+          "chapters"
+        ],
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Chapter"
+                  }
+                }
+              }
+            }
+          },
+          "503": {
+            "description": ""
+          }
+        }
+      }
+    },
     "/api/v1/series/{slug}/episodes/{key}/lines": {
       "get": {
         "tags": [],
@@ -221,6 +257,37 @@
   },
   "components": {
     "schemas": {
+      "Chapter": {
+        "type": "object",
+        "required": [
+          "chapter_id",
+          "episode_key",
+          "number",
+          "title"
+        ],
+        "properties": {
+          "air_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "chapter_id": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "episode_key": {
+            "type": "string"
+          },
+          "number": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "Detail": {
         "type": "object",
         "required": [

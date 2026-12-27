@@ -20,7 +20,20 @@ const catalogs = [
   {id:320, year:2006, workId:22231, coverage:"单部动画，平台分为 5 章"},
   {id:37138, year:2012, workId:11560, coverage:"全 13 话"},
   {id:10243, year:2011, workId:11158, coverage:"第一季全 12 话"},
+  {id:2166, year:1996, workId:20622, coverage:"1996 年电视版 · 平台收录 344 话，话号与本站有差异，请按标题查找"},
+  // 《我们这一家》旧电视版按平台分卷展示。没有从卷号到本站话号的通用偏移。
+  {id:40388, year:2002, coverage:"2002 年电视版 · 以下为平台分卷，话号与本站有差异，请按标题查找",
+    volumes:[
+      [11092,"1–26"], [20404,"27–52"], [22463,"53–78"], [27469,"79–104"],
+      [27470,"105–130"], [27471,"131–156"], [27472,"157–182"], [27473,"183–208"],
+      [27474,"209–234"], [27475,"235–260"], [27476,"261–286"], [27477,"287–312"],
+      [27478,"313–331"],
+    ]},
 ] as const;
+
+function catalogLink(workId:number, label="查看官方目录") {
+  return {label, href:"https://animestore.docomo.ne.jp/animestore/ci_pc?workId="+workId};
+}
 
 // 同名电视版、原版电影与加长版有不同的作品编号。
 const uNext = [
@@ -29,6 +42,36 @@ const uNext = [
   {id:63929, year:1981, titleId:"SID0039463", coverage:"1981 年剧场版 · 110 分钟"},
 ] as const;
 
+// 《我们这一家》旧版。日版正篇号、木棉花台版话号、官方合辑内的起点（秒）。
+// 仅收两篇标题和顺序均对上的节目。平台缺播与插播不规律，不能按后一话推算。
+const museFamily = [
+  ["fTNozRP5BVM", [[2,2,1079],[3,3,2175],[4,4,3248],[5,5,4345],[6,6,5430]]],
+  ["YtLKN6ZY_bo", [[11,11,0],[12,12,1104],[13,13,2201],[14,14,3269],
+    [16,16,5429],[17,17,6486],[18,18,7532],[19,19,8587]]],
+  ["L7BOjhOt39U", [[31,31,0],[32,32,1099],[33,33,2123],[34,34,3151],[35,35,4258]]],
+  ["u8D9tiOqAZE", [[51,52,1065],[52,53,2128],[53,54,3269],[54,55,4411],
+    [56,57,6693],[58,59,8896]]],
+  ["PdSc3yEb3qU", [[60,61,0],[61,62,1141],[63,64,3426],[64,65,4570],[65,66,5713]]],
+] as const;
+
+export function officialEpisode(row: {id:number; year:number; slug:string}, key:string) {
+  if (row.id!==40388 || row.year!==2002 || row.slug!=="bgm-40388") return null;
+  if (key==="93") return {
+    label:"Apple TV 日本 · 第 183 话",
+    note:"本集正篇，另列的 SP3 不在其中。观看条件以日本区页面为准。",
+    href:"https://tv.apple.com/jp/episode/%E3%83%A6%E3%82%B9%E3%81%AF%E3%81%A3%E3%81%8F%E3%81%97%E3%82%87%E3%82%93/umc.cmc.1938hmob87v7w0o0to7bnq7wi?showId=umc.cmc.p9o72582jxqpc9regcxv4dnt",
+  };
+  for (const [video, entries] of museFamily) {
+    const point = entries.find(([n])=>String(n)===key);
+    if (point) return {
+      label:"木棉花 · 台版第 "+point[1]+" 话",
+      note:"从本集起点打开 YouTube 合辑，后续按台版顺序连播。部分地区可能受限。",
+      href:"https://www.youtube.com/watch?v="+video+"&t="+point[2]+"s",
+    };
+  }
+  return null;
+}
+
 export function officialVideos(row: {id:number; year:number; slug:string}) {
   if (row.slug!=="bgm-"+row.id) return null;
   const matches = (v: {id:number; year:number}) => v.id===row.id && v.year===row.year;
@@ -36,7 +79,9 @@ export function officialVideos(row: {id:number; year:number; slug:string}) {
   if (catalog) return {
     platform:"d 动画商店",
     coverage:catalog.coverage+" · 仅限日本地区 · 需付费会员",
-    links:[{label:"查看官方目录", href:"https://animestore.docomo.ne.jp/animestore/ci_pc?workId="+catalog.workId}],
+    links:"volumes" in catalog
+      ? catalog.volumes.map(([workId,range])=>catalogLink(workId,"第 "+range+" 话"))
+      : [catalogLink(catalog.workId)],
   };
   const film = uNext.find(matches);
   if (film) return {

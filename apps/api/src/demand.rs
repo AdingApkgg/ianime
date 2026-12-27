@@ -23,10 +23,14 @@ macro_rules! eligible {
     };
 }
 
+// 合并 indexed_episode 的发布条件和版本检查，避免逐集查两次候选。
+// 已限定为已发布的日本动画，能否播放只需检查同集的有效线路。
 macro_rules! waiting {
     () => {
         concat!(
-            " NOT EXISTS (SELECT 1 FROM playable_episode p WHERE p.id=e.id)
+            " FROM episode e JOIN series s ON s.id=e.series_id
+              WHERE s.published AND e.published AND s.country_code='JP' AND s.anilist_id IS NOT NULL
+              AND NOT EXISTS (SELECT 1 FROM playable_line l WHERE l.episode_id=e.id)
               AND EXISTS (SELECT 1 FROM source_candidate c JOIN anime_source a ON a.id=c.source_id
                           WHERE c.episode_id=e.id AND a.slug=s.slug AND ",
             eligible!(),
@@ -47,9 +51,7 @@ pub(crate) async fn indexed(
     State(pool): State<PgPool>,
 ) -> Result<Json<Vec<IndexedCount>>, StatusCode> {
     sqlx::query_as(concat!(
-        "SELECT s.slug, count(*) AS pending
-         FROM indexed_episode e JOIN series s ON s.id=e.series_id
-         WHERE ",
+        "SELECT s.slug, count(*) AS pending",
         waiting!(),
         " GROUP BY s.slug ORDER BY s.slug"
     ))
@@ -67,10 +69,9 @@ pub(crate) async fn pending(
     Path(slug): Path<String>,
 ) -> Result<Json<Vec<String>>, StatusCode> {
     sqlx::query_scalar(concat!(
-        "SELECT e.episode_key FROM indexed_episode e JOIN series s ON s.id=e.series_id
-         WHERE s.slug=$1 AND ",
+        "SELECT e.episode_key",
         waiting!(),
-        " ORDER BY e.sort_order"
+        " AND s.slug=$1 ORDER BY e.sort_order"
     ))
     .bind(slug)
     .fetch_all(&pool)
@@ -142,6 +143,43 @@ pub(crate) async fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[sqlx::test]
+    async fn waiting_requires_a_published_japanese_episode(pool: PgPool) -> sqlx::Result<()> {
+        sqlx::raw_sql(include_str!("../fixtures/demo.sql"))
+            .execute(&pool)
+            .await?;
+        sqlx::raw_sql(
+            "UPDATE playback_line SET available=false;
+             INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes)
+                VALUES ('catalog-a','maccms','A','sea-train',true,60),
+                       ('catalog-b','maccms','B','sea-train',true,60);
+             INSERT INTO source_candidate(source_id,episode_id,revision,descriptor)
+                SELECT a.id,e.id,'v1','{}'::jsonb FROM episode e CROSS JOIN anime_source a;",
+        )
+        .execute(&pool)
+        .await?;
+        let db = || State(pool.clone());
+        let slug = || Path("sea-train".to_owned());
+        for change in [
+            "UPDATE series SET country_code='JP', anilist_id=NULL",
+            "UPDATE series SET country_code=NULL, anilist_id=123",
+            "UPDATE series SET country_code='JP', published=false",
+            "UPDATE series SET published=true; UPDATE episode SET published=false",
+        ] {
+            sqlx::raw_sql(change).execute(&pool).await?;
+            assert!(indexed(db()).await.unwrap().0.is_empty());
+            assert!(pending(db(), slug()).await.unwrap().0.is_empty());
+        }
+        sqlx::query("UPDATE episode SET published=true WHERE episode_key='2'")
+            .execute(&pool)
+            .await?;
+        let counts = indexed(db()).await.unwrap().0;
+        assert_eq!(counts.len(), 1);
+        assert_eq!(counts[0].pending, 1);
+        assert_eq!(pending(db(), slug()).await.unwrap().0, ["2"]);
+        Ok(())
+    }
 
     #[sqlx::test]
     async fn reordered_series_only_queue_the_reviewed_source(pool: PgPool) -> sqlx::Result<()> {

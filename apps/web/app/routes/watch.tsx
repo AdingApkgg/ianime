@@ -5,12 +5,12 @@ import { DemandScope, ResolveButton } from "../components/on-demand";
 import type {DownloadState} from "../components/download";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, redirect, useNavigate } from "react-router";
-import { SkipBack, SkipForward } from "lucide-react";
+import { ExternalLink, SkipBack, SkipForward } from "lucide-react";
 import { EpisodePicker, Follow, Related, SeriesExtras, SeriesInfo } from "../components/catalog";
 import { detail, lines, pending } from "../lib/api.server";
 import { programEpisodes } from "../lib/edition.server";
 import { subject } from "../lib/popular.server";
-import { officialVideos } from "../lib/official";
+import { officialEpisode, officialVideos } from "../lib/official";
 import { adjacentEpisode, watchPath, useAccount } from "../lib/library";
 import type { Route } from "./+types/watch";
 
@@ -32,6 +32,7 @@ export async function loader({ params }: Route.LoaderArgs) {
     if (ep.thumbnail===data.series.artwork || ep.thumbnail.startsWith("https://api.bgm.tv/")) ep.thumbnail=row.poster;
   }
   return { ...data, index, sources, row, official:row ? officialVideos(row) : null,
+    external:row ? officialEpisode(row, params.key) : null,
     keys:(await indexed).filter(key => !live.has(key)) };
 }
 export const meta = ({loaderData}: Route.MetaArgs) => [
@@ -39,7 +40,7 @@ export const meta = ({loaderData}: Route.MetaArgs) => [
 ];
 
 export default function Watch({loaderData}: Route.ComponentProps) {
-  const {series, episodes, index, sources, keys, row, official} = loaderData;
+  const {series, episodes, index, sources, keys, row, official, external} = loaderData;
   const {ready}=useAccount();
   const [mounted, setMounted] = useState(false);
   const [auto, setAuto] = useState(true);
@@ -95,6 +96,12 @@ export default function Watch({loaderData}: Route.ComponentProps) {
         <EpisodeActions lines={sources} title={series.title} key={watchPath(series.slug,ep.episode_key)}
           slug={series.slug} episode={ep.episode_key} onDownload={setDownload}
           embedded={embedded} packing={download==="packing"}/>
+        {external && <div className="official-links mt-3 flex flex-wrap items-center gap-2">
+          <a className="secondary" href={external.href} target="_blank" rel="noopener noreferrer">
+            官方外站 · {external.label} <ExternalLink size={14}/>
+          </a>
+          <small>{external.note}</small>
+        </div>}
         {ep.synopsis && ep.synopsis!==series.synopsis && ep.synopsis!==row?.synopsis && <p>{ep.synopsis}</p>}
         {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
           {series.license_url && <a href={series.license_url}>原作许可</a>}

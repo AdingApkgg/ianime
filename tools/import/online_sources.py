@@ -151,10 +151,14 @@ def age_links(doc, source, row, native, kind):
                     yield n,name,url
 
 
+def requires_edition(row):
+    """即使详情返回连续话号，这些作品也要先确定来源的分篇版本。"""
+    return bool(row.get("full_acts")) or row["id"] in {18692,24823,37460,40388,899,2166,1849}
+
+
 def align(row, entries, refs):
     """整组比对两套标签。拒绝截短、插入、重复、多个解释以及已知拆条/合篇版本。"""
-    if (row.get("full_acts") or row["id"] in {18692,24823,37460,40388,899,2166,1849}
-            or not refs):
+    if requires_edition(row) or not refs:
         return {}
     local = {n:n for n in refs}
     absolute = {c["sort"]:n for n,c in refs.items()}

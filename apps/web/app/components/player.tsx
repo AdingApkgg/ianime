@@ -70,7 +70,8 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
     if (player && ready.current && !ended.current) {
       muted.current = player.muted;
       rate.current = player.playbackRate;
-      playing.current = automatic || error || !player.paused;
+      // 原生媒体错误也会触发暂停，此时沿用出错前的播放意图。
+      if (!automatic || !player.error) playing.current = error || !player.paused;
       flush();
     }
     if (ended.current) {
@@ -240,13 +241,21 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
                   void el.play().catch(() => {});
                 });
               }}
+              onPlay={event => {
+                if (!switching.current && event.currentTarget === video.current) playing.current = true;
+              }}
               onPlaying={event => {
                 if (switching.current || event.currentTarget !== video.current) return;
                 recordLine(line, false);
                 setError(false);
                 ended.current = false;
               }}
-              onPause={flush}
+              onPause={event => {
+                const el = event.currentTarget;
+                if (switching.current || el !== video.current || !ready.current) return;
+                if (!el.error && !el.ended) playing.current = false;
+                flush();
+              }}
               onTimeUpdate={event => {
                 if (switching.current || event.currentTarget !== video.current) return;
                 const now = Math.floor(event.currentTarget.currentTime);

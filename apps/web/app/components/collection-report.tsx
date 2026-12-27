@@ -3,7 +3,8 @@ import { ChevronDown, Database, RefreshCw, Search } from "lucide-react";
 
 type Coverage = {
   episodes:number; shows:number; indexed:number; multi_candidate:number;
-  playable:number; playable_shows:number; dual:number; untested:number;
+  playable:number; playable_shows:number; dual:number; dual_hls?:number; dual_embed_required?:number;
+  untested:number;
   failed:number; stale:number; working:number; requested:number;
 };
 
@@ -48,10 +49,14 @@ function CoverageSummary({data:c}: {data:Coverage}) {
       n>0 && <i className={color} key={label} style={{flexGrow:n}}/>)}</div>
     <div className="coverage-key">{states.map(([label,n,color])=>
       <span key={label}><i className={color}/>{label} <em>{fmt(n)}</em></span>)}</div>
+    {c.dual_hls != null && c.dual_embed_required != null && <p>
+      独立双线中，{fmt(c.dual_hls)} 集有两条 HLS，{fmt(c.dual_embed_required)} 集需手动点播站外备线。
+    </p>}
     <p>有候选的分集 {fmt(c.indexed)} · 其中双源候选 {fmt(c.multi_candidate)} · 验播中 {fmt(c.working)} · 收到点播请求 {fmt(c.requested)}</p>
     <details className="report-help">
       <summary>如何计算这些数字</summary>
       <p>收录分集按已上架日漫去重，包括有启用候选或有效线路的分集。可播要求线路已启用、可用且未过期。双线还要求至少两条线路来自不同站点及媒体主机。候选数量不代表可播放。</p>
+      <p>有两条独立 HLS 时可自动换线。只有依赖站外播放器才能提供第二条线路的分集，才计入手动点播。站外进度由对应平台管理。其他格式的直连组合只计入双线总数。统计不代表每条线路都已核对过片内标题。</p>
       <p>没有可播线路的分集，若有失败记录则计为验播失败，否则有过成功记录的计为待复验，其余计为待首验。验播中和点播请求可以重叠。暂停采集不影响已发布的有效线路。</p>
     </details>
   </>;

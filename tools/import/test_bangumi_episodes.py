@@ -34,6 +34,19 @@ def ep(i, **kwargs):
 
 
 class CatalogTest(unittest.TestCase):
+    def test_rollback_check_never_enters_the_writer(self):
+        value = "1"*64
+        args = ["reviewed_repair.py", "42.after.json", "--check-rollback", value]
+        with patch("sys.argv", args), patch.object(index, "connect") as connect, \
+                patch.object(repair, "check_rollback") as check, patch.object(repair, "rollback") as write, \
+                patch("builtins.print"):
+            repair.main()
+            db = connect.return_value.__enter__.return_value
+            db.transaction.assert_called_once_with()
+            db.execute.assert_called_once_with("SET TRANSACTION READ ONLY")
+            check.assert_called_once_with(db, Path(args[1]), value)
+            write.assert_not_called()
+
     def test_embed_waits_for_media_duration_but_rechecks_after_seeking(self):
         clip = backup.BACKUPS[145][0]
         video = Mock()
@@ -191,6 +204,39 @@ class CatalogTest(unittest.TestCase):
             self.assertEqual(self.parse([ep(1,**values)])[0]["state"],"reference")
         self.assertEqual(self.parse([ep(1,airdate="2099")],status="RELEASING")[0]["state"],"reference")
 
+    def test_verified_calendar_requires_the_exact_old_record(self):
+        seen = set()
+        for slug, dates in bgm._BROADCAST_DATES.items():
+            subject = int(slug.removeprefix("bgm-"))
+            self.assertEqual(slug, f"bgm-{subject}")
+            for key, (local, number, stale, new) in dates.items():
+                self.assertNotIn(key, seen)
+                seen.add(key)
+                self.assertNotEqual(date.fromisoformat(stale), date.fromisoformat(new))
+                row = dict(kind=0, ep=local, number=number, id=int(key), air_date=stale)
+                self.assertEqual(bgm.broadcast_day(subject, row), new)
+                self.assertEqual(bgm.broadcast_day(subject+100000, row), stale)
+                for diff in (dict(kind=1), dict(ep=local+1), dict(number=number+1),
+                             dict(id=99999999), dict(air_date="2001-05-06"), dict(air_date=None)):
+                    changed = dict(row, **diff)
+                    self.assertEqual(bgm.broadcast_day(subject, changed), changed["air_date"])
+        self.assertGreaterEqual(len(seen), 287)
+        self.assertEqual(bgm._BROADCAST_DATES["bgm-2782"]["24607"],
+                         [142,362,"2009-01-07","2010-01-07"])
+
+    def test_calendar_does_not_release_the_next_episode_a_year_early(self):
+        row = dict(id=899, max_episode=1226, series=dict(anilist_id=235),
+                   _identity=dict(JP, id=235, status="RELEASING"))
+        raw = ep(1226, sort=1226, subject_id=899, id=1775690, airdate="2026-01-09")
+        def state(day):
+            return bgm.normalize(row, [raw], "api", day)[raw["id"]]
+        early = state(date(2027, 1, 8))
+        self.assertEqual(early["state"], "reference")
+        self.assertEqual(early["air_date"], raw["airdate"])
+        self.assertEqual(state(date(2027, 1, 9))["state"], "eligible")
+        raw["airdate"] = "2027-01-20"
+        self.assertEqual(state(date(2027, 1, 9))["state"], "reference")
+
     def test_sort_is_not_a_season_number(self):
         self.assertEqual(self.parse([ep(1),ep(2)],"archive")[0]["state"],"reference")
         self.assertEqual(self.parse([ep(1,sort=1)],"archive")[0]["state"],"reference")
@@ -332,6 +378,72 @@ class BindTest(unittest.TestCase):
 
     def test_line_only_repair_never_mutates_catalog_or_queues(self):
         self.check_replacement(True)
+
+    def test_dytt_fixed_lines_reuse_one_verified_listing_outside_write_lock(self):
+        slug = f"bgm-{SID}"
+        self.sql("UPDATE directory_title SET slug=%s WHERE subject_id=%s", (slug, SID))
+        self.row["series"]["slug"] = slug
+        cfg = next(p for p in feed.load_providers() if p["id"] == "dytt")
+        self.sql("INSERT INTO provider_cursor(provider) VALUES ('dytt')")
+        item = feed.FeedItem("/index.php/vod/detail/id/123456.html", CAT["title"], 2025, "日本", "", "v1")
+        index.save_page(self.db, "dytt", feed.FeedPage([item], 1, 1, False, 1), False)
+        bgm.store(self.db, self.row, [ep(1, sort=1), ep(2, sort=2)], "api")
+        links = {i:[("dyttm3u8",f"https://vip.dytt-hot.com/{i}.m3u8")] for i in (1,2,3)}
+        records = {i:editions.Entry(i+1, 8000000+i, 1440, 1440000, editions.digest(links[i+1]))
+                   for i in (1,2)}
+        cut = editions.Cut(SID,AID,2025,item.title,item.title,3,1440,records)
+        html = (f'<html><body><main><h1>{item.title}</h1><table>' +
+                ''.join(f'<tr><td>{key}</td><td>{value}</td></tr>' for key,value in
+                        [('地区','日本'),('年代','2025'),('语言','日语'),('类型','日韩动漫')]) +
+                '</table><ul class="dyttm3u8">' +
+                ''.join(f'<li><input name="copy_dyttm3u8[]" value="第{i}集${group[0][1]}">'
+                        f'<a title="第{i}集">第{i}集${group[0][1]}</a></li>' for i,group in links.items()) +
+                '</ul></main></body></html>')
+        with patch.dict(editions.CUTS, {("dytt",item.source):cut}), patch("kazumi.fetch") as fetch, \
+                patch("webview.decode") as decode, TemporaryDirectory() as tmp:
+            index.bind(self.db,cfg,item,self.row,links,{})
+            self.sql("""INSERT INTO anime_source(id,kind,name,slug,enabled,interval_minutes)
+                        VALUES ('ci-old','maccms','原线',%s,true,360)""",(slug,))
+            reviews = []
+            for i in (1,2):
+                url = f"https://previous.invalid/{i}.m3u8"
+                old = self.sql("""INSERT INTO playback_line(episode_id,provider,name,priority,manifest,quality)
+                    SELECT episode_id,'ci-old','旧线',1,%s,'HLS' FROM bangumi_chapter WHERE id=%s
+                    RETURNING id""",(url,8000000+i)).fetchone()[0]
+                reviews.append(repair.Review(SID,i,8000000+i,old,"ci-old",repair.fingerprint(url),
+                                             8000003-i,"a"*64,"dytt",item.source,i+1,"b"*64))
+            first = reviews[0]
+            with self.assertRaises(ValueError):
+                repair.fixed_line(self.db,first,lock=True)
+            with self.assertRaises(ValueError):
+                repair.inspect(self.db,first)
+            fetch.assert_not_called()
+            with patch("kazumi.fetch", side_effect=ValueError("来源 HTTP 429")):
+                with self.assertRaises(repair.webview.Blocked):
+                    repair.fixed_line(self.db,first)
+            for bad in (html.replace("日语","英语"), html.replace("3.m3u8","1.m3u8"),
+                        html.replace("2.m3u8","4.m3u8"), html.replace("vip.dytt-hot.com","localhost")):
+                fetch.return_value = bad
+                with self.assertRaises(ValueError):
+                    repair.fixed_line(self.db,first)
+            decode.assert_not_called()
+            fetch.reset_mock()
+            fetch.return_value = html
+            pages = {}
+            repair.fixed_line(self.db,first,pages=pages)
+            with self.db.transaction(force_rollback=True):
+                self.sql("UPDATE provider_item SET revision='v2' WHERE provider='dytt'")
+                with self.assertRaises(ValueError):
+                    repair.fixed_line(self.db,first,lock=True,pages=pages)
+            decode.return_value = dict(height=720,duration=1440,time=61,frames=50)
+            for r in reviews:
+                new, check = repair.swap(self.db,None,r,Path(tmp),lines_only=True,pages=pages)
+                self.assertEqual(self.sql("SELECT manifest FROM playable_line WHERE id=%s",
+                                          (new,)).fetchone(),(links[r.position][0][1],))
+                repair.check_rollback(self.db,Path(tmp)/f"{r.old_id}.after.json",check)
+                repair.rollback(self.db,Path(tmp)/f"{r.old_id}.after.json",check)
+                self.assertIsNotNone(self.sql("SELECT 1 FROM playable_line WHERE id=%s",(r.old_id,)).fetchone())
+            fetch.assert_called_once()
 
     def check_replacement(self, only):
         slug = f"bgm-{SID}"
@@ -475,15 +587,32 @@ class BindTest(unittest.TestCase):
             self.assertTrue(decode.call_args.kwargs["slow_retry"])
             self.assertEqual(live(),[new])
             path=folder/f"{old}.after.json"
+            repair.check_rollback(self.db,path,sha)
+            self.assertEqual(live(),[new])
+            with self.assertRaisesRegex(ValueError,"摘要不符"):
+                repair.check_rollback(self.db,path,"c"*64)
+            with self.assertRaisesRegex(ValueError,"回滚条件已改变"), self.db.transaction():
+                self.sql("UPDATE playback_line SET priority=priority+1 WHERE id=%s",(new,))
+                repair.check_rollback(self.db,path,sha)
+            with self.assertRaisesRegex(ValueError,"回滚条件已改变"), self.db.transaction():
+                self.sql("UPDATE anime_source SET enabled=false WHERE id=%s",(r.old_provider,))
+                repair.check_rollback(self.db,path,sha)
+            with self.assertRaisesRegex(ValueError,"回滚条件已改变"), self.db.transaction():
+                self.sql("UPDATE episode SET published=false WHERE id=(SELECT episode_id FROM playback_line WHERE id=%s)",(old,))
+                repair.check_rollback(self.db,path,sha)
             with self.assertRaises(ValueError):
                 repair.rollback(self.db,path,"c"*64)
             self.sql("UPDATE playback_line SET priority=priority+1 WHERE id=%s",(old,))
+            with self.assertRaisesRegex(ValueError,"回滚条件已改变"):
+                repair.check_rollback(self.db,path,sha)
             with self.assertRaises(ValueError):
                 repair.rollback(self.db,path,sha)
             self.assertEqual(live(),[new])
             self.sql("UPDATE playback_line SET priority=priority-1 WHERE id=%s",(old,))
             repair.rollback(self.db,path,sha)
             self.assertEqual(live(),[old])
+            with self.assertRaisesRegex(ValueError,"回滚条件已改变"):
+                repair.check_rollback(self.db,path,sha)
             with self.assertRaises(ValueError):
                 repair.rollback(self.db,path,sha)
 
