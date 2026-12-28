@@ -166,8 +166,8 @@ def timeout_last_manifest(browser):
         context.close()
 
 
-def paused_fallback(browser, mobile):
-    """暂停后拖到还没加载的分片。被拒转到另一路时，只有用户能继续播放。"""
+def paused_fallback(browser, mobile, *, stalled=False):
+    """暂停后拖到还没加载的分片。被拒或卡住时换线，只有用户能继续播放。"""
     context = browser.new_context(is_mobile=mobile, has_touch=mobile)
     try:
         page = context.new_page()
@@ -177,24 +177,31 @@ def paused_fallback(browser, mobile):
             page.goto(WEB + SHOW + "/1", wait_until="domcontentloaded")
             playing(page, 720)
         video = page.locator("video")
+        if stalled:
+            # 预加载卡住，但用户只是在暂停，超过一轮卡顿时限也不能换线。
+            video.evaluate("v => v.pause()")
+            page.wait_for_timeout(11000)
+            assert video.evaluate("v => v.paused && !v.seeking && v.videoHeight === 720")
         video.evaluate("""v => {
           v.muted = true;
           v.playbackRate = 1.25;
           v.pause();
           v.currentTime = 13;
         }""")
-        pending[0].fulfill(status=403)
+        if not stalled:
+            pending[0].fulfill(status=403)
         page.wait_for_function("""() => {
           const v = document.querySelector("video");
           return v && v.videoHeight === 480 && v.readyState >= 2 && !v.seeking;
-        }""", timeout=12000)
+        }""", timeout=15000 if stalled else 12000)
         expect(page.get_by_role("button", name="线路 2")).to_have_attribute("aria-pressed", "true")
         page.wait_for_timeout(650)
         assert video.evaluate("""v => v.paused && !v.played.length && Math.abs(v.currentTime - 13) < .15
           && v.muted && v.playbackRate === 1.25"""), "暂停时自动换线改变了播放状态或进度"
         video.evaluate("v => v.play()")
         playing(page, 480, 13)
-        assert len(pending) == 1
+        if not stalled:
+            assert len(pending) == 1
     finally:
         context.close()
 
@@ -248,6 +255,7 @@ if __name__ == "__main__":
             slow_and_offline(browser)
             paused_fallback(browser, False)
             paused_fallback(browser, True)
+            paused_fallback(browser, True, stalled=True)
             cold_manifest(browser, True)
             cold_manifest(browser, False)
             timeout_last_manifest(browser)

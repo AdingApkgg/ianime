@@ -173,7 +173,8 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
     };
     const stalled = setInterval(() => {
       if (retired || ended.current) return;
-      if (ready.current && el.paused) return progress();
+      // 暂停后拖动也要等目标帧。只有定位完成的普通暂停才停止卡顿计时。
+      if (ready.current && el.paused && !el.seeking) return progress();
       const limit = !ready.current ? (mp4 ? 20000 : budget.startup)
         : stream ? 14000 : mp4 ? 9000 : budget.stall;
       if (performance.now() - lastProgress > limit) fail();
