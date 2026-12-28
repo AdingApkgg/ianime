@@ -95,7 +95,7 @@ export function DownloadPanel({lines,title,episode,onDownload}:{
     {open&&<div className="download-box">
       <div className="between"><b>下载本集</b><button aria-label="关闭下载" onClick={()=>setOpen(false)}>{packing&&"收起"}<X size={15}/></button></div>
       <select aria-label="下载线路" disabled={waiting} value={index} onChange={e=>{setIndex(+e.target.value);setMessage("");setSource(undefined);}}>
-        {lines.map((l,i)=><option value={i} key={l.id}>{l.name} · {l.quality}</option>)}
+        {lines.map((l,i)=><option value={i} key={l.id}>{l.name} · {l.alternateCut ? "合辑" : l.quality}</option>)}
       </select>
       {mp4?<a href={href} target="_blank" rel="noreferrer" download={name+".mp4"}><Download size={16}/>下载 MP4</a>:<>
         {list?.variants&&<select aria-label="下载清晰度" disabled={waiting} value={variant} onChange={e=>setVariant(e.target.value)}>

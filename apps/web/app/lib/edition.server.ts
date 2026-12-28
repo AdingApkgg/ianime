@@ -103,10 +103,49 @@ function configuredTimings() {
 }
 const timings = configuredTimings();
 
-export function timedLines(slug: string, key: string, lines: Line[], index = timings): Line[] {
-  return lines.map(({timing: _, ...line}) => {
-    if (!index.size || line.quality !== "HLS" || line.asset_key) return line;
-    const timing = index.get(slug + "/" + key + "/" + sha(line.manifest));
+// 同一节目可能同时发行两篇版和三篇合辑。只在本话有已核对的整话时分开处理，
+// 不能从来源名称、列表位置或时长判断另一条是不是合辑。
+export function readAlternateCuts(raw: unknown) {
+  const cuts = new Map<string, {programs: Set<string>; alternates: Set<string>}>();
+  if (!Array.isArray(raw)) return cuts;
+  const seen = new Set<string>();
+  const valid = (v: unknown): v is string[] => Array.isArray(v) && v.length > 0 && v.length <= 32
+    && v.every(s => typeof s === "string" && /^[a-f0-9]{64}$/.test(s));
+  for (const row of raw) {
+    const {slug, key, programs, alternates} = row ?? {};
+    if (typeof slug !== "string" || !/^bgm-[1-9]\d*$/.test(slug) ||
+        typeof key !== "string" || !/^[1-9]\d*$/.test(key)) continue;
+    const id = slug + "/" + key;
+    if (seen.has(id)) { cuts.delete(id); continue; }
+    seen.add(id);
+    if (!valid(programs) || !valid(alternates) ||
+        new Set([...programs, ...alternates]).size !== programs.length + alternates.length) continue;
+    cuts.set(id, {programs: new Set(programs), alternates: new Set(alternates)});
+  }
+  return cuts;
+}
+
+function configuredCuts() {
+  const file = "./alternateCuts.json";
+  if (existsSync(file)) {
+    try { return readAlternateCuts(JSON.parse(readFileSync(file, "utf8"))); }
+    catch { console.warn("分集版本清单不可读，沿用原线路"); }
+  }
+  return readAlternateCuts([]);
+}
+const cuts = configuredCuts();
+
+export function timedLines(slug: string, key: string, lines: Line[], index = timings, variants = cuts): Line[] {
+  const id = slug + "/" + key;
+  const review = variants.get(id);
+  const entries = lines.map(line => (index.size || review) && line.quality === "HLS" && !line.asset_key
+    ? sha(line.manifest) : undefined);
+  const split = review && entries.some(entry => entry && review.programs.has(entry));
+  return lines.map(({timing: _, alternateCut: _alternate, ...line}, i) => {
+    const entry = entries[i];
+    if (!entry) return line;
+    if (split && review.alternates.has(entry)) return {...line, alternateCut: true};
+    const timing = index.get(id + "/" + entry);
     return timing ? {...line, timing} : line;
   });
 }

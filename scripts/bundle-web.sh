@@ -22,6 +22,9 @@ fi
 if [[ -n "${IANIME_TIMINGS:-}" ]]; then
   install -m 600 "$IANIME_TIMINGS" "$out/web/lineTimings.json"
 fi
+if [[ -n "${IANIME_ALTERNATE_CUTS:-}" ]]; then
+  install -m 600 "$IANIME_ALTERNATE_CUTS" "$out/web/alternateCuts.json"
+fi
 if [[ -n "${IANIME_COVERS:-}" ]]; then
   mkdir -p "$out/web/build/client/covers"
   find "$IANIME_COVERS" -maxdepth 1 -type f \( -name '*.jpg' -o -name '*.png' -o -name '*.webp' \) -exec cp -t "$out/web/build/client/covers" {} +

@@ -79,6 +79,7 @@ function preferred() {
 }
 
 export function recordLine(line: Line, failed: boolean) {
+  if (line.alternateCut) return;
   const host = hostFor(line);
   if (!host) return;
   const key = "ianime:failed-host:" + host;
@@ -102,7 +103,7 @@ export function nextLine(lines: Line[], tried: ReadonlySet<number> = new Set()) 
   let best = -1;
   let bestRank = Infinity;
   for (const [i, line] of lines.entries()) {
-    if (tried.has(i)) continue;
+    if (tried.has(i) || line.alternateCut) continue;
     const host = hostFor(line);
     // 跨站播放器需要点播，不能继承站内进度。所有可续播线路都失败后才切过去。
     let rank = line.quality === "EMBED" ? 5 : 1;

@@ -15,7 +15,7 @@ type Props = {
   episode: Episode;
   lines: Line[];
   onEnd: () => void;
-  onEmbedded?: (value: boolean) => void;
+  onMode?: (mode: "episode" | "alternate" | "embed") => void;
 };
 
 function sessionId() {
@@ -27,7 +27,7 @@ function sameFile(a: Line, b: Line) {
   return !!a.asset_key && a.asset_key === b.asset_key && a.byte_length === b.byte_length;
 }
 
-export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Props) {
+export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
   const [selected, setSelected] = useState(() => nextLine(lines));
   const [active, setActive] = useState(selected);
   const [attempt, setAttempt] = useState(0);
@@ -36,6 +36,9 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
   const [position] = useState(() => resumeAt(slug, episode.episode_key));
   const video = useRef<HTMLVideoElement>(null);
   const seek = useRef(position);
+  // 合辑的时间轴可能包含相邻集，进度只在当前播放页的这一条线路内有效。
+  const alternatePositions = useRef(new Map<number, number>());
+  const programPosition = useRef(position);
   const offset = useRef<Timeline | undefined>(undefined);
   const lastWrite = useRef(-1);
   const muted = useRef(false);
@@ -51,8 +54,8 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
   const [part, setPart] = useState(0);
   const external = embeddedSource(slug, episode.episode_key, line);
   const frame = external?.parts[part] ?? external;
-  const embedded = !!frame;
-  useEffect(() => { onEmbedded?.(embedded); }, [onEmbedded, embedded]);
+  const mode = frame ? "embed" : line.alternateCut ? "alternate" : "episode";
+  useEffect(() => { onMode?.(mode); }, [onMode, mode]);
   const stream = line.asset_key ? "/online/" + slug + "/" + episode.episode_key + "/" + line.id + "/" + sid + ".mp4" : "";
   const src = stream || line.manifest;
 
@@ -60,6 +63,11 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
     const player = video.current;
     if (!player || ended.current || !ready.current || player.currentTime <= 0) return;
     seek.current = programTime(player.currentTime, offset.current);
+    if (line.alternateCut) {
+      alternatePositions.current.set(line.id, seek.current);
+      return;
+    }
+    programPosition.current = seek.current;
     remember(slug, episode.episode_key, seek.current, false);
   }
 
@@ -78,6 +86,8 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
       seek.current = 0;
       playing.current = true;
     }
+    if (lines[index].alternateCut) seek.current = alternatePositions.current.get(lines[index].id) ?? 0;
+    else if (line.alternateCut) seek.current = programPosition.current;
     manual.current = !automatic;
     if (!automatic) tried.current.clear();
     ready.current = false;
@@ -139,7 +149,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
     };
     const mp4 = line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src));
     const budget = hlsBudgets(manual.current, lines.some((item, i) =>
-      item.quality !== "EMBED" && !tried.current.has(i) && i !== selected && item.manifest !== src));
+      !item.alternateCut && item.quality !== "EMBED" && !tried.current.has(i) && i !== selected && item.manifest !== src));
     const supported = mp4 || Hls.isSupported() || !!el.canPlayType("application/vnd.apple.mpegurl");
     const fail = () => {
       if (retired || switching.current || ended.current || el !== video.current) return;
@@ -210,7 +220,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
       el.removeEventListener("timeupdate", progress);
       el.removeEventListener("seeking", seeking);
       el.removeEventListener("playing", progress);
-      if (!ended.current && ready.current && el.currentTime > 0)
+      if (!line.alternateCut && !ended.current && ready.current && el.currentTime > 0)
         remember(slug, episode.episode_key, programTime(el.currentTime, offset.current), false);
       engine?.destroy();
       el.removeAttribute("src");
@@ -267,6 +277,11 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
               onEnded={event => {
                 if (switching.current || event.currentTarget !== video.current || ended.current) return;
                 ended.current = true;
+                if (line.alternateCut) {
+                  alternatePositions.current.delete(line.id);
+                  return;
+                }
+                programPosition.current = 0;
                 remember(slug, episode.episode_key, episode.duration_seconds, true);
                 onEnd();
               }}
@@ -275,7 +290,7 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
         </VideoPlayer>
       </I18nProvider>}
       {error && <div className="failed" role="alert">
-        <p>所有线路暂时不可用</p>
+        <p>{lines.some(item => item.alternateCut) ? "本集正篇暂时不可用" : "所有线路暂时不可用"}</p>
         <button className="primary" onClick={() => restart(nextLine(lines))}><RotateCcw size={16}/>重试</button>
       </div>}
     </div>
@@ -283,9 +298,13 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
       <span><Radio size={18}/> 播放线路</span>
       {lines.map((item, index) => <button key={item.id} aria-pressed={index === active}
         onClick={() => {if (index !== active || error) void choose(index);}}>
-        {item.name} <small>{item.quality === "EMBED" ? "嵌入" : item.quality}</small>
+        {item.name} <small>{item.alternateCut ? "合辑 · 手选" : item.quality === "EMBED" ? "嵌入" : item.quality}</small>
       </button>)}
     </div>
+    {line.alternateCut && <div className="embed-note">
+      <span>合辑的篇目顺序不同。进度只在本页保留，播完后停在本页。</span>
+      <button type="button" onClick={() => restart(nextLine(lines))}>返回正篇</button>
+    </div>}
     {frame && external && <div className="embed-note">
       {external.parts.length>1 && external.parts.map((piece,i)=>
         <button type="button" key={piece.src} aria-pressed={i===part} disabled={i===part}

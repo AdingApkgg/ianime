@@ -44,7 +44,8 @@ export default function Watch({loaderData}: Route.ComponentProps) {
   const {ready}=useAccount();
   const [mounted, setMounted] = useState(false);
   const [auto, setAuto] = useState(true);
-  const [embedded, setEmbedded] = useState(sources[0]?.quality === "EMBED");
+  const [mode, setMode] = useState<"episode" | "alternate" | "embed">(
+    sources[0]?.quality === "EMBED" ? "embed" : "episode");
   const [download,setDownload] = useState<DownloadState>("stopped");
   const [deferred,setDeferred] = useState<string>();
   const navigate = useNavigate();
@@ -76,13 +77,13 @@ export default function Watch({loaderData}: Route.ComponentProps) {
         <Suspense fallback={poster}>
           {mounted && ready ? <Player key={watchPath(series.slug, ep.episode_key)}
             episode={ep} slug={series.slug} lines={sources}
-            onEnd={onEnd} onEmbedded={setEmbedded}
+            onEnd={onEnd} onMode={setMode}
           /> : poster}
         </Suspense>
         <div className="between playback-steps">
           {previous ? <Link to={watchPath(series.slug,previous)}><SkipBack size={15}/>上一集</Link>
             : <span aria-disabled="true"><SkipBack size={15}/>上一集</span>}
-          {embedded ? <span>手动选集</span> :
+          {mode !== "episode" ? <span>手动选集</span> :
             <label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)} /> 自动连播</label>}
           {nextPath ? <Link to={nextPath}>下一集 <SkipForward size={15}/></Link>
             : pendingNext ? <ResolveButton episode={pendingNext} compact/>
@@ -95,7 +96,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
         </div>
         <EpisodeActions lines={sources} title={series.title} key={watchPath(series.slug,ep.episode_key)}
           slug={series.slug} episode={ep.episode_key} onDownload={setDownload}
-          embedded={embedded} packing={download==="packing"}/>
+          embedded={mode==="embed"} packing={download==="packing"}/>
         {external && <div className="official-links mt-3 flex flex-wrap items-center gap-2">
           <a className="secondary" href={external.href} target="_blank" rel="noopener noreferrer">
             官方外站 · {external.label} <ExternalLink size={14}/>

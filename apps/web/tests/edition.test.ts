@@ -1,6 +1,6 @@
 import {expect, test} from "bun:test";
 import {createHash} from "node:crypto";
-import {editionLines, editionPath, programEpisodes, readPrograms, readLineTimings, timedLines} from "../app/lib/edition.server";
+import {editionLines, editionPath, programEpisodes, readPrograms, readLineTimings, readAlternateCuts, timedLines} from "../app/lib/edition.server";
 import {nextLine, recordLine} from "../app/lib/line-health";
 import {timeline, programTime, sourceTime, verifiedTimeline} from "../app/lib/program-time";
 import {readList} from "../app/lib/archive";
@@ -9,6 +9,39 @@ const url = "https://vip.lz-cdn17.com/file/index.m3u8";
 const line = {id:1, name:"一", quality:"HLS", manifest:url};
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const path = "/media/editions/" + sha("bgm-18692/23/" + sha(url)) + ".m3u8";
+
+test("合辑仍可手选，主机偏好和正篇故障都不能把用户带到相邻集", () => {
+  const a = {...line, id: 2, manifest:"https://full-a.invalid/5.m3u8"};
+  const b = {...line, id: 3, manifest:"https://full-b.invalid/5.m3u8"};
+  const alt = {...line, manifest:"https://collection.invalid/5.m3u8"};
+  const row = {slug:"bgm-40388",key:"5",programs:[sha(a.manifest),sha(b.manifest)],alternates:[sha(alt.manifest)]};
+  const cuts = readAlternateCuts([row]);
+  const mark = (all: typeof line[], slug=row.slug, key=row.key) => timedLines(slug,key,all,new Map(),cuts);
+  const lines = mark([alt,a,b]);
+  expect(lines).toEqual([{...alt,alternateCut:true},a,b]);
+  recordLine(alt,false);
+  expect(nextLine(lines)).toBe(1);
+  expect(nextLine(lines,new Set([1]))).toBe(2);
+  expect(nextLine(lines,new Set([1,2]))).toBe(-1);
+  recordLine(b,false);
+  recordLine(lines[0],false);
+  expect(nextLine(lines)).toBe(2);
+  expect(mark([alt,b])[0].alternateCut).toBeTrue();
+  expect(mark([alt])).toEqual([alt]);
+  expect(mark([alt,a],"bgm-123")).toEqual([alt,a]);
+  expect(mark([alt,a],row.slug,"6")).toEqual([alt,a]);
+  expect(mark([alt,{...a,manifest:a.manifest+"?new"}])[0].alternateCut).toBeUndefined();
+  expect(mark([{...alt,manifest:alt.manifest+"?new"},a])[0].alternateCut).toBeUndefined();
+  expect(mark([alt,{...a,quality:"EMBED"}])[0].alternateCut).toBeUndefined();
+  expect(timedLines(row.slug,row.key,[{...alt,alternateCut:true}],new Map(),cuts)).toEqual([alt]);
+});
+
+test("冲突、空表或重复的版本清单不改变分集", () => {
+  const row = {slug:"bgm-40388",key:"7",programs:[sha("a")],alternates:[sha("b")]};
+  for (const raw of [null,{},[row,row], [row,{...row,programs:[]}], [{...row,programs:[]}],
+    [{...row,alternates:row.programs}], [{...row,alternates:[url]}], [{...row,key:"07"}],
+    [{...row,programs:[sha("a"),sha("a")]}]]) expect(readAlternateCuts(raw).size).toBe(0);
+});
 test("同一话的两个发行版在不同位置断开，换线和续播保留旧进度", () => {
   const parts = [[0,10000,0],[10000,9000,1],[19000,11000,1],[30000,10000,2]];
   const row = {slug:"bgm-2166",key:"302",entry:sha(url),parts,cuts:[[10000,-25760],[30000,8000]]};
