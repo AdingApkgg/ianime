@@ -9,7 +9,7 @@ from chapter_editions import CUTS, TRACKS, Cut, Entry, Pair, Story, digest, medi
 import episode_match
 import online_sources
 import webview
-from chapter_editions import position_tracks
+from chapter_editions import additional_editions, position_tracks
 
 
 class EditionsTest(unittest.TestCase):
@@ -24,6 +24,66 @@ class EditionsTest(unittest.TestCase):
         self.cfg = dict(binding=("sample", "99"), series=self.row["series"], chapter=self.cut.reference(1),
                         source_numbers={"正片": 3}, source_title="小镇 TV", edition=asdict(self.entry))
         self.ep = dict(number=1, duration=1140, links=self.links[3])
+
+    def addition(self, *episodes):
+        return dict(provider="sample", external="99", subject=98001, anilist=123, year=2024,
+                    total=4, title="小镇", source_title="小镇 TV", episodes=list(episodes))
+
+    def test_addition_only_changes_the_reviewed_cut_and_keeps_program_duration(self):
+        key = self.cfg["binding"]
+        series = {key: self.cut, ("other", "1"): self.cut}
+        row = [2, 1, 91002, 1080137, digest(self.links[1]), 1500]
+        added = additional_editions([self.addition(row)], series)
+        cut = added[key]
+        self.assertEqual(series[key], self.cut)
+        self.assertEqual(added["other", "1"], self.cut)
+        self.assertEqual(set(self.cut.entries), {1})
+        self.assertIs(cut.entries[1], self.entry)
+        self.assertEqual(cut.playback_seconds, {2: 1080})
+        self.assertEqual(cut.previous_seconds(2), 1500)
+        refs = {n: cut.reference(n) for n in cut.entries}
+        self.assertEqual(cut.align(self.row, self.item, self.links, refs),
+                         {1: self.links[3], 2: self.links[1]})
+        cfg = dict(self.cfg, edition=asdict(cut.entries[2]), chapter=refs[2], source_numbers={"正片": 1})
+        ep = dict(number=2, duration=1500, links=self.links[1],
+                  lines=[dict(manifest=self.links[1][0][1])])
+        proof = dict(episode=2, duration=1080.137, road="正片")
+        with patch.dict(CUTS, added):
+            self.assertEqual(episode_match.check_episode(cfg, ep), 1500)
+            self.assertEqual(probe_seconds(cfg, ep, proof), 1080)
+            with self.assertRaises(ValueError):
+                probe_seconds(cfg, ep, dict(proof, duration=1082))
+            with self.assertRaises(ValueError):
+                probe_seconds(cfg, dict(ep, links=self.links[2]), proof)
+            with self.assertRaises(ValueError):
+                probe_seconds(dict(cfg, source_numbers={"正片": 2}), ep, proof)
+            with self.assertRaises(ValueError):
+                probe_seconds(dict(cfg, chapter=refs[1]), ep, proof)
+            with self.assertRaises(ValueError):
+                episode_match.check_episode(dict(cfg, binding=("unreviewed", "1")), ep)
+
+    def test_no_overwrite_or_reuse_of_an_existing_episode_or_split_position(self):
+        key = self.cfg["binding"]
+        row = [2, 1, 91002, 1080137, digest(self.links[1]), 1500]
+        entry = self.addition(row)
+        for field, value in (("external", "new"), ("subject", 1), ("total", 3),
+                             ("anilist", 2), ("year", 2020), ("source_title", "另一季")):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                additional_editions([dict(entry, **{field: value})], {key: self.cut})
+        for index, bad in ((0, 1), (1, 3), (1, True), (1, 5), (2, 91001), (3, 0),
+                           (4, self.entry.signature), (4, "wrong"), (5, True)):
+            broken = row.copy()
+            broken[index] = bad
+            with self.subTest(index=index, value=bad), self.assertRaises(ValueError):
+                additional_editions([self.addition(broken)], {key: self.cut})
+        for batch in ([entry, entry], [self.addition(row, row)], [self.addition()]):
+            with self.subTest(batch=batch), self.assertRaises(ValueError):
+                additional_editions(batch, {key: self.cut})
+        split = Pair(((3, 501000, "a"*64), (4, 579000, "b"*64)), "c"*64)
+        series = {key: replace(self.cut, pairs={1: split})}
+        with self.assertRaises(ValueError):
+            additional_editions([self.addition([2, 4, *row[2:]])], series)
+        self.assertEqual(additional_editions([entry], series)[key].pairs, {1: split})
 
     def test_only_the_reviewed_position(self):
         refs = {1: self.cut.reference(1)}

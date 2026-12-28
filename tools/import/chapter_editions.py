@@ -327,6 +327,51 @@ def position_tracks(records, tracks):
     return result
 
 
+def additional_editions(records, cuts):
+    """给已有完整发行表补入复核过的单入口。整表身份、原有分篇和站内时长保持不变。"""
+    result = dict(cuts)
+    seen = set()
+    if not isinstance(records, list):
+        raise ValueError("补充分集表须为数组")
+    for row in records:
+        key = row["provider"], row["external"]
+        if key in seen or key not in cuts or not row["episodes"]:
+            raise ValueError("来源版本未登记或重复")
+        seen.add(key)
+        cut = cuts[key]
+        for field in ("subject", "anilist", "year", "title", "source_title", "total"):
+            expected = getattr(cut, field)
+            if type(row[field]) is not type(expected) or row[field] != expected:
+                raise ValueError("补充记录与发行版本不符")
+        entries = dict(cut.entries)
+        durations = dict(cut.playback_seconds)
+        positions = {v.position for v in entries.values()}
+        chapters = {v.chapter for v in entries.values()}
+        signatures = {v.signature for v in entries.values()}
+        for pair in cut.pairs.values():
+            for pos, _, signature in pair.sources:
+                positions.add(pos)
+                signatures.add(signature)
+        for n, pos, chapter, measured, signature, seconds in row["episodes"]:
+            if (not all(type(x) is int and x > 0 for x in (n, pos, chapter, measured, seconds))
+                    or pos > cut.total or not 1000 <= measured <= 86400000 or seconds > 86400
+                    or not isinstance(signature, str) or not re.fullmatch("[0-9a-f]{64}", signature)):
+                raise ValueError("补充分集字段无效")
+            if (n in entries or pos in positions or chapter in chapters or signature in signatures):
+                raise ValueError("补充记录重复占用正篇、来源位置、章节或入口")
+            positions.add(pos)
+            chapters.add(chapter)
+            signatures.add(signature)
+            entries[n] = Entry(pos, chapter, seconds, measured, signature, seconds)
+            durations[n] = round(measured / 1000)
+        result[key] = replace(cut, entries=entries, playback_seconds=durations)
+    return result
+
+
+_additions = Path(__file__).with_name("chapter_additions.local.json")
+if _additions.is_file():
+    CUTS = additional_editions(json.loads(_additions.read_bytes()), CUTS)
+
 _positions = Path(__file__).with_name("chapter_positions.local.json")
 if _positions.is_file():
     TRACKS = position_tracks(json.loads(_positions.read_bytes()), TRACKS)
