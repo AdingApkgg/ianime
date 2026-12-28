@@ -135,6 +135,42 @@ function configuredCuts() {
 }
 const cuts = configuredCuts();
 
+// 仅针对已逐话复核、当前只剩一个旧入口的分集。新入口或新正篇到来后不沿用旧提示。
+export function readEpisodeWarnings(raw: unknown) {
+  const warnings = new Map<string, {entry:string; note:string}>();
+  if (!Array.isArray(raw)) return warnings;
+  const seen = new Set<string>();
+  for (const row of raw) {
+    const {slug, key, entry, note} = row ?? {};
+    if (typeof slug !== "string" || !/^bgm-[1-9]\d*$/.test(slug) ||
+        typeof key !== "string" || !/^[1-9]\d*$/.test(key)) continue;
+    const id = slug+"/"+key;
+    if (seen.has(id)) { warnings.delete(id); continue; }
+    seen.add(id);
+    if (typeof entry !== "string" || !/^[a-f0-9]{64}$/.test(entry) ||
+        typeof note !== "string" || !note.trim() || note.length > 120) continue;
+    warnings.set(id,{entry,note:note.trim()});
+  }
+  return warnings;
+}
+
+function configuredWarnings() {
+  const file = "./episodeWarnings.json";
+  if (existsSync(file)) {
+    try { return readEpisodeWarnings(JSON.parse(readFileSync(file, "utf8"))); }
+    catch { console.warn("错集提示表不可读，沿用原线路"); }
+  }
+  return readEpisodeWarnings([]);
+}
+const warnings = configuredWarnings();
+
+export function episodeWarning(slug: string, key: string, lines: Line[], index = warnings) {
+  const row = index.get(slug+"/"+key);
+  if (!row || lines.length !== 1) return null;
+  const line = lines[0];
+  return line.quality === "HLS" && !line.asset_key && sha(line.manifest) === row.entry ? row.note : null;
+}
+
 export function timedLines(slug: string, key: string, lines: Line[], index = timings, variants = cuts): Line[] {
   const id = slug + "/" + key;
   const review = variants.get(id);

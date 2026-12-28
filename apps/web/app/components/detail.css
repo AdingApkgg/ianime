@@ -87,6 +87,12 @@
   white-space:normal; text-align:center; line-height:1.45;
 }
 .watch-grid .official-links .secondary svg { flex:none; }
+.anime-watch .episode-warning {
+  margin-bottom:14px; padding:14px 16px; line-height:1.65; font-size:14px;
+  border:1px solid #ff93b83b; border-radius:14px; background:#ed4f8512; overflow-wrap:anywhere;
+}
+.anime-watch .episode-warning strong { color:#ffa2c2; }
+.anime-watch .episode-warning small { flex:1 1 16rem; color:#d7d6e2; font-size:13px; }
 .anime-watch .sources button { overflow-wrap:anywhere; min-width:0; max-width:100%; }
 .anime-watch img.screen { object-fit:contain; }
 .anime-watch .playback-steps { padding-block:14px; border-bottom:1px solid #ffffff12; }

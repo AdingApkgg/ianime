@@ -34,13 +34,35 @@ test("分集外站同时匹配作品、年份、正篇号和已核定的合辑�
   const timed=all.filter(item=>item?.href.startsWith("https://www.youtube.com/"));
   expect(timed).toHaveLength(29);
   expect(new Set(timed.map(item=>item?.href)).size).toBe(29);
-  expect(all.filter(Boolean)).toHaveLength(30);
-  for (const key of ["", "03", "3.0", "SP3", "15", "36", "55", "62", "66", "183"]) {
+  expect(get("66")?.href).toStartWith("https://www.primevideo.com/-/zh/detail/0JX2R1S6ZS54XGPW4OZN9TSPS0");
+  expect(get("66")?.note).toMatch(/第 5 话.*第 6 话/);
+  expect(all.filter(Boolean)).toHaveLength(31);
+  for (const key of ["", "03", "3.0", "SP3", "15", "36", "55", "62", "066", "183"]) {
     expect(get(key)).toBeNull();
   }
   for (const change of [{slug:"bgm-4038"},{year:2015},{id:4038}]) {
     expect(officialEpisode({...row,...change},"3")).toBeNull();
+    expect(officialEpisode({...row,...change},"66")).toBeNull();
     expect(officialEpisode({...row,...change},"93")).toBeNull();
+  }
+});
+
+test("乌龙派出所的 Hami 话号独立核对，不能跨平台套用或推算邻集", () => {
+  const row = {id:2166, year:1996, slug:"bgm-2166"};
+  for (const [key, number, product] of [
+    ["189",186,141640],["263",260,143003],["281",278,143014],["335",344,143843],
+  ] as const) {
+    const page = officialEpisode(row,key);
+    expect(page?.label).toBe("Hami Video · 第 "+number+" 话");
+    expect(page?.href).toBe("https://hamivideo.hinet.net/product/"+product+".do?cs=2");
+    expect(page?.note).toContain("本站第 "+key+" 话");
+    for (const change of [{slug:"bgm-2167"},{year:2016},{id:2167}]) {
+      expect(officialEpisode({...row,...change},key)).toBeNull();
+    }
+  }
+  expect(officialEpisode(row,"335")?.note).toContain("阿两小顽童");
+  for (const key of ["186","188","190","260","262","278","280","332","334","336","344","0335","335.0"]) {
+    expect(officialEpisode(row,key)).toBeNull();
   }
 });
 

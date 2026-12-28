@@ -1,6 +1,6 @@
 import {expect, test} from "bun:test";
 import {createHash} from "node:crypto";
-import {editionLines, editionPath, programEpisodes, readPrograms, readLineTimings, readAlternateCuts, timedLines} from "../app/lib/edition.server";
+import {editionLines, editionPath, episodeWarning, programEpisodes, readEpisodeWarnings, readPrograms, readLineTimings, readAlternateCuts, timedLines} from "../app/lib/edition.server";
 import {nextLine, recordLine} from "../app/lib/line-health";
 import {timeline, programTime, sourceTime, verifiedTimeline} from "../app/lib/program-time";
 import {readList} from "../app/lib/archive";
@@ -9,6 +9,25 @@ const url = "https://vip.lz-cdn17.com/file/index.m3u8";
 const line = {id:1, name:"一", quality:"HLS", manifest:url};
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const path = "/media/editions/" + sha("bgm-18692/23/" + sha(url)) + ".m3u8";
+
+test("旧线警示只限已核实的单入口，不能跟着源名称或编号迁移", () => {
+  const row = {slug:"bgm-2166", key:"189", entry:sha(url), note:"旧版是第 190 话。"};
+  const rules = readEpisodeWarnings([row]);
+  const notice = (lines:typeof line[]) => episodeWarning(row.slug, row.key, lines, rules);
+  expect(notice([line])).toBe(row.note);
+  expect(notice([{...line,name:"另一名称"}])).toBe(row.note);
+  expect(episodeWarning(row.slug,"190",[line],rules)).toBeNull();
+  expect(episodeWarning("bgm-40388",row.key,[line],rules)).toBeNull();
+  expect(notice([])).toBeNull();
+  expect(notice([line,{...line,id:2,manifest:url+"?updated"}])).toBeNull();
+  expect(notice([{...line,manifest:url+"?updated"}])).toBeNull();
+  expect(notice([{...line,quality:"EMBED"}])).toBeNull();
+  expect(episodeWarning(row.slug,row.key,[{...line,asset_key:"file"}],rules)).toBeNull();
+  for (const bad of [null,{},[row,row],[row,{...row,note:""}],[{...row,entry:url}],
+    [{...row,slug:"other"}],[{...row,key:"0189"}],[{...row,note:" "}],[{...row,note:"x".repeat(121)}]]) {
+    expect(readEpisodeWarnings(bad).size).toBe(0);
+  }
+});
 
 test("合辑仍可手选，主机偏好和正篇故障都不能把用户带到相邻集", () => {
   const a = {...line, id: 2, manifest:"https://full-a.invalid/5.m3u8"};

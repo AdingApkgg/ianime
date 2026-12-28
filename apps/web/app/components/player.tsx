@@ -14,6 +14,7 @@ type Props = {
   slug: string;
   episode: Episode;
   lines: Line[];
+  manualOnly?: boolean;
   onEnd: () => void;
   onMode?: (mode: "episode" | "alternate" | "embed") => void;
 };
@@ -27,13 +28,13 @@ function sameFile(a: Line, b: Line) {
   return !!a.asset_key && a.asset_key === b.asset_key && a.byte_length === b.byte_length;
 }
 
-export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
+export default function Player({ slug, episode, lines, manualOnly = false, onEnd, onMode }: Props) {
   const [selected, setSelected] = useState(() => nextLine(lines));
   const [active, setActive] = useState(selected);
   const [attempt, setAttempt] = useState(0);
   const [sid, setSid] = useState(sessionId);
   const [error, setError] = useState(false);
-  const [position] = useState(() => resumeAt(slug, episode.episode_key));
+  const [position] = useState(() => manualOnly ? 0 : resumeAt(slug, episode.episode_key));
   const video = useRef<HTMLVideoElement>(null);
   const seek = useRef(position);
   // 合辑的时间轴可能包含相邻集，进度只在当前播放页的这一条线路内有效。
@@ -43,7 +44,7 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
   const lastWrite = useRef(-1);
   const muted = useRef(false);
   const rate = useRef(1);
-  const playing = useRef(true);
+  const playing = useRef(!manualOnly);
   const ready = useRef(false);
   const ended = useRef(false);
   const switching = useRef(false);
@@ -54,7 +55,7 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
   const [part, setPart] = useState(0);
   const external = embeddedSource(slug, episode.episode_key, line);
   const frame = external?.parts[part] ?? external;
-  const mode = frame ? "embed" : line.alternateCut ? "alternate" : "episode";
+  const mode = frame ? "embed" : line.alternateCut || manualOnly ? "alternate" : "episode";
   useEffect(() => { onMode?.(mode); }, [onMode, mode]);
   const stream = line.asset_key ? "/online/" + slug + "/" + episode.episode_key + "/" + line.id + "/" + sid + ".mp4" : "";
   const src = stream || line.manifest;
@@ -63,7 +64,7 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
     const player = video.current;
     if (!player || ended.current || !ready.current || player.currentTime <= 0) return;
     seek.current = programTime(player.currentTime, offset.current);
-    if (line.alternateCut) {
+    if (line.alternateCut || manualOnly) {
       alternatePositions.current.set(line.id, seek.current);
       return;
     }
@@ -156,7 +157,7 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
       retired = true;
       switching.current = true;
       choice.current++;
-      if (supported) recordLine(line, true);
+      if (supported && !manualOnly) recordLine(line, true);
       // 字节流内部已尝试同文件镜像。异构线路只能按时间点恢复，逐条尝试一次。
       lines.forEach((l,i) => {
         if (i === selected || sameFile(l, line) || (!stream && l.manifest === src)) tried.current.add(i);
@@ -190,9 +191,11 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
       // 与采集器的解码检查保持一致。部分浏览器声明原生支持 HLS，却无法播放跨域分片。
       // 清单请求遭到拒绝时可能只收到非致命网络错误。让本集的换线逻辑统一控制次数。
       const defaults = Hls.DefaultConfig;
+      const resume = seek.current;
+      const startPosition = resume > 0 && resume < episode.duration_seconds ? resume : -1;
       engine = new Hls({
-        // 续播和换线从目标分片开始，避免先请求片头再丢弃。
-        startPosition: seek.current > 0 && seek.current < episode.duration_seconds ? seek.current : -1,
+        startPosition,
+        autoStartLoad: resume <= 0,
         manifestLoadPolicy: manifestPolicy(budget),
         playlistLoadPolicy: withoutForbiddenRetry(defaults.playlistLoadPolicy),
         fragLoadPolicy: withoutForbiddenRetry(defaults.fragLoadPolicy),
@@ -201,12 +204,27 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
       engine.on(Hls.Events.ERROR, (_, data) => {
         if (switchOnError(data.fatal, data.details, ready.current, data)) fail();
       });
-      engine.on(Hls.Events.LEVEL_LOADED, (_, data) => {
-        if (retired || el !== video.current) return;
-        const { live, fragments } = data.details;
+      const setTimeline = ({live, fragments, totalduration}: NonNullable<Hls["levels"][number]["details"]>) => {
         offset.current = live ? undefined : line.timing
           ? verifiedTimeline(line.timing, fragments)
           : timeline(slug, episode.episode_key, src, fragments);
+        return offset.current ? sourceTime(resume, offset.current, totalduration) : startPosition;
+      };
+      let waitingForLevel = false;
+      // 单层清单在 MANIFEST_PARSED 时就能选片，等 loadedmetadata 会先下载原时间的分片。
+      if (resume > 0) engine.once(Hls.Events.MANIFEST_PARSED, (_, data) => {
+        if (retired || el !== video.current) return;
+        const details = data.levels[data.firstLevel]?.details;
+        waitingForLevel = !details;
+        engine?.startLoad(details ? setTimeline(details) : startPosition);
+      });
+      // 主清单要等变体分片表。只校正首次定位，后续刷新或切码率不能跳回旧进度。
+      engine.on(Hls.Events.LEVEL_UPDATED, (_, data) => {
+        if (retired || el !== video.current) return;
+        const target = setTimeline(data.details);
+        if (!waitingForLevel) return;
+        waitingForLevel = false;
+        if (!ready.current && target !== startPosition) engine?.startLoad(target);
       });
       engine.attachMedia(el);
       engine.loadSource(src);
@@ -257,7 +275,7 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
               }}
               onPlaying={event => {
                 if (switching.current || event.currentTarget !== video.current) return;
-                recordLine(line, false);
+                if (!manualOnly) recordLine(line, false);
                 setError(false);
                 ended.current = false;
               }}
@@ -278,7 +296,7 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
               onEnded={event => {
                 if (switching.current || event.currentTarget !== video.current || ended.current) return;
                 ended.current = true;
-                if (line.alternateCut) {
+                if (line.alternateCut || manualOnly) {
                   alternatePositions.current.delete(line.id);
                   return;
                 }
@@ -299,7 +317,7 @@ export default function Player({ slug, episode, lines, onEnd, onMode }: Props) {
       <span><Radio size={18}/> 播放线路</span>
       {lines.map((item, index) => <button key={item.id} aria-pressed={index === active}
         onClick={() => {if (index !== active || error) void choose(index);}}>
-        {item.name} <small>{item.alternateCut ? "合辑 · 手选" : item.quality === "EMBED" ? "嵌入" : item.quality}</small>
+        {item.name} <small>{manualOnly ? "错集 · 手选" : item.alternateCut ? "合辑 · 手选" : item.quality === "EMBED" ? "嵌入" : item.quality}</small>
       </button>)}
     </div>
     {line.alternateCut && <div className="embed-note">

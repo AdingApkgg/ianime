@@ -54,8 +54,29 @@ const museFamily = [
   ["PdSc3yEb3qU", [[60,61,0],[61,62,1141],[63,64,3426],[64,65,4570],[65,66,5713]]],
 ] as const;
 
+// 只认这家平台自己的分集。其他台配发行版把《阿两小顽童》排在 332，Hami 的 332 是采草莓。
+const hamiPolice = [
+  ["189",186,141640,"年终奖金争夺战 5"],
+  ["263",260,143003,"节能屋大赛"],
+  ["281",278,143014,"大原所长迷上电玩"],
+  ["335",344,143843,"阿两小顽童"],
+] as const;
+
 export function officialEpisode(row: {id:number; year:number; slug:string}, key:string) {
+  if (row.id===2166 && row.year===1996 && row.slug==="bgm-2166") {
+    const item = hamiPolice.find(([episode])=>episode===key);
+    return item ? {
+      label:"Hami Video · 第 "+item[1]+" 话",
+      note:"《"+item[3]+"》对应本站第 "+key+" 话。地区和订阅要求以平台为准。",
+      href:"https://hamivideo.hinet.net/product/"+item[2]+".do?cs=2",
+    } : null;
+  }
   if (row.id!==40388 || row.year!==2002 || row.slug!=="bgm-40388") return null;
+  if (key==="66") return {
+    label:"Prime Video · 精选集目录",
+    note:"上篇《原始时代》见精选第 5 话，下篇《热情的红玫瑰》见第 6 话。部分地区无法观看。",
+    href:"https://www.primevideo.com/-/zh/detail/0JX2R1S6ZS54XGPW4OZN9TSPS0?tr=jp",
+  };
   if (key==="93") return {
     label:"Apple TV 日本 · 第 183 话",
     note:"本集正篇，另列的 SP3 不在其中。观看条件以日本区页面为准。",
