@@ -15,7 +15,7 @@ export function EpisodeActions({slug,episode,lines,title,onDownload,embedded,pac
   const {ready}=useAccount();
   const path=watchPath(slug,episode);
   const lib=useLibrary();
-  const direct=lines.filter(line=>line.quality!=="EMBED");
+  const direct=lines.filter(line=>line.quality!=="EMBED" && !line.wrongEpisode);
   const [copied,setCopied]=useState(false);
   const [address,setAddress]=useState("");
   const favorite=lib.favorites.includes(path), liked=lib.likes.includes(path);

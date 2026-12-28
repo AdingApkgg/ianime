@@ -1,12 +1,18 @@
 import entries from "../../../../tools/import/embedded_players.json";
 import backups from "../../../../tools/import/embedded_backups.json";
+import programs from "../../../../tools/import/embedded_programs.json";
 import type {Line} from "./library";
 
 type Frame = {src:string;origin:string};
 type Playback = Frame & {parts:Frame[]};
 
+// 整话也用已验过的 CID 固定内容。P 号只用于打开原投稿，不能按日版集号计算。
+const groups = [...backups, ...programs.map(({subject,id,episode,part,cid,seconds}) => ({
+  subject, id, episodes:[{episode, parts:[[part,cid,seconds]]}],
+}))];
+
 function backup(slug:string,key:string): Frame[] {
-  for (const group of backups) {
+  for (const group of groups) {
     if (slug!=="bgm-"+group.subject || !/^BV[0-9A-Za-z]{10}$/.test(group.id)) continue;
     const entry = group.episodes.find(e=>key===String(e.episode));
     if (!entry) continue;

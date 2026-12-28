@@ -29,6 +29,26 @@ test("旧线警示只限已核实的单入口，不能跟着源名称或编号�
   }
 });
 
+test("补回正篇后旧错集仍只可手选，正篇下架后恢复整页警示", () => {
+  const row = {slug:"bgm-2166",key:"189",entry:sha(url),note:"旧版是第 190 话。"};
+  const rules = readEpisodeWarnings([row]);
+  const mark = (lines: typeof line[]) => timedLines(row.slug,row.key,lines,new Map(),new Map(),rules);
+  const clip = {...line,id:2,quality:"EMBED",manifest:"https://player.invalid/program"};
+  const both = mark([line,clip]);
+  expect(both[0]).toEqual({...line,alternateCut:true,wrongEpisode:row.note});
+  expect(both[1]).toEqual(clip);
+  expect(episodeWarning(row.slug,row.key,both,rules)).toBeNull();
+  expect(nextLine(both)).toBe(1);
+  expect(nextLine(both,new Set([1]))).toBe(-1);
+  expect(nextLine(mark([clip,line]))).toBe(0);
+  const alone = mark([line]);
+  expect(alone[0].alternateCut).toBeUndefined();
+  expect(episodeWarning(row.slug,row.key,alone,rules)).toBe(row.note);
+  expect(episodeWarning(row.slug,row.key,mark([line,{...line,id:2}]),rules)).toBe(row.note);
+  expect(mark([{...line,manifest:url+"?new"},clip])[0].wrongEpisode).toBeUndefined();
+  expect(timedLines(row.slug,"190",both,new Map(),new Map(),rules)).toEqual([line,clip]);
+});
+
 test("合辑仍可手选，主机偏好和正篇故障都不能把用户带到相邻集", () => {
   const a = {...line, id: 2, manifest:"https://full-a.invalid/5.m3u8"};
   const b = {...line, id: 3, manifest:"https://full-b.invalid/5.m3u8"};

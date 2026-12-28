@@ -135,7 +135,7 @@ function configuredCuts() {
 }
 const cuts = configuredCuts();
 
-// 仅针对已逐话复核、当前只剩一个旧入口的分集。新入口或新正篇到来后不沿用旧提示。
+// 错集记录固定在具体入口。补到正篇后，只保留旧入口本身的手选提示。
 export function readEpisodeWarnings(raw: unknown) {
   const warnings = new Map<string, {entry:string; note:string}>();
   if (!Array.isArray(raw)) return warnings;
@@ -166,20 +166,28 @@ const warnings = configuredWarnings();
 
 export function episodeWarning(slug: string, key: string, lines: Line[], index = warnings) {
   const row = index.get(slug+"/"+key);
-  if (!row || lines.length !== 1) return null;
-  const line = lines[0];
-  return line.quality === "HLS" && !line.asset_key && sha(line.manifest) === row.entry ? row.note : null;
+  if (!row || !lines.length) return null;
+  return lines.every(line => line.quality === "HLS" && !line.asset_key && sha(line.manifest) === row.entry)
+    ? row.note : null;
 }
 
-export function timedLines(slug: string, key: string, lines: Line[], index = timings, variants = cuts): Line[] {
+export function timedLines(slug: string, key: string, lines: Line[], index = timings, variants = cuts,
+                           notices = warnings): Line[] {
   const id = slug + "/" + key;
   const review = variants.get(id);
-  const entries = lines.map(line => (index.size || review) && line.quality === "HLS" && !line.asset_key
+  const wrong = notices.get(id);
+  const entries = lines.map(line => (index.size || review || wrong) && line.quality === "HLS" && !line.asset_key
     ? sha(line.manifest) : undefined);
   const split = review && entries.some(entry => entry && review.programs.has(entry));
-  return lines.map(({timing: _, alternateCut: _alternate, ...line}, i) => {
+  // 唯一旧线沿用整页警告。另有可选正篇时，旧线不能抢在嵌入播放器前面或参与失败切换。
+  const replacement = wrong && entries.some(entry => entry !== wrong.entry &&
+    !(entry && split && review.alternates.has(entry)));
+  return lines.map(({timing: _, alternateCut: _alternate, wrongEpisode: _wrong, ...line}, i) => {
     const entry = entries[i];
     if (!entry) return line;
+    if (wrong && entry === wrong.entry) return replacement
+      ? {...line, alternateCut:true, wrongEpisode:wrong.note}
+      : {...line, wrongEpisode:wrong.note};
     if (split && review.alternates.has(entry)) return {...line, alternateCut: true};
     const timing = index.get(id + "/" + entry);
     return timing ? {...line, timing} : line;

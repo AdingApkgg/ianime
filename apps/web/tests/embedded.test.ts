@@ -48,6 +48,25 @@ test("合集按固定 CID 和话号约束，保留同一集的直连主线", () 
   ]) expect(usableLines("bgm-18692","23",[hls,{...clip,...diff}])).toEqual([hls]);
 });
 
+test("跨发行版的整话锁定原稿件、分 P 和 CID，不能沿用站内集号", () => {
+  const cases = [
+    [189,"BV1pW411H7hb",8,32722587], [263,"BV1Bt411k77F",62,68312991],
+    [281,"BV1Bt411k77F",80,68314889], [335,"BV1Gx411e7Pn",334,18740867],
+  ] as const;
+  for (const [n,id,p,cid] of cases) {
+    const origin = "https://www.bilibili.com/video/"+id+"/?p="+p;
+    const manifest = "https://player.bilibili.com/player.html?bvid="+id+"&cid="+cid+"&p="+p+"&autoplay=0&danmaku=0";
+    const entry = {...first,origin,manifest};
+    expect(embeddedSource("bgm-2166",String(n),entry)?.src).toBe(manifest);
+    expect(embeddedSource("bgm-2166",String(p),entry)).toBeUndefined();
+    expect(embeddedSource("bgm-40388",String(n),entry)).toBeUndefined();
+    for (const diff of [{origin:origin+"0"},{manifest:manifest.replace(String(cid),String(cid+1))},
+      {manifest:manifest.replace("&p="+p,"&p="+n)},{manifest:manifest.replace("&cid="+cid,"")}]) {
+      expect(usableLines("bgm-2166",String(n),[hls,{...entry,...diff}])).toEqual([hls]);
+    }
+  }
+});
+
 test("分篇共用一条线路，只能从已核定的前篇进入", () => {
   const part = (p:number, cid:number) => ({
     src:`https://player.bilibili.com/player.html?bvid=BV1St411X7QL&cid=${cid}&p=${p}&autoplay=0&danmaku=0`,

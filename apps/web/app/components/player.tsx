@@ -89,6 +89,7 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
     }
     if (lines[index].alternateCut) seek.current = alternatePositions.current.get(lines[index].id) ?? 0;
     else if (line.alternateCut) seek.current = programPosition.current;
+    if (lines[index].wrongEpisode) playing.current = false;
     manual.current = !automatic;
     if (!automatic) tried.current.clear();
     ready.current = false;
@@ -318,11 +319,11 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
       <span><Radio size={18}/> 播放线路</span>
       {lines.map((item, index) => <button key={item.id} aria-pressed={index === active}
         onClick={() => {if (index !== active || error) void choose(index);}}>
-        {item.name} <small>{manualOnly ? "错集 · 手选" : item.alternateCut ? "合辑 · 手选" : item.quality === "EMBED" ? "嵌入" : item.quality}</small>
+        {item.name} <small>{manualOnly || item.wrongEpisode ? "错集 · 手选" : item.alternateCut ? "合辑 · 手选" : item.quality === "EMBED" ? "嵌入" : item.quality}</small>
       </button>)}
     </div>
     {line.alternateCut && <div className="embed-note">
-      <span>合辑的篇目顺序不同。进度只在本页保留，播完后停在本页。</span>
+      <span>{line.wrongEpisode ?? "合辑的篇目顺序不同。"}进度只在本页保留，播完后停在本页。</span>
       <button type="button" onClick={() => restart(nextLine(lines))}>返回正篇</button>
     </div>}
     {frame && external && <div className="embed-note">

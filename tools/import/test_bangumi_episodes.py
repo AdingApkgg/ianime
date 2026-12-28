@@ -34,6 +34,19 @@ def ep(i, **kwargs):
 
 
 class CatalogTest(unittest.TestCase):
+    def test_programs_are_pinned_independently_of_the_hls_catalog(self):
+        self.assertEqual([(n, backup.PROGRAMS[2166, n].part) for n in (189, 263, 281, 335)],
+                         [(189, 8), (263, 62), (281, 80), (335, 334)])
+        part = backup.PROGRAMS[2166, 263]
+        self.assertEqual(part.chapter, 432955)
+        self.assertIn("cid=68312991&p=62&", part.manifest)
+        other = backup.PROGRAMS[2166, 281]
+        self.assertEqual(backup.program_catalog([asdict(part)])[(2166, 263)], part)
+        for diff in (dict(cid=part.cid), dict(part=part.part), dict(episode=263),
+                     dict(chapter=part.chapter), dict(part=0), dict(seconds=0), dict(token="")):
+            with self.subTest(diff=diff), self.assertRaises(ValueError):
+                backup.program_catalog([asdict(part), {**asdict(other), **diff}])
+
     def test_rollback_check_never_enters_the_writer(self):
         value = "1"*64
         args = ["reviewed_repair.py", "42.after.json", "--check-rollback", value]

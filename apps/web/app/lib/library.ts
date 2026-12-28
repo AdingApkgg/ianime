@@ -6,7 +6,9 @@ export type {Progress} from "./changes";
 export type Series=components["schemas"]["Series"];
 export type Detail=components["schemas"]["Detail"];
 export type Episode=components["schemas"]["Episode"];
-export type Line=components["schemas"]["PlaybackLine"] & {verifiedProgram?: true; timing?: LineTiming; alternateCut?: true};
+export type Line=components["schemas"]["PlaybackLine"] & {
+  verifiedProgram?: true; timing?: LineTiming; alternateCut?: true; wrongEpisode?: string;
+};
 
 type Session={
   user:{id:string;name:string}|null;publicKey?:string;subscribed?:boolean;unread?:number;

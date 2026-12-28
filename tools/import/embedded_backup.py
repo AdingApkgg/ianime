@@ -69,6 +69,31 @@ def catalog(groups):
 BACKUPS = catalog(json.loads(Path(__file__).with_name("embedded_backups.json").read_bytes()))
 
 
+def program_catalog(rows):
+    """逐话核过剧情的独立整话，无须假定某个直连发行版已经正确。"""
+    parts = {(CUT.subject, n) for n in BACKUPS} | {(p.subject, p.episode) for p in embedded.PLAYERS}
+    used = {(p.id, p.part) for group in BACKUPS.values() for p in group}
+    cids = {p.cid for group in BACKUPS.values() for p in group}
+    chapters = set()
+    result = {}
+    for row in rows:
+        clip = Part(**row)
+        key = (clip.subject, clip.episode)
+        require(all(type(v) is int and v > 0 for v in (clip.subject, clip.chapter, clip.episode, clip.seconds))
+                and 60 <= clip.seconds <= 7200 and clip.title.strip() and clip.token.strip()
+                and clip.manifest and key not in parts and clip.chapter not in chapters
+                and (clip.id, clip.part) not in used and clip.cid not in cids, "整话条目无效或重复")
+        parts.add(key)
+        chapters.add(clip.chapter)
+        used.add((clip.id, clip.part))
+        cids.add(clip.cid)
+        result[key] = clip
+    return result
+
+
+PROGRAMS = program_catalog(json.loads(Path(__file__).with_name("embedded_programs.json").read_bytes()))
+
+
 @dataclass(frozen=True)
 class MeasuredPart(Part):
     # 仅用于核实起播。片尾和验播回执永远按实际节目长度检查。

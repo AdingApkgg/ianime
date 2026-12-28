@@ -19,6 +19,10 @@ out.mkdir(parents=True, exist_ok=True)
 slug = "sea-train"
 guide_slug = "bgm-900009"
 warning_slug = "bgm-900010"
+repaired_slug = "bgm-2166"
+repaired_clip = dict(id=3, name="已核正篇", quality="EMBED",
+                     origin="https://www.bilibili.com/video/BV1pW411H7hb/?p=8",
+                     manifest="https://player.bilibili.com/player.html?bvid=BV1pW411H7hb&cid=32722587&p=8&autoplay=0&danmaku=0")
 base = "/anime/"+slug
 episode = base+"/1"
 admin = secrets.token_urlsafe()
@@ -57,6 +61,12 @@ class Api(BaseHTTPRequestHandler):
                 value = dict(series=dict(series,slug=warning_slug),episodes=episodes)
             elif path == "/api/v1/series/"+warning_slug+"/episodes/1/lines":
                 value = lines[:1]
+            elif path == "/api/v1/series/"+repaired_slug:
+                value = dict(series=dict(series,slug=repaired_slug),
+                             episodes=[dict(episodes[0],episode_key="189",label="第 189 集")])
+            elif path == "/api/v1/series/"+repaired_slug+"/episodes/189/lines":
+                # 故意让旧错线排第一，检验首选、下载和页面返回路径。
+                value = [lines[0], repaired_clip]
             elif path == "/api/v1/series/"+guide_slug:
                 value = dict(series=dict(series,slug=guide_slug,total_episodes=4,latest_episode=3),
                              episodes=[episodes[0],dict(episodes[1],episode_key="3",label="第 3 集")])
@@ -86,6 +96,42 @@ class Api(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def check_replacement(browser, site, mobile):
+    """模拟已有外嵌正篇，手选旧错集后不能写回历史或加入下载。"""
+    ctx = browser.new_context(viewport={"width":390 if mobile else 1366,"height":844},
+                              is_mobile=mobile,has_touch=mobile,service_workers="block")
+    path = "/anime/"+repaired_slug+"/189"
+    try:
+        page = ctx.new_page()
+        page.set_default_timeout(15000)
+        def offline(route):
+            url = route.request.url
+            if url == repaired_clip["manifest"]:
+                return route.fulfill(content_type="text/html",body="<body>已核正篇</body>")
+            if url.startswith((site+"/","blob:","data:")):
+                return route.continue_()
+            return route.abort()
+        page.route("**/*",offline)
+        assert page.goto(site+path,wait_until="domcontentloaded").ok
+        frame = page.locator("iframe.embedded-video")
+        expect(frame).to_have_attribute("src",repaired_clip["manifest"])
+        expect(page.locator(".episode-warning")).to_have_count(0)
+        expect(page.locator("video")).to_have_count(0)
+        page.locator(".sources button").filter(has_text="错集").click()
+        v = page.locator("video")
+        page.wait_for_function("()=>document.querySelector('video')?.readyState>=2")
+        assert v.evaluate("v=>v.paused && !v.played.length")
+        expect(page.locator(".embed-note")).to_contain_text("旧线与本话不符")
+        expect(page.get_by_role("button",name="下载")).to_have_count(0)
+        v.evaluate("v=>{v.muted=true;v.currentTime=10;return v.play()}")
+        page.wait_for_function("()=>document.querySelector('video').currentTime>10.5")
+        page.get_by_role("button", name="返回正篇").click()
+        expect(frame).to_have_attribute("src",repaired_clip["manifest"])
+        assert not page.evaluate("p=>JSON.parse(localStorage.getItem('ianime:library:v1'))?.episodes[p]",path)
+    finally:
+        ctx.close()
 
 
 def check_manual_history(browser, site, mobile):
@@ -466,7 +512,8 @@ if __name__=="__main__":
         (temp/"build").symlink_to(web/"build",target_is_directory=True)
         entry=hashlib.sha256(lines[0]["manifest"].encode()).hexdigest()
         (temp/"episodeWarnings.json").write_text(json.dumps([
-            dict(slug=warning_slug,key="1",entry=entry,note="测试旧线与本话不符。")]))
+            dict(slug=warning_slug,key="1",entry=entry,note="测试旧线与本话不符。"),
+            dict(slug=repaired_slug,key="189",entry=entry,note="测试旧线与本话不符。")]))
         proc=subprocess.Popen(["bun",str(web/"server.ts")],cwd=temp,env=env)
         try:
             for _ in range(80):
@@ -482,6 +529,7 @@ if __name__=="__main__":
                                            executable_path=os.environ.get("TEST_CHROMIUM_PATH"))
                 try:
                     for mobile in (False,True):
+                        check_replacement(browser,site,mobile)
                         check_manual_history(browser,site,mobile)
                         check_chapters(browser,site,mobile)
                         check_next(browser,site,mobile,temp,mock)
