@@ -6,6 +6,7 @@
 tools/import/*.local.json
 windowOrigins.json
 editionPrograms.json
+lineTimings.json
 .venv/
 
 # Build output and dependencies

@@ -3,6 +3,20 @@ type Fragment = {start: number; duration: number; cc: number};
 // start 是当前源中的时间。正数为此源多出的片段，负数为此源缺少的原版片段。
 type Edit = {start: number; length: number};
 export type Timeline = readonly Edit[];
+// 逐话校准只随命中的播放入口下发。分片起点、长度用毫秒，转场沿用播放器的秒。
+export type LineTiming = {
+  parts: readonly [number, number, number][];
+  edits: Timeline;
+};
+
+export function verifiedTimeline(timing: LineTiming, fragments: readonly Fragment[]): Timeline | undefined {
+  if (!fragments.length || fragments.length !== timing.parts.length) return;
+  for (const [i, f] of fragments.entries()) {
+    const [start, duration, cc] = timing.parts[i];
+    if (Math.round(f.start * 1000) !== start || Math.round(f.duration * 1000) !== duration || f.cc !== cc) return;
+  }
+  return timing.edits;
+}
 const extra = [5567,2933,5700,3333,1533];
 const seven = [6000,3000,3000,3000,3000,6000,1760];
 const short = [3000,3000,5000,3000,3000,640];

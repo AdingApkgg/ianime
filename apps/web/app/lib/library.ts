@@ -1,11 +1,12 @@
 import {useSyncExternalStore} from "react";
 import {applyChange,blank,type Change,type Library,type Progress} from "./changes";
 import type {components} from "./schema";
+import type {LineTiming} from "./program-time";
 export type {Progress} from "./changes";
 export type Series=components["schemas"]["Series"];
 export type Detail=components["schemas"]["Detail"];
 export type Episode=components["schemas"]["Episode"];
-export type Line=components["schemas"]["PlaybackLine"] & {verifiedProgram?: true};
+export type Line=components["schemas"]["PlaybackLine"] & {verifiedProgram?: true; timing?: LineTiming};
 
 type Session={
   user:{id:string;name:string}|null;publicKey?:string;subscribed?:boolean;unread?:number;

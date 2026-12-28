@@ -1,14 +1,48 @@
 import {expect, test} from "bun:test";
 import {createHash} from "node:crypto";
-import {editionLines, editionPath, programEpisodes, readPrograms} from "../app/lib/edition.server";
+import {editionLines, editionPath, programEpisodes, readPrograms, readLineTimings, timedLines} from "../app/lib/edition.server";
 import {nextLine, recordLine} from "../app/lib/line-health";
-import {timeline, programTime, sourceTime} from "../app/lib/program-time";
+import {timeline, programTime, sourceTime, verifiedTimeline} from "../app/lib/program-time";
 import {readList} from "../app/lib/archive";
 
 const url = "https://vip.lz-cdn17.com/file/index.m3u8";
 const line = {id:1, name:"一", quality:"HLS", manifest:url};
 const sha = (v: string) => createHash("sha256").update(v).digest("hex");
 const path = "/media/editions/" + sha("bgm-18692/23/" + sha(url)) + ".m3u8";
+test("同一话的两个发行版在不同位置断开，换线和续播保留旧进度", () => {
+  const parts = [[0,10000,0],[10000,9000,1],[19000,11000,1],[30000,10000,2]];
+  const row = {slug:"bgm-2166",key:"302",entry:sha(url),parts,cuts:[[10000,-25760],[30000,8000]]};
+  const index = readLineTimings([row]);
+  const read = (slug=row.slug, key=row.key, source=line) => timedLines(slug,key,[source],index)[0].timing;
+  const mapped = read()!;
+  const fragments = parts.map(([start,duration,cc])=>({start:start/1000,duration:duration/1000,cc}));
+  const marks = verifiedTimeline(mapped,fragments);
+  expect(marks).toHaveLength(2);
+  for (const [video,stored] of [[5,5],[23,48.76],[39,56.76]]) {
+    expect(programTime(video,marks)).toBeCloseTo(stored,3);
+    expect(sourceTime(stored,marks)).toBeCloseTo(video,3);
+  }
+  expect(sourceTime(20,marks)).toBe(10);
+  expect(programTime(33,marks)).toBeCloseTo(55.76,3);
+  expect(sourceTime(60,marks,40)).toBe(39);
+  expect(read("bgm-2167")).toBeUndefined();
+  expect(read(row.slug,"303")).toBeUndefined();
+  expect(read(row.slug,row.key,{...line,manifest:url+"?other"})).toBeUndefined();
+  expect(read(row.slug,row.key,{...line,quality:"MP4"})).toBeUndefined();
+  expect(timedLines(row.slug,row.key,[{...line,timing:mapped}],new Map())[0].timing).toBeUndefined();
+  expect(verifiedTimeline(mapped,fragments.slice(1))).toBeUndefined();
+  for (const changed of [{start:10.01},{duration:8.9},{cc:0}]) {
+    const other = fragments.map((part,i)=>i===1 ? {...part,...changed} : part);
+    expect(verifiedTimeline(mapped,other)).toBeUndefined();
+  }
+  expect(readLineTimings([row,row,row]).size).toBe(0);
+  for (const change of [
+    {key:"0302"},{entry:sha(url).slice(1)},{parts:[[0,5000,0],[7000,5000,1]]},
+    {parts:[[0,40000,0],[40000,5000,2]]},{cuts:[[10000,0]]},{cuts:[[12000,5000],[15000,-100]]},
+    {cuts:[[10000,5000],[10000,-5000]]},{cuts:[[30000,11000]]},{cuts:[[40000,-2000]]},
+    {cuts:[[10000,NaN]]},{cuts:[[20000,1],[15000,300]]},
+  ]) expect(readLineTimings([{...row,...change}]).size).toBe(0);
+});
 test("整话按核验后的清单计算进度，保留原目录时长及其他集的选线偏好", () => {
   const body = "#EXTM3U\n#EXTINF:1503.125,\na.ts\n#EXT-X-DISCONTINUITY\n#EXTINF:1545.1,\nb.ts\n#EXT-X-ENDLIST\n";
   const row = {slug:"bgm-899", key:"52", checksum:sha(body), baseline:1500, ms:3048225, parts:2};

@@ -1,6 +1,6 @@
 import createClient from "openapi-fetch";
 import type { paths } from "./schema";
-import { editionLines } from "./edition.server";
+import { editionLines, timedLines } from "./edition.server";
 import { usableLines } from "./embedded";
 
 const api = createClient<paths>({
@@ -35,5 +35,5 @@ export async function lines(slug: string, key: string) {
   const sources = read(await api.GET("/api/v1/series/{slug}/episodes/{key}/lines", {
     params: {path: {slug, key}},
   }));
-  return editionLines(slug, key, usableLines(slug, key, sources));
+  return timedLines(slug, key, editionLines(slug, key, usableLines(slug, key, sources)));
 }

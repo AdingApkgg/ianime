@@ -7,7 +7,7 @@ import "@videojs/react/video/skin.css";
 import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
 import { hlsBudgets, manifestPolicy, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
-import { timeline, programTime, sourceTime, type Timeline } from "../lib/program-time";
+import { timeline, programTime, sourceTime, verifiedTimeline, type Timeline } from "../lib/program-time";
 import { embeddedSource } from "../lib/embedded";
 
 type Props = {
@@ -191,8 +191,11 @@ export default function Player({ slug, episode, lines, onEnd, onEmbedded }: Prop
         if (switchOnError(data.fatal, data.details, ready.current, data)) fail();
       });
       engine.on(Hls.Events.LEVEL_LOADED, (_, data) => {
-        if (!retired && el === video.current && !data.details.live)
-          offset.current = timeline(slug, episode.episode_key, src, data.details.fragments);
+        if (retired || el !== video.current) return;
+        const { live, fragments } = data.details;
+        offset.current = live ? undefined : line.timing
+          ? verifiedTimeline(line.timing, fragments)
+          : timeline(slug, episode.episode_key, src, fragments);
       });
       engine.attachMedia(el);
       engine.loadSource(src);

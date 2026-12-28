@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import type { Episode, Line } from "./library";
+import type { LineTiming } from "./program-time";
 
 export const editionPath = /^\/media\/editions\/[a-f0-9]{64}\.m3u8$/;
 const sha = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -47,6 +48,68 @@ function configuredPrograms(): Programs {
   }
 }
 const programs = configuredPrograms();
+
+// 入口和章节任一变化都不能沿用旧时差。只把选中话用到的数值交给播放器。
+function readTiming(parts: unknown, cuts: unknown): LineTiming | undefined {
+  if (!Array.isArray(parts) || !parts.length || parts.length > 20000 ||
+      !Array.isArray(cuts) || !cuts.length || cuts.length > 128) return;
+  let end = 0, cc = 0;
+  for (const part of parts) {
+    if (!Array.isArray(part) || part.length !== 3 || !part.every(Number.isSafeInteger)) return;
+    const [start, duration, counter] = part;
+    if (start < 0 || (end === 0 ? start !== 0 : Math.abs(start - end) > 1) ||
+        duration <= 0 || start + duration > 86400000 || counter < cc || counter > cc + 1) return;
+    end = start + duration;
+    cc = counter;
+  }
+  const edits = [];
+  let next = 0, length = end;
+  for (const cut of cuts) {
+    if (!Array.isArray(cut) || cut.length !== 2 || !cut.every(Number.isSafeInteger)) return;
+    const [at, ms] = cut;
+    if (at < next || at >= end || ms === 0 || Math.abs(ms) >= end || at + ms > end) return;
+    next = at + Math.max(1, ms);
+    length -= ms;
+    edits.push({start: at / 1000, length: ms / 1000});
+  }
+  if (length > 0 && length <= 86400000) return {parts, edits};
+}
+
+export function readLineTimings(raw: unknown) {
+  const times = new Map<string, LineTiming>();
+  if (!Array.isArray(raw)) return times;
+  const seen = new Set<string>();
+  for (const row of raw) {
+    const {slug, key, entry, parts, cuts} = row ?? {};
+    if (typeof slug !== "string" || !/^bgm-[1-9]\d*$/.test(slug) ||
+        typeof key !== "string" || !/^[1-9]\d*$/.test(key) ||
+        typeof entry !== "string" || !/^[a-f0-9]{64}$/.test(entry)) continue;
+    const id = slug + "/" + key + "/" + entry;
+    if (seen.has(id)) { times.delete(id); continue; }
+    seen.add(id);
+    const timing = readTiming(parts, cuts);
+    if (timing) times.set(id, timing);
+  }
+  return times;
+}
+
+function configuredTimings() {
+  const file = "./lineTimings.json";
+  if (existsSync(file)) {
+    try { return readLineTimings(JSON.parse(readFileSync(file, "utf8"))); }
+    catch { console.warn("线路时间表不可读，沿用原版进度"); }
+  }
+  return new Map<string, LineTiming>();
+}
+const timings = configuredTimings();
+
+export function timedLines(slug: string, key: string, lines: Line[], index = timings): Line[] {
+  return lines.map(({timing: _, ...line}) => {
+    if (!index.size || line.quality !== "HLS" || line.asset_key) return line;
+    const timing = index.get(slug + "/" + key + "/" + sha(line.manifest));
+    return timing ? {...line, timing} : line;
+  });
+}
 
 export function programEpisodes(slug: string, episodes: Episode[], active?: {key: string; lines: Line[]},
                                 index = programs) {
