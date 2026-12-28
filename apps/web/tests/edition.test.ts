@@ -1,6 +1,6 @@
 import {expect, test} from "bun:test";
 import {createHash} from "node:crypto";
-import {editionLines, editionPath, episodeWarning, programEpisodes, readEpisodeWarnings, readPrograms, readLineTimings, readAlternateCuts, timedLines} from "../app/lib/edition.server";
+import {editionLines, editionPath, episodeWarning, manualKeys, programEpisodes, readEpisodeWarnings, readPrograms, readLineTimings, readAlternateCuts, timedLines} from "../app/lib/edition.server";
 import {nextLine, recordLine} from "../app/lib/line-health";
 import {timeline, programTime, sourceTime, verifiedTimeline} from "../app/lib/program-time";
 import {readList} from "../app/lib/archive";
@@ -27,6 +27,27 @@ test("旧线警示只限已核实的单入口，不能跟着源名称或编号�
     [{...row,slug:"other"}],[{...row,key:"0189"}],[{...row,note:" "}],[{...row,note:"x".repeat(121)}]]) {
     expect(readEpisodeWarnings(bad).size).toBe(0);
   }
+});
+
+test("选集仅复核同部番有错线记录的话，补回正篇或换址后自动恢复", async () => {
+  const slug="bgm-40388";
+  const rules=readEpisodeWarnings(["65","66","67","68","69"].map(key=>({
+    slug,key,entry:sha(url),note:"旧线错集。",
+  })));
+  const calls:string[]=[];
+  const load=async (key:string) => {
+    calls.push(key);
+    if (key==="65") return [line,{...line,id:2,quality:"EMBED",manifest:"https://player.invalid/replacement"}];
+    if (key==="67") return [{...line,manifest:url+"?new"}];
+    if (key==="68") throw Error("读取超时");
+    if (key==="69") return [];
+    return [line];
+  };
+  expect((await manualKeys("bgm-4038",load,rules)).size).toBe(0);
+  expect(calls).toEqual([]);
+  expect(await manualKeys(slug,load,rules)).toEqual(new Set(["66","68","69"]));
+  expect(calls.sort()).toEqual(["65","66","67","68","69"]);
+  expect((await manualKeys(slug,async()=>[{...line,manifest:url+"?fixed"}],rules)).size).toBe(0);
 });
 
 test("补回正篇后旧错集仍只可手选，正篇下架后恢复整页警示", () => {

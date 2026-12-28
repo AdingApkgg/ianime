@@ -40,6 +40,10 @@ export function EpisodeLink({ slug, ep, active, compact }: {
 }) {
   const path = watchPath(slug, ep.episode_key);
   const record = useLibrary().episodes[path];
+  if (ep.manualOnly) return <Link className={"episode ep-manual"+(compact ? " ep-number" : "")} to={path}
+    aria-current={active ? "page" : undefined} aria-label={ep.label+" · 仅手选"} title={ep.title}>
+    {ep.label}<small>仅手选</small>
+  </Link>;
   const progress = record && <div className="progress" style={{width: (record.ended ? 100 :
     Math.min(100, record.time / ep.duration_seconds * 100)) + "%"}} />;
   if (compact) return <Link className="episode ep-number" to={path} aria-current={active ? "page" : undefined}
@@ -62,8 +66,8 @@ export function EpisodeLink({ slug, ep, active, compact }: {
 
 type Subject = NonNullable<ReturnType<typeof subject>>;
 
-export function SeriesInfo({slug, row, series, pending, compact, children}: {
-  slug:string; row?:Subject; series?:Series; pending:number|null; compact?:boolean; children?:ReactNode;
+export function SeriesInfo({slug, row, series, pending, compact, children, manual=0}: {
+  slug:string; row?:Subject; series?:Series; pending:number|null; compact?:boolean; children?:ReactNode; manual?:number;
 }) {
   const title = row?.title || series?.title || slug;
   const poster = row?.poster || series?.artwork;
@@ -94,7 +98,8 @@ export function SeriesInfo({slug, row, series, pending, compact, children}: {
         {row?.format && <Link to={"/library?format="+encodeURIComponent(row.format)}>{row.format}</Link>}
         {row?.status && <span>{statusLabels[row.status]}</span>}
         {row && row.favorites>0 && <span>{row.favorites.toLocaleString("zh-CN")} 人收藏</span>}
-        <span>{series ? updateLabel(series) : pending===null ? "线路信息待刷新" : pending ? pending+" 集待验播" : "暂无站内片源"}</span>
+        <span>{series && manual ? "已收录 "+series.episode_count+" 集 · "+manual+" 集需手选" :
+          series ? updateLabel(series) : pending===null ? "线路信息待刷新" : pending ? pending+" 集待验播" : "暂无站内片源"}</span>
       </div>
       <dl className="series-credits">
         {row?.info?.studio && <div><dt>制作</dt><dd>{row.info.studio}</dd></div>}
@@ -177,8 +182,8 @@ function EpisodeRange<T>({items, size, label, number, active, children}: {
   </>;
 }
 
-function ChapterGuide({slug, live, pending, reverse, current, resume}: {
-  slug:string; live:string[]; pending:string[]; reverse:boolean; current?:string; resume?:string;
+function ChapterGuide({slug, live, pending, reverse, current, resume, manual}: {
+  slug:string; live:string[]; pending:string[]; reverse:boolean; current?:string; resume?:string; manual:string[];
 }) {
   const guide = useRef<HTMLDetailsElement>(null);
   const [open,setOpen] = useState(false);
@@ -205,8 +210,8 @@ function ChapterGuide({slug, live, pending, reverse, current, resume}: {
     void load();
     return ()=>controller.abort();
   },[open,slug,chapters,failed]);
-  const all = open && chapters ? chapterList(chapters,live,pending,reverse) : [];
-  const gaps = all.filter(row=>row.mode==="missing");
+  const all = open && chapters ? chapterList(chapters,live,pending,reverse,manual) : [];
+  const gaps = all.filter(row=>row.mode==="missing" || row.mode==="manual");
   const onlyGaps = missing && gaps.length>0;
   const focus = current || (!reverse ? resume : undefined);
   return <details ref={guide} className="chapter-guide" onToggle={e=>setOpen(e.currentTarget.open)}>
@@ -219,7 +224,7 @@ function ChapterGuide({slug, live, pending, reverse, current, resume}: {
       <div className="chapter-options">
         <span>已核对编号 {all.length} 集</span>
         {gaps.length>0 && <button type="button" aria-pressed={onlyGaps} onClick={()=>setMissing(!onlyGaps)}>
-          {onlyGaps ? "查看全部" : "只看暂无入口（"+gaps.length+"）"}
+          {onlyGaps ? "查看全部" : (manual.length ? "只看待补和手选" : "只看暂无入口")+"（"+gaps.length+"）"}
         </button>}
       </div>
       <EpisodeRange key={[focus,reverse,onlyGaps].join("/")} items={onlyGaps ? gaps : all}
@@ -235,7 +240,9 @@ function ChapterGuide({slug, live, pending, reverse, current, resume}: {
               {c.title || "暂无标题"}
               {note && <span>{note}</span>}
             </a>
-            {mode==="live" ? <Link to={watchPath(slug,c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
+            {mode==="manual" ? <Link to={watchPath(slug,c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
+              aria-label={"第 "+c.episode_key+" 集仅手选"}>仅手选</Link>
+              : mode==="live" ? <Link to={watchPath(slug,c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
               aria-label={"播放第 "+c.episode_key+" 集"}>{current===c.episode_key ? "当前集" : "播放"}</Link>
               : mode==="pending" ? <ResolveButton episode={c.episode_key} compact/> : <small>暂无入口</small>}
           </div>;
@@ -253,6 +260,7 @@ export function EpisodePicker({slug, episodes, pending, current, resume}: {
   const ordered = reverse ? [...episodes].reverse() : episodes;
   const waiting = reverse ? [...pending].reverse() : pending;
   const compact = episodes.length>6;
+  const manual = episodes.filter(ep=>ep.manualOnly).map(ep=>ep.episode_key);
   const group = [slug,current,reverse].join("/");
   return <section className="episode-picker" id="episodes">
     <div className="section-title">
@@ -260,10 +268,10 @@ export function EpisodePicker({slug, episodes, pending, current, resume}: {
       {episodes.length+pending.length>1 && <button type="button" className="sort ml-auto"
         aria-pressed={reverse} onClick={()=>setReverse(!reverse)}><ArrowDownUp size={16}/>{reverse ? "倒序" : "正序"}</button>}
     </div>
-    <div className="episode-totals">{episodes.length} 集可播{pending.length>0 && " · "+pending.length+" 集待验播"}</div>
+    <div className="episode-totals">{episodes.length-manual.length} 集可播{manual.length>0 && " · "+manual.length+" 集需手选"}{pending.length>0 && " · "+pending.length+" 集待验播"}</div>
     {/^bgm-[1-9]\d*$/.test(slug) && <ChapterGuide key={slug} slug={slug} live={episodes.map(ep=>ep.episode_key)}
-      pending={pending} reverse={reverse} current={current} resume={resume}/>}
-    {episodes.length>0 && <EpisodeRange key={"live"+group} items={ordered} size={current ? 24 : 48} label="可播"
+      pending={pending} manual={manual} reverse={reverse} current={current} resume={resume}/>}
+    {episodes.length>0 && <EpisodeRange key={"live"+group} items={ordered} size={current ? 24 : 48} label={manual.length ? "选集" : "可播"}
       active={current || (!reverse ? resume : undefined)} number={ep=>ep.episode_key}>
       {items=><div className={"episodes"+(compact ? " ep-grid" : "")}>
         {items.map(ep=><EpisodeLink key={ep.episode_key} compact={compact} slug={slug} ep={ep} active={current===ep.episode_key}/>)}

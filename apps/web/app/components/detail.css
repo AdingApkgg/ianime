@@ -73,6 +73,12 @@
 .episode-picker .episode.ep-number:is(:hover,[aria-current]) { color:#ff96ba; background:#ed4f8520; border-color:#ed4f8566; }
 .episode-picker .ep-number[aria-current] { font-weight:650; }
 .episode-picker .ep-number .progress { left:0; height:2px; }
+.episode-picker .episode.ep-manual {
+  display:flex; align-items:center; justify-content:center; gap:6px; min-height:46px;
+  color:var(--muted); border:1px dashed #ff93b866; background:#ed4f850a;
+}
+.episode-picker .episode.ep-manual.ep-number { flex-direction:column; gap:1px; padding:3px; }
+.episode-picker .ep-manual small { font-size:12px; color:#ffa2c2; }
 
 .anime-watch .back { max-width:100%; overflow-wrap:anywhere; }
 .anime-watch .back svg { flex:none; }

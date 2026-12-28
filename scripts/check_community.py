@@ -19,6 +19,7 @@ out.mkdir(parents=True, exist_ok=True)
 slug = "sea-train"
 guide_slug = "bgm-900009"
 warning_slug = "bgm-900010"
+boundary_slug = "bgm-900011"
 repaired_slug = "bgm-2166"
 repaired_clip = dict(id=3, name="已核正篇", quality="EMBED",
                      origin="https://www.bilibili.com/video/BV1pW411H7hb/?p=8",
@@ -61,6 +62,13 @@ class Api(BaseHTTPRequestHandler):
                 value = dict(series=dict(series,slug=warning_slug),episodes=episodes)
             elif path == "/api/v1/series/"+warning_slug+"/episodes/1/lines":
                 value = lines[:1]
+            elif path == "/api/v1/series/"+boundary_slug:
+                value = dict(series=dict(series,slug=boundary_slug,total_episodes=3,latest_episode=3,episode_count=3),
+                             episodes=[*episodes,dict(episodes[1],episode_key="3",label="第 3 集")])
+            elif path == "/api/v1/series/"+boundary_slug+"/episodes/2/lines":
+                value = lines[:1]
+            elif path == "/api/v1/series/"+boundary_slug+"/chapters":
+                value = [dict(chapter_id=4000+n,number=n,episode_key=str(n),title=f"第{n}集") for n in range(1,4)]
             elif path == "/api/v1/series/"+repaired_slug:
                 value = dict(series=dict(series,slug=repaired_slug),
                              episodes=[dict(episodes[0],episode_key="189",label="第 189 集")])
@@ -118,6 +126,8 @@ def check_replacement(browser, site, mobile):
         frame = page.locator("iframe.embedded-video")
         expect(frame).to_have_attribute("src",repaired_clip["manifest"])
         expect(page.locator(".episode-warning")).to_have_count(0)
+        expect(page.locator(".episode-totals")).to_contain_text("1 集可播")
+        expect(page.locator(".ep-manual")).to_have_count(0)
         expect(page.locator("video")).to_have_count(0)
         page.locator(".sources button").filter(has_text="错集").click()
         v = page.locator("video")
@@ -163,6 +173,45 @@ def check_manual_history(browser, site, mobile):
         page.wait_for_function("()=>document.querySelector('video')?.currentTime>0.1")
         assert page.evaluate("window.sameDocument")
         assert page.evaluate("p=>JSON.parse(localStorage.getItem('ianime:library:v1')).episodes[p]",path)==old
+    finally:
+        ctx.close()
+
+
+def check_manual_boundary(browser, site, mobile):
+    """第二集只剩旧错线。连播停在第一集，保留手选，不把第三集提前。"""
+    ctx = browser.new_context(viewport={"width":320 if mobile else 1366,"height":844},
+                              is_mobile=mobile,has_touch=mobile,service_workers="block")
+    path = "/anime/"+boundary_slug
+    try:
+        page = ctx.new_page()
+        page.set_default_timeout(15000)
+        assert page.goto(site+path+"/1",wait_until="domcontentloaded").ok
+        expect(page.get_by_label("自动连播")).to_have_count(0)
+        expect(page.locator(".playback-steps a")).to_have_text("下集手选")
+        expect(page.locator(".episode-totals")).to_contain_text("2 集可播 · 1 集需手选")
+        v = page.locator("video")
+        page.wait_for_function("()=>document.querySelector('video')?.readyState>=2")
+        v.evaluate("v=>{v.muted=true;v.currentTime=v.duration-.45;return v.play()}")
+        page.wait_for_function("()=>document.querySelector('video')?.ended")
+        page.wait_for_function("k=>JSON.parse(localStorage.getItem('ianime:library:v1'))?.history?.[k]?.ended",
+                               arg=boundary_slug)
+        assert page.url==site+path+"/1"
+        assert page.goto(site+path,wait_until="networkidle").ok
+        expect(page.locator(".anime-sheet a.primary")).to_have_attribute("href","#episodes")
+        expect(page.locator(".episodes .ep-manual")).to_have_attribute("href",path+"/2")
+        guide = page.locator(".chapter-guide")
+        guide.locator("summary").click()
+        guide.get_by_role("button",name="只看待补和手选").click()
+        expect(guide.locator(".chapter-entry")).to_have_count(1)
+        expect(guide.get_by_role("link",name="第 2 集仅手选")).to_have_attribute("href",path+"/2")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
+        guide.get_by_role("link",name="第 2 集仅手选").click()
+        page.wait_for_url(site+path+"/2")
+        expect(page.locator(".episode-warning")).to_contain_text("正篇待补")
+        expect(page.locator(".ep-manual[aria-current=page]")).to_have_attribute("aria-label","第 2 集 · 仅手选")
+        page.wait_for_function("()=>document.querySelector('video')?.readyState>=2")
+        assert v.evaluate("v=>v.paused && !v.played.length")
+        assert page.evaluate("document.documentElement.scrollWidth<=innerWidth+1")
     finally:
         ctx.close()
 
@@ -513,6 +562,7 @@ if __name__=="__main__":
         entry=hashlib.sha256(lines[0]["manifest"].encode()).hexdigest()
         (temp/"episodeWarnings.json").write_text(json.dumps([
             dict(slug=warning_slug,key="1",entry=entry,note="测试旧线与本话不符。"),
+            dict(slug=boundary_slug,key="2",entry=entry,note="测试旧线与本话不符。"),
             dict(slug=repaired_slug,key="189",entry=entry,note="测试旧线与本话不符。")]))
         proc=subprocess.Popen(["bun",str(web/"server.ts")],cwd=temp,env=env)
         try:
@@ -531,6 +581,7 @@ if __name__=="__main__":
                     for mobile in (False,True):
                         check_replacement(browser,site,mobile)
                         check_manual_history(browser,site,mobile)
+                        check_manual_boundary(browser,site,mobile)
                         check_chapters(browser,site,mobile)
                         check_next(browser,site,mobile,temp,mock)
                         run(browser,site,mobile,temp)

@@ -31,7 +31,7 @@ export async function loader({request}: Route.LoaderArgs) {
     ...seasonal.filter(r=>r.live).slice(0,2),...ready,...rows])].slice(0,5);
   const features = await Promise.all(picks.map(async s=>{
     // 精选分集是快捷入口。单部详情暂时不可用时，仍可浏览首页和进入详情重试。
-    const episodesList = s.live ? await detail(s.slug).then(d=>d.episodes.map(e=>e.episode_key))
+    const episodesList = s.live ? await detail(s.slug).then(d=>d.episodes.filter(e=>!e.manualOnly).map(e=>e.episode_key))
       .catch((e:unknown)=>{ if (e instanceof Response) return []; throw e; }) : [];
     return {...card(s),label:rankLabel(s),synopsis:s.synopsis,native:s.native,episodesList};
   }));

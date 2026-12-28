@@ -22,11 +22,11 @@ export function readChapters(data: unknown): Chapter[] {
   return data;
 }
 
-export function chapterList(chapters: Chapter[], live: string[], pending: string[], reverse: boolean) {
-  const playable = new Set(live), waiting = new Set(pending);
+export function chapterList(chapters: Chapter[], live: string[], pending: string[], reverse: boolean, manual: string[] = []) {
+  const playable = new Set(live), waiting = new Set(pending), held = new Set(manual);
   const rows = chapters.map(chapter => {
     const key = chapter.episode_key;
-    const mode = playable.has(key) ? "live" : waiting.has(key) ? "pending" : "missing";
+    const mode = held.has(key) ? "manual" : playable.has(key) ? "live" : waiting.has(key) ? "pending" : "missing";
     return {chapter, mode} as const;
   });
   return reverse ? rows.reverse() : rows;

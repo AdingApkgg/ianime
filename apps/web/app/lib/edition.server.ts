@@ -171,6 +171,23 @@ export function episodeWarning(slug: string, key: string, lines: Line[], index =
     ? row.note : null;
 }
 
+// 只查本作品已登记的错线。当前话复用播放页的结果，其他话只读站内线路列表。
+// 暂时无法确认时不自动续播，仍保留手选入口。播放页会根据当时的实际线路重新判断。
+export async function manualKeys(slug: string, load: (key:string) => Promise<Line[]>, index = warnings) {
+  const prefix = slug + "/";
+  const keys = [...index.keys()].filter(id=>id.startsWith(prefix)).map(id=>id.slice(prefix.length));
+  const held = new Set<string>();
+  await Promise.all(keys.map(async key => {
+    try {
+      const entries = await load(key);
+      if (!entries.length || episodeWarning(slug,key,entries,index)) held.add(key);
+    } catch {
+      held.add(key);
+    }
+  }));
+  return held;
+}
+
 export function timedLines(slug: string, key: string, lines: Line[], index = timings, variants = cuts,
                            notices = warnings): Line[] {
   const id = slug + "/" + key;

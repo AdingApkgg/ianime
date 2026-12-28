@@ -18,7 +18,10 @@ const Player = lazy(() => import("../components/player"));
 
 export async function loader({ params }: Route.LoaderArgs) {
   const indexed = pending(params.slug).catch((): string[] => []);
-  const [data, sources] = await Promise.all([detail(params.slug), lines(params.slug, params.key)]).catch(async err => {
+  const selected = lines(params.slug,params.key);
+  const [data, sources] = await Promise.all([
+    detail(params.slug,{key:params.key,sources:selected}), selected,
+  ]).catch(async err => {
     if (err instanceof Response && err.status === 404 && (await indexed).includes(params.key))
       throw redirect("/anime/" + encodeURIComponent(params.slug));
     throw err;
@@ -57,15 +60,17 @@ export default function Watch({loaderData}: Route.ComponentProps) {
   const next = adjacentEpisode(live,ep.episode_key,1);
   const pendingNext = adjacentEpisode(keys,ep.episode_key,1);
   const nextPath = next && watchPath(series.slug,next);
+  const manual = episodes.filter(e=>e.manualOnly).map(e=>e.episode_key);
+  const holdNext = !!next && manual.includes(next);
   useEffect(()=>{setDownload("stopped");setDeferred(undefined);},[series.slug,ep.episode_key]);
   useEffect(()=>{
     if (!deferred) return;
-    if (auto && deferred===nextPath && download==="packing") return;
+    if (!holdNext && auto && deferred===nextPath && download==="packing") return;
     setDeferred(undefined);
-    if (auto && deferred===nextPath && download==="saved") void navigate(deferred);
-  },[auto,deferred,download,nextPath,navigate]);
+    if (!holdNext && auto && deferred===nextPath && download==="saved") void navigate(deferred);
+  },[auto,deferred,download,nextPath,navigate,holdNext]);
   function onEnd(){
-    if (!auto || !nextPath) return;
+    if (!auto || !nextPath || holdNext) return;
     if (download==="packing") setDeferred(nextPath);
     else void navigate(nextPath);
   }
@@ -93,11 +98,11 @@ export default function Watch({loaderData}: Route.ComponentProps) {
           /> : poster}
         </Suspense>
         <div className="between playback-steps">
-          {previous ? <Link to={watchPath(series.slug,previous)}><SkipBack size={15}/>上一集</Link>
+          {previous ? <Link to={watchPath(series.slug,previous)}><SkipBack size={15}/>{manual.includes(previous) ? "上集手选" : "上一集"}</Link>
             : <span aria-disabled="true"><SkipBack size={15}/>上一集</span>}
-          {warning || mode !== "episode" ? <span>手动选集</span> :
+          {warning || mode !== "episode" || holdNext ? <span>手动选集</span> :
             <label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)} /> 自动连播</label>}
-          {nextPath ? <Link to={nextPath}>下一集 <SkipForward size={15}/></Link>
+          {nextPath ? <Link to={nextPath}>{holdNext ? "下集手选" : "下一集"} <SkipForward size={15}/></Link>
             : pendingNext ? <ResolveButton episode={pendingNext} compact/>
               : <span aria-disabled="true">下一集 <SkipForward size={15}/></span>}
         </div>
@@ -123,7 +128,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
     </DemandScope>
     <Comments episode={watchPath(series.slug,ep.episode_key)}/>
     <div className="watch-info">
-      <SeriesInfo slug={series.slug} row={row} series={series} pending={keys.length} compact/>
+      <SeriesInfo slug={series.slug} row={row} series={series} pending={keys.length} manual={manual.length} compact/>
       <Related row={row}/>
       <SeriesExtras official={official} synopsis={row?.synopsis || series.synopsis}/>
     </div>

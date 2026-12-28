@@ -41,12 +41,13 @@ export default function Anime({loaderData:{slug,row,data,keys,offline,official}}
   const episodes = data?.episodes ?? [];
   const series = data?.series;
   const last = useLibrary().history[slug];
-  const {key,resume} = resumeEpisode(episodes.map(e=>e.episode_key),last,offline ? [] : keys);
+  const {key,resume} = resumeEpisode(episodes.filter(e=>!e.manualOnly).map(e=>e.episode_key),last,offline ? [] : keys);
   const target = episodes.find(e=>e.episode_key===key);
   return <div className="wrap front anime-detail">
     <Crumbs parent={["/library","番剧库"]} title={row?.title || series?.title || slug}/>
     <DemandScope key={slug} slug={slug}>
-      <SeriesInfo slug={slug} row={row} series={series} pending={offline?null:keys.length}>
+      <SeriesInfo slug={slug} row={row} series={series} pending={offline?null:keys.length}
+        manual={episodes.filter(e=>e.manualOnly).length}>
         {target ? <Link className="primary" to={watchPath(slug,target.episode_key)}>
           <Play size={17} fill="currentColor"/>{resume ? "继续观看 · "+target.label : key==="1" ? "立即播放" : "播放 · "+target.label}
         </Link> : key ? <ResolveButton episode={key}/> :

@@ -15,6 +15,14 @@ test("只按季内号匹配，累计号不生成站内链接，缺号不补位",
   expect(readChapters([])).toEqual([]);
 });
 
+test("手选入口保留原集号，不算可播，也不会被同号待验覆盖", () => {
+  const rows = readChapters([first, second, fourth]);
+  expect(chapterList(rows,["1","2"],["2"],false,["2"]).map(r=>r.mode))
+    .toEqual(["live","manual","missing"]);
+  expect(chapterList(rows,["1","2"],[],true,["2"])[1]).toEqual({chapter:second,mode:"manual"});
+  expect(chapterList(rows,["1","2"],[],false)[1].mode).toBe("live");
+});
+
 test("错误或有歧义的目录不能产生可点选的章节", () => {
   for (const data of [
     0, null, {}, [null], [first, first], [second, first], [first,{...second, number:29}],
