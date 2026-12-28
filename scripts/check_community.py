@@ -1,4 +1,5 @@
-"""隔离验收独立账号、评论、推送显示和离线下载。禁止连接线上 API 或用户库。"""
+"""隔离验收独立账号、续播、评论、推送显示和离线下载。禁止连接线上 API 或用户库。"""
+import hashlib
 import json
 import os
 import secrets
@@ -17,6 +18,7 @@ out = Path(os.environ.get("EVIDENCE", "verification")).resolve()
 out.mkdir(parents=True, exist_ok=True)
 slug = "sea-train"
 guide_slug = "bgm-900009"
+warning_slug = "bgm-900010"
 base = "/anime/"+slug
 episode = base+"/1"
 admin = secrets.token_urlsafe()
@@ -51,6 +53,10 @@ class Api(BaseHTTPRequestHandler):
                 value = {}
             elif path == "/api/v1/series":
                 value = [series]
+            elif path == "/api/v1/series/"+warning_slug:
+                value = dict(series=dict(series,slug=warning_slug),episodes=episodes)
+            elif path == "/api/v1/series/"+warning_slug+"/episodes/1/lines":
+                value = lines[:1]
             elif path == "/api/v1/series/"+guide_slug:
                 value = dict(series=dict(series,slug=guide_slug,total_episodes=4,latest_episode=3),
                              episodes=[episodes[0],dict(episodes[1],episode_key="3",label="第 3 集")])
@@ -80,6 +86,39 @@ class Api(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(data)))
         self.end_headers()
         self.wfile.write(data)
+
+
+def check_manual_history(browser, site, mobile):
+    """手选旧线既不能读正篇续播点，也不能在切集卸载时覆盖已有历史。"""
+    ctx = browser.new_context(viewport={"width":390 if mobile else 1366,"height":844},
+                              is_mobile=mobile,has_touch=mobile,service_workers="block")
+    path = "/anime/"+warning_slug+"/1"
+    old = dict(key="1",time=4,ended=False,updated=1)
+    saved = dict(history={warning_slug:old},episodes={path:old},follows=[])
+    try:
+        page = ctx.new_page()
+        page.set_default_timeout(15000)
+        page.add_init_script("localStorage.setItem('ianime:library:v1',JSON.stringify("+json.dumps(saved)+"))")
+        assert page.goto(site+path,wait_until="domcontentloaded").ok
+        expect(page.locator(".episode-warning")).to_contain_text("正篇待补")
+        expect(page.locator(".sources button")).to_contain_text("错集")
+        expect(page.get_by_label("自动连播")).to_have_count(0)
+        v = page.locator("video")
+        page.wait_for_function("()=>document.querySelector('video')?.readyState>=2")
+        assert v.evaluate("v=>v.paused && !v.played.length && v.currentTime===0")
+        v.evaluate("v=>{v.muted=true; v.currentTime=11; return v.play()}")
+        page.wait_for_function("()=>document.querySelector('video').currentTime>11.5")
+        v.evaluate("v=>v.pause()")
+        page.evaluate("window.sameDocument=true")
+        page.locator(".playback-steps a").click()
+        page.wait_for_url(site+path[:-1]+"2")
+        expect(page.locator(".episode-warning")).to_have_count(0)
+        expect(page.get_by_label("自动连播")).to_be_visible()
+        page.wait_for_function("()=>document.querySelector('video')?.currentTime>0.1")
+        assert page.evaluate("window.sameDocument")
+        assert page.evaluate("p=>JSON.parse(localStorage.getItem('ianime:library:v1')).episodes[p]",path)==old
+    finally:
+        ctx.close()
 
 
 def check_chapters(browser, site, mobile):
@@ -422,7 +461,13 @@ if __name__=="__main__":
         env=dict(os.environ,HOST="127.0.0.1",PORT=str(port),IANIME_ORIGIN=site,
                  API_ORIGIN=f"http://127.0.0.1:{mock.server_port}",IANIME_USERS=str(temp/"test.sqlite"),
                  IANIME_POPULAR="",NODE_ENV="production",IANIME_CF="0")
-        proc=subprocess.Popen(["bun","server.ts"],cwd=os.environ.get("TEST_WEB","apps/web"),env=env)
+        web=Path(os.environ.get("TEST_WEB","apps/web")).resolve()
+        # 只在隔离目录放测试清单，避免读写工作区或发行包中的实际分集设置。
+        (temp/"build").symlink_to(web/"build",target_is_directory=True)
+        entry=hashlib.sha256(lines[0]["manifest"].encode()).hexdigest()
+        (temp/"episodeWarnings.json").write_text(json.dumps([
+            dict(slug=warning_slug,key="1",entry=entry,note="测试旧线与本话不符。")]))
+        proc=subprocess.Popen(["bun",str(web/"server.ts")],cwd=temp,env=env)
         try:
             for _ in range(80):
                 if proc.poll() is not None:
@@ -437,6 +482,7 @@ if __name__=="__main__":
                                            executable_path=os.environ.get("TEST_CHROMIUM_PATH"))
                 try:
                     for mobile in (False,True):
+                        check_manual_history(browser,site,mobile)
                         check_chapters(browser,site,mobile)
                         check_next(browser,site,mobile,temp,mock)
                         run(browser,site,mobile,temp)

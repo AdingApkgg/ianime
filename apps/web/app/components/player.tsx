@@ -64,7 +64,7 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
     const player = video.current;
     if (!player || ended.current || !ready.current || player.currentTime <= 0) return;
     seek.current = programTime(player.currentTime, offset.current);
-    if (line.alternateCut || manualOnly) {
+    if (mode !== "episode") {
       alternatePositions.current.set(line.id, seek.current);
       return;
     }
@@ -239,13 +239,14 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
       el.removeEventListener("timeupdate", progress);
       el.removeEventListener("seeking", seeking);
       el.removeEventListener("playing", progress);
-      if (!line.alternateCut && !ended.current && ready.current && el.currentTime > 0)
+      // 站内切集会直接卸载旧播放器，和暂停、播完共用同一条进度边界。
+      if (mode === "episode" && !ended.current && ready.current && el.currentTime > 0)
         remember(slug, episode.episode_key, programTime(el.currentTime, offset.current), false);
       engine?.destroy();
       el.removeAttribute("src");
       el.load();
     };
-  }, [attempt, src, line.quality, slug, episode.episode_key]);
+  }, [attempt, src, line.quality, slug, episode.episode_key, mode]);
 
   return <>
     <div className="screen">
@@ -296,7 +297,7 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
               onEnded={event => {
                 if (switching.current || event.currentTarget !== video.current || ended.current) return;
                 ended.current = true;
-                if (line.alternateCut || manualOnly) {
+                if (mode !== "episode") {
                   alternatePositions.current.delete(line.id);
                   return;
                 }
