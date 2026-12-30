@@ -6,7 +6,8 @@ import { Hls } from "@videojs/hlsjs-video";
 import "@videojs/react/video/skin.css";
 import { Radio, RotateCcw } from "lucide-react";
 import { remember, resumeAt, type Episode, type Line } from "../lib/library";
-import { hlsBudgets, manifestPolicy, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../lib/line-health";
+import { hlsBudgets, manifestPolicy, nextLine, recordLine, slowFragment, switchOnError,
+  watchDelivery, withoutForbiddenRetry, type FragmentTransfer } from "../lib/line-health";
 import { timeline, programTime, sourceTime, verifiedTimeline, type Timeline } from "../lib/program-time";
 import { embeddedSource } from "../lib/embedded";
 
@@ -150,8 +151,12 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
       progress();
     };
     const mp4 = line.quality === "MP4" || (line.quality !== "HLS" && /\.mp4(?:$|[?#])/i.test(src));
-    const budget = hlsBudgets(manual.current, lines.some((item, i) =>
-      !item.alternateCut && item.quality !== "EMBED" && !tried.current.has(i) && i !== selected && item.manifest !== src));
+    const another = lines.some((item, i) =>
+      !item.alternateCut && item.quality !== "EMBED" && !tried.current.has(i) && i !== selected && item.manifest !== src);
+    const budget = hlsBudgets(manual.current, another);
+    const monitor = watchDelivery(line, manual.current, another, lines.some((item,i) =>
+      !tried.current.has(i) && !item.alternateCut && !!embeddedSource(slug,episode.episode_key,item)));
+    let fragment: {stats: FragmentTransfer} | undefined;
     const supported = mp4 || Hls.isSupported() || !!el.canPlayType("application/vnd.apple.mpegurl");
     const fail = () => {
       if (retired || switching.current || ended.current || el !== video.current) return;
@@ -179,7 +184,8 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
       if (ready.current && el.paused && !el.seeking) return progress();
       const limit = !ready.current ? (mp4 ? 20000 : budget.startup)
         : stream ? 14000 : mp4 ? 9000 : budget.stall;
-      if (performance.now() - lastProgress > limit) fail();
+      const now = performance.now(), wait = now - lastProgress;
+      if (wait > limit || (monitor && engine && slowFragment(wait, now, fragment?.stats))) fail();
     }, 1000);
     el.addEventListener("error", fail);
     el.addEventListener("timeupdate", progress);
@@ -204,6 +210,10 @@ export default function Player({ slug, episode, lines, manualOnly = false, onEnd
       });
       engine.on(Hls.Events.ERROR, (_, data) => {
         if (switchOnError(data.fatal, data.details, ready.current, data)) fail();
+      });
+      if (monitor) engine.on(Hls.Events.FRAG_LOADING, (_, {frag}) => {
+        // hls.js 在加载开始后才替换 stats。每次取当前引用，不跟踪字幕、音轨或预览图。
+        if (frag.type === "main" && frag.sn !== "initSegment") fragment = frag;
       });
       const setTimeline = ({live, fragments, totalduration}: NonNullable<Hls["levels"][number]["details"]>) => {
         offset.current = live ? undefined : line.timing

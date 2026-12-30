@@ -50,9 +50,11 @@ function configuredPrograms(): Programs {
 const programs = configuredPrograms();
 
 // 入口和章节任一变化都不能沿用旧时差。只把选中话用到的数值交给播放器。
-function readTiming(parts: unknown, cuts: unknown): LineTiming | undefined {
+function readTiming(parts: unknown, cuts: unknown, extraMs?: unknown): LineTiming | undefined {
   if (!Array.isArray(parts) || !parts.length || parts.length > 20000 ||
       !Array.isArray(cuts) || !cuts.length || cuts.length > 128) return;
+  if (extraMs !== undefined && (typeof extraMs !== "number" || !Number.isSafeInteger(extraMs) ||
+      extraMs <= 0 || extraMs > 60000)) return;
   let end = 0, cc = 0;
   for (const part of parts) {
     if (!Array.isArray(part) || part.length !== 3 || !part.every(Number.isSafeInteger)) return;
@@ -72,7 +74,7 @@ function readTiming(parts: unknown, cuts: unknown): LineTiming | undefined {
     length -= ms;
     edits.push({start: at / 1000, length: ms / 1000});
   }
-  if (length > 0 && length <= 86400000) return {parts, edits};
+  if (length > 0 && length <= 86400000) return extraMs === undefined ? {parts, edits} : {parts, edits, extraMs};
 }
 
 export function readLineTimings(raw: unknown) {
@@ -87,7 +89,7 @@ export function readLineTimings(raw: unknown) {
     const id = slug + "/" + key + "/" + entry;
     if (seen.has(id)) { times.delete(id); continue; }
     seen.add(id);
-    const timing = readTiming(parts, cuts);
+    const timing = readTiming(parts, cuts, row.extraMs);
     if (timing) times.set(id, timing);
   }
   return times;

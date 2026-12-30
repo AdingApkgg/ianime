@@ -1,5 +1,6 @@
 import { expect, test, spyOn } from "bun:test";
-import { hlsBudgets, manifestPolicy, nextLine, recordLine, switchOnError, withoutForbiddenRetry } from "../app/lib/line-health";
+import { hlsBudgets, manifestPolicy, nextLine, recordLine, switchOnError, withoutForbiddenRetry,
+  slowFragment, watchDelivery } from "../app/lib/line-health";
 import type { Line } from "../app/lib/library";
 
 function line(host: string, id: number): Line {
@@ -15,6 +16,33 @@ test("站外备线不挤掉可续播的直连，即使直连上次失败", () =>
   expect(nextLine([external,direct], new Set([1]))).toBe(0);
   expect(nextLine([external])).toBe(0);
   expect(nextLine([external],new Set([0]))).toBe(-1);
+});
+
+test("茅台仅在有已审外嵌且没有其他直连时检查慢片，手选仍允许等待", () => {
+  const mt = line("vodcnd14.sbjxc.com", 11);
+  expect(watchDelivery(mt,false,false,true)).toBeTrue();
+  expect(watchDelivery(mt,true,false,true)).toBeFalse();
+  expect(watchDelivery(mt,false,true,true)).toBeFalse();
+  expect(watchDelivery(mt,false,false,false)).toBeFalse();
+  expect(watchDelivery(line("vodcnd14.sbjxc.com.invalid",1),false,false,true)).toBeFalse();
+  expect(watchDelivery({...mt,quality:"MP4"},false,false,true)).toBeFalse();
+  expect(watchDelivery({...mt,alternateCut:true},false,false,true)).toBeFalse();
+});
+
+test("清单、首片和拖动分开计时，正常缓冲与即将完成的分片不提前换线", () => {
+  const sample = {loaded:105979,total:1635424,loading:{start:5000,first:6000,end:0},aborted:false};
+  expect(slowFragment(7999,12999,sample)).toBeFalse();
+  expect(slowFragment(11000,16000,sample)).toBeTrue();
+  expect(slowFragment(11000,16000,{...sample,loaded:1500000})).toBeFalse();
+  expect(slowFragment(11000,16000,{...sample,loading:{...sample.loading,start:14000}})).toBeFalse();
+  expect(slowFragment(11000,16000,{...sample,loading:{...sample.loading,end:14500}})).toBeFalse();
+  expect(slowFragment(9000,16000,{...sample,aborted:true})).toBeFalse();
+  expect(slowFragment(11000,16000,{...sample,total:0})).toBeFalse();
+  expect(slowFragment(11000,16000,{...sample,loaded:0,total:0})).toBeTrue();
+  expect(slowFragment(8000,12000)).toBeFalse();
+  expect(slowFragment(12000,18000)).toBeTrue();
+  // 上一片传得慢，但播放头刚前进过，不能因预缓冲慢而中断播放。
+  expect(slowFragment(800,38000,sample)).toBeFalse();
 });
 
 test("有备线时保留快速切换，手选和最后一条线路给冷清单留足时间", () => {

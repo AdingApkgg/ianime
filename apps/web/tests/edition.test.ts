@@ -102,6 +102,56 @@ test("冲突、空表或重复的版本清单不改变分集", () => {
     [{...row,alternates:row.programs}], [{...row,alternates:[url]}], [{...row,key:"07"}],
     [{...row,programs:[sha("a"),sha("a")]}]]) expect(readAlternateCuts(raw).size).toBe(0);
 });
+test("变长清单必须完整保留核准的正篇，只接受一段独立且唯一的额外分片", () => {
+  const parts = [[0,5000,1],[5000,4000,1],[9000,7000,2],[16000,6000,2],[22000,5000,3]];
+  const row = {slug:"bgm-2166",key:"188",entry:sha(url),parts,cuts:[[12000,-25760]],extraMs:17640};
+  const read = (cfg:typeof row) => timedLines(row.slug,row.key,[line],readLineTimings([cfg]))[0].timing!;
+  const mapped = read(row);
+  const parse = (p:number[][]) => p.map(([start,duration,cc]) => ({start:start/1000,duration:duration/1000,cc}));
+  // 分别在原清单断点和非断点插入同一段。节目时间线不能跟着源内坐标漂移。
+  function insert(i:number) {
+    const [at,,counter]=parts[i], cc=parts[i-1][2]+1;
+    let t=at;
+    const extra=[3000,3000,5000,3000,3000,640].map(ms=>{
+      const segment=[t,ms,cc];
+      t+=ms;
+      return segment;
+    });
+    return parse([...parts.slice(0,i),...extra,
+      ...parts.slice(i).map(([s,d,c])=>[s+17640,d,c+cc+1-counter])]);
+  }
+  expect(verifiedTimeline(mapped,parse(parts))).toEqual([{start:12,length:-25.76}]);
+  for (const i of [1,2,3,4]) {
+    const live = insert(i);
+    const marks=verifiedTimeline(mapped,live);
+    expect(marks).toHaveLength(2);
+    for (const at of [1,6,11,13,18,24]) {
+      const stored=programTime(at,mapped.edits);
+      const shifted=at+(at>parts[i][0]/1000 ? 17.64 : 0);
+      expect(sourceTime(stored,marks)).toBeCloseTo(shifted,3);
+      expect(programTime(shifted,marks)).toBeCloseTo(stored,3);
+    }
+    expect(verifiedTimeline({...mapped,extraMs:undefined},live)).toBeUndefined();
+    expect(verifiedTimeline({...mapped,extraMs:17641},live)).toBeUndefined();
+    const at = parts[i][0] / 1000;
+    for (const edit of [{start:at,length:-1},{start:at-.25,length:1}]) {
+      expect(verifiedTimeline({...mapped,edits:[edit]},live)).toBeUndefined();
+    }
+    for (const j of [i-1,i,i+6]) {
+      expect(verifiedTimeline(mapped,live.map((p,k)=>k===j ? {...p,gap:true} : p))).toBeUndefined();
+    }
+    for(const [j,what] of [[0,{duration:4.99}],[i,{cc:1}],[i+2,{start:0}],
+      [i+3,{cc:6}],[i+5,{duration:.639}],[i+6,{cc:2}],[live.length-1,{duration:4.999}]] as const) {
+      const other=live.map((p,k)=>k===j ? {...p,...what} : p);
+      expect(verifiedTimeline(mapped,other)).toBeUndefined();
+    }
+  }
+  for (const extraMs of [-10,0,NaN,1.5,60001]) expect(read({...row,extraMs})).toBeUndefined();
+  const repeated=parse([[0,3000,0],[3000,1000,1],[4000,2000,1],[6000,1000,2],[7000,2000,2],[9000,4000,3]]);
+  expect(verifiedTimeline({
+    parts:[[0,3000,0],[3000,1000,1],[4000,2000,1],[6000,4000,2]],edits:[],extraMs:3000,
+  },repeated)).toBeUndefined();
+});
 test("同一话的两个发行版在不同位置断开，换线和续播保留旧进度", () => {
   const parts = [[0,10000,0],[10000,9000,1],[19000,11000,1],[30000,10000,2]];
   const row = {slug:"bgm-2166",key:"302",entry:sha(url),parts,cuts:[[10000,-25760],[30000,8000]]};

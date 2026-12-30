@@ -1,5 +1,5 @@
 // 进度和换线以节目时间为准。保持播放源的签名清单原样，只换算已确认的差异。
-type Fragment = {start: number; duration: number; cc: number};
+type Fragment = {start: number; duration: number; cc: number; gap?: boolean};
 // start 是当前源中的时间。正数为此源多出的片段，负数为此源缺少的原版片段。
 type Edit = {start: number; length: number};
 export type Timeline = readonly Edit[];
@@ -7,15 +7,45 @@ export type Timeline = readonly Edit[];
 export type LineTiming = {
   parts: readonly [number, number, number][];
   edits: Timeline;
+  extraMs?: number;
 };
 
-export function verifiedTimeline(timing: LineTiming, fragments: readonly Fragment[]): Timeline | undefined {
-  if (!fragments.length || fragments.length !== timing.parts.length) return;
-  for (const [i, f] of fragments.entries()) {
-    const [start, duration, cc] = timing.parts[i];
-    if (Math.round(f.start * 1000) !== start || Math.round(f.duration * 1000) !== duration || f.cc !== cc) return;
+function samePart([start, duration, cc]: LineTiming["parts"][number], f: Fragment, shift = 0, counters = 0) {
+  return !f.gap && Math.round(f.start * 1000) === start + shift &&
+    Math.round(f.duration * 1000) === duration && f.cc === cc + counters;
+}
+
+export function verifiedTimeline({parts, edits, extraMs}: LineTiming, fragments: readonly Fragment[]): Timeline | undefined {
+  if (!parts.length) return;
+  const count = fragments.length - parts.length;
+  if (count === 0) return parts.every((part,i) => samePart(part,fragments[i])) ? edits : undefined;
+  if (!extraMs || count < 2 || count > 32) return;
+
+  // 在既有断点插入会多一个断点，其余情况多两个。先从末尾对齐，避免逐个候选重扫清单。
+  const shift = fragments[fragments.length-1].cc - parts[parts.length-1][2];
+  if (shift !== 1 && shift !== 2) return;
+  let suffix = parts.length;
+  while (suffix > 1 && samePart(parts[suffix-1],fragments[suffix-1+count],extraMs,shift)) suffix--;
+
+  // 正篇的每片起点、长度和断点须全部吻合，并且仅有一个完整、独立的额外区间。
+  let position: number | undefined;
+  for (let i = 1; i < parts.length; i++) {
+    if (!samePart(parts[i-1],fragments[i-1])) break;
+    if (i < suffix) continue;
+    const first = fragments[i], next = fragments[i+count];
+    if (first.cc !== fragments[i-1].cc + 1 || next.cc !== first.cc + 1 ||
+        Math.round(first.start*1000) !== parts[i][0]) continue;
+    const segment = fragments.slice(i,i+count);
+    if (!segment.every((f,j) => !f.gap && f.cc === first.cc && f.duration > 0 &&
+        Math.round((f.start+f.duration)*1000) === Math.round(fragments[i+j+1].start*1000))) continue;
+    if (position !== undefined) return;
+    position = parts[i][0]/1000;
   }
-  return timing.edits;
+  if (position === undefined) return;
+  const start=position, length=extraMs/1000;
+  if (edits.some(e=>e.start===start || (e.start<start && e.start+e.length>start))) return;
+  return [...edits.filter(e=>e.start<start),{start,length},
+    ...edits.filter(e=>e.start>start).map(e=>({...e,start:e.start+length}))];
 }
 const extra = [5567,2933,5700,3333,1533];
 const seven = [6000,3000,3000,3000,3000,6000,1760];

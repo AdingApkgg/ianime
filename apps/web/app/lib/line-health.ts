@@ -22,6 +22,30 @@ export function hlsBudgets(manual: boolean, another: boolean) {
     : {firstByte: 4500, manifest: 6000, startup: 8000, stall: 9000};
 }
 
+// 只有这组茅台主机在整片传输期间持续回小块数据。保留手选、无备线和双 HLS 的既有策略。
+export function watchDelivery(line: Line, manual: boolean, another: boolean, embedded: boolean) {
+  return !manual && !another && embedded && !line.alternateCut && line.quality === "HLS" &&
+    hostFor(line) === "vodcnd14.sbjxc.com";
+}
+
+export type FragmentTransfer = {
+  loaded: number; total: number; aborted: boolean;
+  loading: {start: number; first: number; end: number};
+};
+
+// 只在播放头确实停住时估计本片剩余时间。清单耗时不算入片速，刚拖动也重新等待。
+export function slowFragment(wait: number, now: number, stats?: FragmentTransfer) {
+  if (wait < 8000) return false;
+  if (!stats || stats.aborted) return wait >= 12000;
+  const {loaded, total, loading} = stats;
+  if (loading.end > 0 || !loading.start) return false;
+  const age = now - loading.start;
+  if (!loaded) return age >= 8000 || wait >= 15000;
+  if (loading.first < loading.start || total <= loaded) return false;
+  const elapsed = now - loading.first;
+  return elapsed >= 5000 && (total - loaded) * elapsed > loaded * 14000;
+}
+
 const playbackLoads = new Set(["manifestLoadError", "levelLoadError", "fragLoadError", "keyLoadError", "audioTrackLoadError"]);
 type LoadError = {
   response?: {code?: number} | null;
