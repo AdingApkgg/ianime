@@ -1,6 +1,6 @@
 """按 KazumiRules 声明的 XPath 和 API 规则检索日漫。"""
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from functools import lru_cache
 from html import unescape
@@ -39,11 +39,11 @@ def allowed(link, hosts):
 
 
 @contextmanager
-def catalog_session():
+def catalog_session(budget=None):
     """每次目录扫描单独复用 CONNECT 和 TLS，不跨站、跨任务或带到播放请求。"""
     with requests.Session() as session:
         session.trust_env = False
-        token = _catalog_session.set(session)
+        token = _catalog_session.set((session, budget))
         try:
             yield
         finally:
@@ -55,20 +55,37 @@ def fetch(link, hosts, method="GET", *, proxy=None, **options):
         raise ValueError("请求地址或方法未获来源配置允许")
     proxy = proxy or site_proxy.get()
     proxies = {"https": proxy} if proxy else None
-    session = _catalog_session.get() if method == "GET" and proxy else None
-    if session is not None:
-        # 只重试一次传输故障。证书、HTTP 状态、内容校验失败保持原有停止策略。
-        for attempt in range(2):
-            try:
-                return _read(session.request, method, link, proxies, (10, 20), options)
-            except requests.exceptions.SSLError as exc:
-                if attempt or "UNEXPECTED_EOF_WHILE_READING" not in str(exc):
-                    raise
-            except (requests.Timeout, requests.ConnectionError, ProtocolError, ReadTimeoutError):
-                if attempt:
-                    raise
-            time.sleep(1.2)
+    catalog = _catalog_session.get() if method == "GET" and proxy else None
+    if catalog is not None:
+        session, budget = catalog
+        with budget.page() if budget is not None else nullcontext():
+            return _catalog_read(session, link, proxies, options, budget)
     return _read(requests.request, method, link, proxies, (7, 12), options)
+
+
+def _catalog_read(session, link, proxies, options, budget):
+    # 只重试一次传输故障。证书、HTTP 状态、内容校验失败保持原有停止策略。
+    connect, delay = 10, 1.2
+    for attempt in range(2):
+        read = 20
+        if budget is not None:
+            read = min(budget.read_timeout, budget.remaining())
+            if read <= connect:
+                raise requests.ReadTimeout("目录页读取超时")
+        try:
+            data = _read(session.request, "GET", link, proxies, (connect, read), options)
+        except (requests.Timeout, requests.ConnectionError, ProtocolError, ReadTimeoutError) as exc:
+            if isinstance(exc, requests.exceptions.SSLError) and "UNEXPECTED_EOF_WHILE_READING" not in str(exc):
+                raise
+            if budget is not None and not budget.remaining():
+                raise requests.ReadTimeout("目录页读取超时") from exc
+            if attempt or (budget is not None and budget.remaining() <= connect + delay):
+                raise
+            time.sleep(delay)
+        else:
+            if budget is not None and not budget.remaining():
+                raise requests.ReadTimeout("目录页读取超时")
+            return data
 
 
 def _read(request, method, link, proxies, timeout, options):

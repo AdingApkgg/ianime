@@ -59,6 +59,7 @@ class FeedTest(unittest.TestCase):
             self.assertEqual(session.request.call_count, 3)
             self.assertFalse(session.trust_env)
             self.assertEqual(session.request.call_args.kwargs["proxies"], {"https":"http://127.0.0.1:3128"})
+            self.assertEqual(session.request.call_args.kwargs["timeout"], (10, 20))
             self.assertFalse(session.request.call_args.kwargs["allow_redirects"])
             sleep.assert_called_once()
             session.request.side_effect = None

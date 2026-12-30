@@ -42,13 +42,15 @@ class RoutingTest(unittest.TestCase):
             timeout = kazumi.requests.ReadTimeout()
             session.request.side_effect = [timeout, response]
             sync.collect(cfg, {}, {}, args)
-            network.assert_called_once_with(None, catalog=True)
+            network.assert_called_once()
+            self.assertEqual(network.call_args.args, (None,))
+            self.assertIsInstance(network.call_args.kwargs["catalog"], public_net.CatalogBudget)
             self.assertFalse(session.trust_env)
             self.assertEqual(session.request.call_count, 2)
             first, second = session.request.call_args_list
             self.assertEqual(first, second)
             self.assertEqual(first.kwargs["params"], {"ac": "detail", "pg": 1, "t": 30, "h": 2})
-            self.assertEqual(first.kwargs["timeout"], (10, 20))
+            self.assertEqual(first.kwargs["timeout"], (10, 60))
             self.assertEqual(first.kwargs["proxies"], {"https": "local"})
             reconcile.assert_called_once()
             self.assertIsNone(kazumi.site_proxy.get())
@@ -64,6 +66,79 @@ class RoutingTest(unittest.TestCase):
             self.assertEqual(session.request.call_count, 6)
             self.assertEqual(sleep.call_count, 2)
             reconcile.assert_called_once()
+
+    @patch("kazumi.time.sleep")
+    @patch("public_net.time.monotonic")
+    @patch("kazumi.requests.Session")
+    def test_slow_catalog_budget_includes_retries_and_resets_per_page(self, factory, now, sleep):
+        session = factory.return_value.__enter__.return_value
+        now.return_value = 100
+        budget = public_net.CatalogBudget()
+        def respond(*args, **kwargs):
+            now.return_value += 43
+            if session.request.call_count == 1:
+                raise kazumi.requests.ConnectionError()
+            response = MagicMock()
+            response.__enter__.return_value.status_code = 200
+            response.__enter__.return_value.raw.read.return_value = b"ok"
+            return response
+        session.request.side_effect = respond
+        def fetch(page):
+            return kazumi.fetch("https://feed.test/", ["feed.test"], proxy="local",
+                                params={"pg": page, "t": 30, "h": 2})
+        with kazumi.catalog_session(budget):
+            with self.assertRaises(kazumi.requests.ReadTimeout):
+                fetch(1)  # 即使有完整响应，超过整页期限也不交给上层。
+            self.assertEqual(budget.last_ms, 86000)
+            self.assertIsNone(budget.started)
+            self.assertEqual(fetch(2), "ok")
+            self.assertEqual(budget.last_ms, 43000)
+            self.assertIsNone(budget.started)
+        self.assertEqual([c.kwargs["timeout"] for c in session.request.call_args_list],
+                         [(10, 60), (10, 27), (10, 60)])
+        self.assertEqual([c.kwargs["params"]["pg"] for c in session.request.call_args_list], [1, 1, 2])
+        sleep.assert_called_once_with(1.2)
+        self.assertIsNone(kazumi._catalog_session.get())
+
+    @patch("kazumi.time.sleep")
+    @patch("public_net.time.monotonic")
+    @patch("kazumi.requests.Session")
+    def test_slow_catalog_does_not_restart_after_a_full_timeout(self, factory, now, sleep):
+        session = factory.return_value.__enter__.return_value
+        now.return_value = 0
+        def timeout(*args, **kwargs):
+            now.return_value = 61
+            raise kazumi.requests.ReadTimeout()
+        session.request.side_effect = timeout
+        with kazumi.catalog_session(public_net.CatalogBudget()):
+            with self.assertRaises(kazumi.requests.ReadTimeout):
+                kazumi.fetch("https://feed.test/", ["feed.test"], proxy="local")
+        session.request.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch("public_net.time.monotonic")
+    @patch("public_net.select.select")
+    @patch("public_net.connect")
+    def test_slow_catalog_tunnel_stops_trickling_response_at_page_deadline(self, connect, select, now):
+        budget = public_net.CatalogBudget()
+        tunnel = MagicMock()
+        tunnel.server = SimpleNamespace(auth="test", proxy_url=None, segment_entry=None,
+                                        age_player=False, idle_timeout=65, catalog=budget)
+        tunnel.headers = {"Proxy-Authorization": "test"}
+        tunnel.path = "feed.test:443"
+        peer = connect.return_value
+        peer.recv.return_value = b"x"
+        now.return_value = 0
+        def readable(peers, _, errors, wait):
+            self.assertEqual(wait, {0: 65, 42: 28, 69: 1}[now.return_value])
+            now.return_value = {0: 42, 42: 69, 69: 70}[now.return_value]
+            return [peer], [], []
+        select.side_effect = readable
+        with budget.page():
+            public_net.Tunnel.do_CONNECT(tunnel)
+        self.assertEqual(select.call_count, 3)
+        self.assertEqual(budget.last_ms, 70000)
+        self.assertIsNone(budget.started)
 
     @patch.dict(os.environ, IANIME_FEED_PROXY_FOR="")
     def test_direct_retry_is_opt_in_and_does_not_affect_spool(self):

@@ -24,7 +24,7 @@ import identity
 import kazumi
 import online_sources
 import provider_feed as feed
-from public_net import public_network, public_url
+from public_net import CatalogBudget, public_network, public_url
 
 
 EDITION_PENDING = "等待分集版本复核"
@@ -870,8 +870,9 @@ def collect(cfg, titles, index, args):
     pid = cfg["id"]
     upstream = feed_proxy(cfg)
     # 目录传输重试与上游代理分开选择。直连的慢目录仍通过本地公网校验通道。
-    retry = not args.spool and (bool(upstream) or cfg.get("catalog_retry") is True)
-    with connect() as db, public_network(upstream, catalog=retry) as (proxy, _):
+    budget = CatalogBudget() if not args.spool and cfg.get("catalog_retry") is True else None
+    retry = not args.spool and (bool(upstream) or budget is not None)
+    with connect() as db, public_network(upstream, catalog=budget) as (proxy, _):
         if not db.execute("SELECT pg_try_advisory_lock(1095649615,hashtext(%s))",(pid,)).fetchone()[0]:
             return
         db.execute("INSERT INTO provider_cursor(provider) VALUES (%s) ON CONFLICT DO NOTHING",(pid,))
@@ -884,7 +885,7 @@ def collect(cfg, titles, index, args):
             return
         token = kazumi.site_proxy.set(proxy)
         try:
-            with kazumi.catalog_session() if retry else nullcontext():
+            with kazumi.catalog_session(budget) if retry else nullcontext():
                 changes = scan(db,cfg,args.pages,args.spool)
             bound = reconcile(db,cfg,titles,index,args.rules,args.details,args.revisit_unmatched)
             print(pid,"changed",changes,"indexed",bound,flush=True)
@@ -899,6 +900,8 @@ def collect(cfg, titles, index, args):
             print(pid,"paused",msg,flush=True)
         finally:
             kazumi.site_proxy.reset(token)
+            if budget is not None and budget.last_ms is not None:
+                print(pid, "catalog last page ms", budget.last_ms, flush=True)
 
 
 def main():
