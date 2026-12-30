@@ -166,7 +166,7 @@ class Tunnel(BaseHTTPRequestHandler):
 
 
 @contextmanager
-def public_network(proxy_url=None, *, segment_entry=None, age_player=False, playback=False):
+def public_network(proxy_url=None, *, segment_entry=None, age_player=False, playback=False, catalog=False):
     if age_player and segment_entry is not None:
         raise ValueError("播放器和分片须使用独立通道")
     if segment_entry is not None and segment_entry not in SEGMENT_TARGETS:
@@ -176,8 +176,8 @@ def public_network(proxy_url=None, *, segment_entry=None, age_player=False, play
         server.age_player = age_player
         server.proxy_url = proxy_url
         # 慢速验播会等清单 24 秒、分片 30 秒，浏览器负责在 34 秒内结束单次检查。
-        # 只有验播通道需要延长空闲时间。普通网页和目录代理保留原来的上限。
-        server.idle_timeout = 35 if playback else (25 if proxy_url else 15)
+        # 复用会话的目录读取超时为 20 秒，避免直连通道提前截断响应。
+        server.idle_timeout = 35 if playback else (25 if proxy_url or catalog else 15)
         token = secrets.token_hex(20)
         server.auth = "Basic " + base64.b64encode(f"worker:{token}".encode()).decode()
         port = server.server_port

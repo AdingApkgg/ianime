@@ -4,12 +4,13 @@ from dataclasses import replace
 import os
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import psycopg
 
 import episode_match
 import identity
+import kazumi
 import provider_feed as feed
 import public_net
 import source_index as sync
@@ -17,6 +18,69 @@ from chapter_editions import Cut, Entry, digest
 
 
 class RoutingTest(unittest.TestCase):
+    @patch.dict(os.environ, IANIME_FEED_PROXY_FOR="")
+    @patch("kazumi.time.sleep")
+    def test_baidu_direct_catalog_recovers_one_read_timeout(self, sleep):
+        cfg = next(p for p in feed.load_providers() if p["id"] == "bdzy")
+        args = SimpleNamespace(pages=1, spool=None, rules=None, details=0, revisit_unmatched=False)
+        db = MagicMock()
+        db.execute.return_value.fetchone.side_effect = [(True,), (False, None)] * 4
+        def scan(*_):
+            page = feed.fetch_page(cfg, 1, hours=2)
+            self.assertEqual((page.page, page.raw_count), (1, 0))
+            return 0
+        with patch("source_index.connect", return_value=nullcontext(db)), \
+             patch("source_index.public_network", return_value=nullcontext(("local", {}))) as network, \
+             patch("source_index.scan", side_effect=scan), patch("source_index.reconcile", return_value=0) as reconcile, \
+             patch("kazumi.requests.request", side_effect=AssertionError("普通请求不应接管百度目录")), \
+             patch("kazumi.requests.Session") as factory:
+            session = factory.return_value.__enter__.return_value
+            response = MagicMock()
+            body = response.__enter__.return_value
+            body.status_code = 200
+            body.raw.read.return_value = b'{"code":1,"page":1,"pagecount":0,"list":[]}'
+            timeout = kazumi.requests.ReadTimeout()
+            session.request.side_effect = [timeout, response]
+            sync.collect(cfg, {}, {}, args)
+            network.assert_called_once_with(None, catalog=True)
+            self.assertFalse(session.trust_env)
+            self.assertEqual(session.request.call_count, 2)
+            first, second = session.request.call_args_list
+            self.assertEqual(first, second)
+            self.assertEqual(first.kwargs["params"], {"ac": "detail", "pg": 1, "t": 30, "h": 2})
+            self.assertEqual(first.kwargs["timeout"], (10, 20))
+            self.assertEqual(first.kwargs["proxies"], {"https": "local"})
+            reconcile.assert_called_once()
+            self.assertIsNone(kazumi.site_proxy.get())
+            self.assertIsNone(kazumi._catalog_session.get())
+            for status in (429, 503):
+                body.status_code = status
+                session.request.side_effect = [response]
+                sync.collect(cfg, {}, {}, args)
+                self.assertEqual(db.execute.call_args.args[1], (True, f"来源 HTTP {status}", 60, "bdzy"))
+            session.request.side_effect = [timeout, timeout]
+            sync.collect(cfg, {}, {}, args)
+            self.assertEqual(db.execute.call_args.args[1], (False, "ReadTimeout", 10, "bdzy"))
+            self.assertEqual(session.request.call_count, 6)
+            self.assertEqual(sleep.call_count, 2)
+            reconcile.assert_called_once()
+
+    @patch.dict(os.environ, IANIME_FEED_PROXY_FOR="")
+    def test_direct_retry_is_opt_in_and_does_not_affect_spool(self):
+        db = MagicMock()
+        db.execute.return_value.fetchone.side_effect = [(True,), (False, None)] * 2
+        args = SimpleNamespace(pages=1, spool=None, rules=None, details=0, revisit_unmatched=False)
+        with patch("source_index.connect", return_value=nullcontext(db)), \
+             patch("source_index.public_network", return_value=nullcontext(("local", {}))) as network, \
+             patch("source_index.scan", return_value=0), patch("source_index.reconcile", return_value=0), \
+             patch("kazumi.catalog_session") as session:
+            sync.collect(dict(id="sample", kind="maccms"), {}, {}, args)
+            args.spool = "offline"
+            sync.collect(dict(id="bdzy", kind="maccms", catalog_retry=True), {}, {}, args)
+            for call in network.call_args_list:
+                self.assertFalse(call.kwargs["catalog"])
+            session.assert_not_called()
+
     def test_compatible_single_requires_an_explicit_subject(self):
         with patch("sys.argv", ["source_index.py", "--compatible-single"]), patch("sys.stderr"), \
              patch("source_index.connect") as connect, self.assertRaises(SystemExit) as error:

@@ -92,6 +92,7 @@
     "name": "百度",
     "kind": "maccms",
     "incremental_hours": true,
+    "catalog_retry": true,
     "endpoint": "https://api.apibdzy.com/api.php/provide/vod/",
     "site_hosts": [
       "api.apibdzy.com"

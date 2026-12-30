@@ -868,7 +868,10 @@ def feed_proxy(cfg):
 
 def collect(cfg, titles, index, args):
     pid = cfg["id"]
-    with connect() as db, public_network(feed_proxy(cfg)) as (proxy, _):
+    upstream = feed_proxy(cfg)
+    # 目录传输重试与上游代理分开选择。直连的慢目录仍通过本地公网校验通道。
+    retry = not args.spool and (bool(upstream) or cfg.get("catalog_retry") is True)
+    with connect() as db, public_network(upstream, catalog=retry) as (proxy, _):
         if not db.execute("SELECT pg_try_advisory_lock(1095649615,hashtext(%s))",(pid,)).fetchone()[0]:
             return
         db.execute("INSERT INTO provider_cursor(provider) VALUES (%s) ON CONFLICT DO NOTHING",(pid,))
@@ -881,7 +884,7 @@ def collect(cfg, titles, index, args):
             return
         token = kazumi.site_proxy.set(proxy)
         try:
-            with kazumi.catalog_session() if feed_proxy(cfg) and not args.spool else nullcontext():
+            with kazumi.catalog_session() if retry else nullcontext():
                 changes = scan(db,cfg,args.pages,args.spool)
             bound = reconcile(db,cfg,titles,index,args.rules,args.details,args.revisit_unmatched)
             print(pid,"changed",changes,"indexed",bound,flush=True)
