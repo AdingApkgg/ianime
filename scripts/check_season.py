@@ -1,4 +1,5 @@
 """在隔离环境逐集实播，输出不含签名地址的验收记录。"""
+from urllib.parse import urlsplit
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -73,13 +74,13 @@ def catalog(season):
                     page.wait_for_timeout(1600)
                     page.screenshot(path=OUT/f"{label}-season.png",full_page=True)
                     page.get_by_role("link",name="全部新番").click()
-                    page.wait_for_url("**/library?season=current")
+                    page.wait_for_url("**/?season=current")
                     expect(page.locator(".result-count")).to_contain_text(f"共 {len(season)} 部")
                     expect(page.locator(".posters .poster")).to_have_count(min(36, len(season)))
                     page.goto(BASE+"/anime/frieren",wait_until="domcontentloaded")
                     expect(page.locator(".episodes a")).to_have_count(28)
                     page.get_by_role("button", name="正序").click()
-                    expect(page.locator(".episodes a").first).to_have_attribute("href","/anime/frieren/28")
+                    expect(page.locator(".episodes a").first).to_have_attribute("href",urlsplit(page.url).path+"/28")
                 finally:
                     ctx.close()
             assert not b.contexts

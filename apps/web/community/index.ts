@@ -1,3 +1,4 @@
+import {messagePath} from "../app/lib/url-index.server";
 import {openState,check,Problem,limits,secret,digest,type User} from "./db";
 import {createPush} from "./push";
 import {comments} from "./comments";
@@ -100,7 +101,14 @@ export function community({path,origin,api,upstream=fetch,deliver}:Config) {
       const result=await upstream(api+"/api/admin/stats",{headers:{authorization:authorization!},redirect:"error",signal:AbortSignal.timeout(6000)});
       await result.body?.cancel();
       check(result.status===200,403,"管理凭据无效");
-      if (!write) return json(thread.queue(q.get("state")||"pending",before));
+      if (!write) {
+        const page=thread.queue(q.get("state")||"pending",before);
+        const items=page.items.map(item=>{
+          const row=item as {episode:string};
+          return {...row,href:messagePath(row.episode+"#comments")};
+        });
+        return json({...page,items});
+      }
       thread.moderate(input.id,input.state,input.updated);
       return json({ok:true});
     }
@@ -144,7 +152,9 @@ export function community({path,origin,api,upstream=fetch,deliver}:Config) {
     }
     if (route==="inbox") {
       if (write) db.run("UPDATE inbox SET unread=0 WHERE uid=?",[u.id]);
-      return json(db.query("SELECT id,title,url,unread,created FROM inbox WHERE uid=? ORDER BY id DESC LIMIT 50").all(u.id));
+      const rows=db.query<{id:number;title:string;url:string;unread:number;created:number},[string]>(
+        "SELECT id,title,url,unread,created FROM inbox WHERE uid=? ORDER BY id DESC LIMIT 50").all(u.id);
+      return json(rows.map(item=>({...item,url:messagePath(item.url)})));
     }
     if (route==="push" && write) {
       limit("push/"+u.id,10);

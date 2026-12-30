@@ -5,6 +5,21 @@ import zipfile
 from pathlib import Path
 
 
+def entry(subject, aid):
+    """为已筛选的动画组装公开字段。未定档作品不填写虚构年份。"""
+    ident = subject["id"]
+    tags = subject.get("meta_tags") or []
+    title = subject["name_cn"] or subject["name"]
+    fav = subject["favorite"]
+    popularity = sum(fav[key] for key in ("wish", "done", "doing", "on_hold", "dropped"))
+    return dict(id=ident, slug="frieren" if ident == 400602 else f"bgm-{ident}",
+                anilist=aid, title=title, native=subject["name"], score=subject["score"],
+                year=int(subject["date"][:4]) if subject.get("date") else None, favorites=popularity,
+                tags=[t for t in tags if t != "日本"][:5],
+                synopsis=" ".join((subject["summary"] or "").split())[:420],
+                poster=f"https://api.bgm.tv/v0/subjects/{ident}/image?type=large")
+
+
 def ranking(subjects, mapping, count):
     links = {}
     for item in mapping["items"]:
@@ -24,15 +39,7 @@ def ranking(subjects, mapping, count):
         title = subject["name_cn"] or subject["name"]
         if not title or not subject["date"] or not subject["date"][:4].isdigit():
             continue
-        fav = subject["favorite"]
-        popularity = sum(fav[key] for key in ("wish", "done", "doing", "on_hold", "dropped"))
-        aid = links.get(ident)
-        rows[ident] = dict(id=ident, slug="frieren" if ident == 400602 else f"bgm-{ident}",
-                           anilist=aid, title=title, native=subject["name"], score=subject["score"],
-                           year=int(subject["date"][:4]), favorites=popularity,
-                           tags=[t for t in tags if t != "日本"][:5],
-                           synopsis=" ".join((subject["summary"] or "").split())[:420],
-                           poster=f"https://api.bgm.tv/v0/subjects/{ident}/image?type=large")
+        rows[ident] = entry(subject, links.get(ident))
     ordered = sorted(rows.values(), key=lambda x: (-x["favorites"], x["id"]))[:count]
     if len(ordered) != count:
         raise ValueError("可用的日漫条目不足，保留上次快照")

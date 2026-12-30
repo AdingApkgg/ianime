@@ -8,6 +8,8 @@ import unicodedata
 import episode_match
 import kazumi
 
+ARCHIVE = "bangumi-archive-v1"
+
 QUERY = """query($ids:[Int]){Page(perPage:50){media(id_in:$ids,type:ANIME,
  countryOfOrigin:"JP",isAdult:false,status_in:[FINISHED,RELEASING]){
  id title{native romaji english} countryOfOrigin isAdult duration episodes startDate{year}
@@ -96,6 +98,8 @@ def episode_seconds(row):
         return list(version.seconds)
     if m.get("episodes") != row["max_episode"]:
         return None
+    if m.get("_origin") == ARCHIVE:
+        return m.get("_seconds")
     version = (*key, row["max_episode"], m["duration"])
     if m.get("format") == "ONA" and version in _ONA_MINUTES:
         return [v*60 for v in _ONA_MINUTES[version]]
@@ -245,6 +249,17 @@ def candidate(row, item):
             or item.get("status") not in ("FINISHED", "RELEASING")
             or not media_year or (item.get("startDate") or {}).get("year") != media_year):
         return None
+    if row.get("archive") is not None or item.get("_origin") == ARCHIVE:
+        if (row.get("archive") != ARCHIVE or item.get("_origin") != ARCHIVE
+                or row.get("type") != 2 or row.get("country") != "JP" or row.get("nsfw") is not False
+                or item.get("_subject") != row["id"] or item.get("_relation") not in ("exact", "linked")
+                or item.get("_chapters") not in ("api", "archive")
+                or item.get("_name") not in ("native", "subtitle", "mapping")
+                or item.get("_relation") != "linked" and item.get("_name") != "native"
+                or not isinstance(item.get("_seconds"), list) or len(item["_seconds"]) != item.get("episodes")
+                or not all(_positive(v) and v<86400 for v in item["_seconds"])
+                or item["status"] != "FINISHED" or item.get("title", {}).get("native") != row["native"]):
+            return None
     title = item.get("title") or {}
     native = title.get("native")
     if not native or not _same_work(row, item) or not _format_agrees(row["native"], item):

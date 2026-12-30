@@ -1,3 +1,4 @@
+import {seriesPath,playPath} from "../lib/urls";
 import { Bookmark, BookmarkCheck, ChevronLeft, ChevronRight, Check, ExternalLink, Play, ListVideo, ArrowDownUp } from "lucide-react";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
@@ -35,11 +36,11 @@ export function Follow({ slug }: {slug: string}) {
   </button>;
 }
 
-export function EpisodeLink({ slug, ep, active, compact }: {
-  slug: string; ep: Episode; active?: boolean; compact?: boolean;
+export function EpisodeLink({ slug, position, ep, active, compact }: {
+  slug: string; position?:number; ep: Episode; active?: boolean; compact?: boolean;
 }) {
-  const path = watchPath(slug, ep.episode_key);
-  const record = useLibrary().episodes[path];
+  const path = playPath({slug,position},ep.episode_key);
+  const record = useLibrary().episodes[watchPath(slug, ep.episode_key)];
   if (ep.manualOnly) return <Link className={"episode ep-manual"+(compact ? " ep-number" : "")} to={path}
     aria-current={active ? "page" : undefined} aria-label={ep.label+" · 仅手选"} title={ep.title}>
     {ep.label}<small>仅手选</small>
@@ -86,16 +87,16 @@ export function SeriesInfo({slug, row, series, pending, compact, children, manua
     </div>
     <div className="sheet-heading">
       <div className="eyebrow"><span/>{ranks.join(" · ") || "日本动画"}</div>
-      {compact ? <h2><Link to={"/anime/"+slug}>{title}</Link></h2> : <h1>{title}</h1>}
+      {compact ? <h2><Link to={seriesPath(row ?? {slug})}>{title}</Link></h2> : <h1>{title}</h1>}
       {row?.native && row.native!==title && <div className="native-title" lang="ja">{row.native}</div>}
     </div>
     <div className="sheet-meta">
       <div className="meta">
         {row && row.score>0 && <strong>★ {row.score.toFixed(1)}</strong>}
         {!!row?.info?.votes && <span>{row.info.votes.toLocaleString("zh-CN")} 人评分</span>}
-        {season ? <Link to={"/library?season="+row?.season}>{season[1]} 年 {"冬春夏秋"[Number(season[2])-1]}季</Link> :
-          <span>{row?.year || series?.year} 年</span>}
-        {row?.format && <Link to={"/library?format="+encodeURIComponent(row.format)}>{row.format}</Link>}
+        {season ? <Link to={"/?season="+row?.season}>{season[1]} 年 {"冬春夏秋"[Number(season[2])-1]}季</Link> :
+          <span>{row?.year || series?.year ? (row?.year ?? series?.year)+" 年" : "年份待定"}</span>}
+        {row?.format && <Link to={"/?format="+encodeURIComponent(row.format)}>{row.format}</Link>}
         {row?.status && <span>{statusLabels[row.status]}</span>}
         {row && row.favorites>0 && <span>{row.favorites.toLocaleString("zh-CN")} 人收藏</span>}
         <span>{series && manual ? "已收录 "+series.episode_count+" 集 · "+manual+" 集需手选" :
@@ -114,11 +115,11 @@ export function SeriesInfo({slug, row, series, pending, compact, children, manua
         </dd></div>}
       </dl>
       {tags.length>0 && <div className="meta sheet-tags">{tags.map(tag=>
-        <Link key={tag} to={"/library?tag="+encodeURIComponent(tag)}>{tag}</Link>)}</div>}
+        <Link key={tag} to={"/?tag="+encodeURIComponent(tag)}>{tag}</Link>)}</div>}
       {(schedule || !!row?.platforms?.length) && <div className="sheet-air">
         {!!row?.platforms?.length && <b>放送平台</b>}
         {schedule && <span>{schedule}</span>}
-        {row?.platforms?.map(name=><Link key={name} to={"/library?platform="+encodeURIComponent(name)}>{name}</Link>)}
+        {row?.platforms?.map(name=><Link key={name} to={"/?platform="+encodeURIComponent(name)}>{name}</Link>)}
       </div>}
     </div>
     <div className="actions">
@@ -134,8 +135,8 @@ export function Related({row}:{row?:Subject}) {
   if (!row?.info?.related.length) return null;
   return <section className="surface"><div className="section-title"><h2>相关作品</h2></div>
     <div className="mine-list">{row.info.related.map(s=>
-      <Link key={s.slug} to={"/anime/"+s.slug}><img alt="" loading="lazy" src={s.poster} referrerPolicy="no-referrer"/>
-        <div><h3>{s.title}</h3><p>{s.year} 年</p></div></Link>)}</div>
+      <Link key={s.slug} to={seriesPath(s)}><img alt="" loading="lazy" src={s.poster} referrerPolicy="no-referrer"/>
+        <div><h3>{s.title}</h3><p>{s.year ? s.year+" 年":"年份待定"}</p></div></Link>)}</div>
   </section>;
 }
 
@@ -153,7 +154,7 @@ export function SeriesExtras({official, synopsis, empty}: {
     </section>}
     <section className="intro anime-intro"><h2>番剧简介</h2>
       <p>{synopsis || "暂无简介"}</p>
-      {empty && <div>暂无已验证的站内播放线路 <Link to="/library?play=1">查看可播番剧</Link></div>}
+      {empty && <div>暂无已验证的站内播放线路 <Link to="/?play=1">查看可播番剧</Link></div>}
     </section>
   </>;
 }
@@ -182,8 +183,8 @@ function EpisodeRange<T>({items, size, label, number, active, children}: {
   </>;
 }
 
-function ChapterGuide({slug, live, pending, reverse, current, resume, manual}: {
-  slug:string; live:string[]; pending:string[]; reverse:boolean; current?:string; resume?:string; manual:string[];
+function ChapterGuide({slug, position, live, pending, reverse, current, resume, manual}: {
+  slug:string; position?:number; live:string[]; pending:string[]; reverse:boolean; current?:string; resume?:string; manual:string[];
 }) {
   const guide = useRef<HTMLDetailsElement>(null);
   const [open,setOpen] = useState(false);
@@ -240,9 +241,9 @@ function ChapterGuide({slug, live, pending, reverse, current, resume, manual}: {
               {c.title || "暂无标题"}
               {note && <span>{note}</span>}
             </a>
-            {mode==="manual" ? <Link to={watchPath(slug,c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
+            {mode==="manual" ? <Link to={playPath({slug,position},c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
               aria-label={"第 "+c.episode_key+" 集仅手选"}>仅手选</Link>
-              : mode==="live" ? <Link to={watchPath(slug,c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
+              : mode==="live" ? <Link to={playPath({slug,position},c.episode_key)} aria-current={current===c.episode_key ? "page" : undefined}
               aria-label={"播放第 "+c.episode_key+" 集"}>{current===c.episode_key ? "当前集" : "播放"}</Link>
               : mode==="pending" ? <ResolveButton episode={c.episode_key} compact/> : <small>暂无入口</small>}
           </div>;
@@ -252,8 +253,8 @@ function ChapterGuide({slug, live, pending, reverse, current, resume, manual}: {
   </details>;
 }
 
-export function EpisodePicker({slug, episodes, pending, current, resume}: {
-  slug:string; episodes:Episode[]; pending:string[]; current?:string; resume?:string;
+export function EpisodePicker({slug, position, episodes, pending, current, resume}: {
+  slug:string; position?:number; episodes:Episode[]; pending:string[]; current?:string; resume?:string;
 }) {
   const [reverse,setReverse] = useState(false);
   if (!episodes.length && !pending.length) return null;
@@ -269,12 +270,12 @@ export function EpisodePicker({slug, episodes, pending, current, resume}: {
         aria-pressed={reverse} onClick={()=>setReverse(!reverse)}><ArrowDownUp size={16}/>{reverse ? "倒序" : "正序"}</button>}
     </div>
     <div className="episode-totals">{episodes.length-manual.length} 集可播{manual.length>0 && " · "+manual.length+" 集需手选"}{pending.length>0 && " · "+pending.length+" 集待验播"}</div>
-    {/^bgm-[1-9]\d*$/.test(slug) && <ChapterGuide key={slug} slug={slug} live={episodes.map(ep=>ep.episode_key)}
+    {/^bgm-[1-9]\d*$/.test(slug) && <ChapterGuide position={position} key={slug} slug={slug} live={episodes.map(ep=>ep.episode_key)}
       pending={pending} manual={manual} reverse={reverse} current={current} resume={resume}/>}
     {episodes.length>0 && <EpisodeRange key={"live"+group} items={ordered} size={current ? 24 : 48} label={manual.length ? "选集" : "可播"}
       active={current || (!reverse ? resume : undefined)} number={ep=>ep.episode_key}>
       {items=><div className={"episodes"+(compact ? " ep-grid" : "")}>
-        {items.map(ep=><EpisodeLink key={ep.episode_key} compact={compact} slug={slug} ep={ep} active={current===ep.episode_key}/>)}
+        {items.map(ep=><EpisodeLink position={position} key={ep.episode_key} compact={compact} slug={slug} ep={ep} active={current===ep.episode_key}/>)}
       </div>}
     </EpisodeRange>}
     {pending.length>0 && <div className={"waiting-episodes"+(pending.length>24 ? " grouped" : "")}>
@@ -297,14 +298,14 @@ export function Showcase({ data, home = false, children }: {data: Detail; home?:
       <img className="hero-art" alt="" fetchPriority="high" src={series.artwork} />
       <div className="wrap hero-body">
         <div className="eyebrow"><span />{home ? "本期精选" : "番剧详情"}</div>
-        <h1>{home ? <Link to={"/anime/" + series.slug}>{series.title}</Link> : series.title}</h1>
+        <h1>{home ? <Link to={seriesPath(series)}>{series.title}</Link> : series.title}</h1>
         <div className="meta">
           <span>{series.year}</span><span>{updateLabel(series)}</span>
-          {series.tags.map(tag => <Link key={tag} to={"/library?q=" + encodeURIComponent(tag)}>{tag}</Link>)}
+          {series.tags.map(tag => <Link key={tag} to={"/?q=" + encodeURIComponent(tag)}>{tag}</Link>)}
         </div>
         <p>{series.synopsis}{series.next_air_at && <><br/>{airing(series)}</>}</p>
         <div className="flex items-center gap-3">
-          {target && <Link to={watchPath(series.slug, target.episode_key)} className="primary">
+          {target && <Link to={playPath(series, target.episode_key)} className="primary">
             <Play fill="currentColor" size={18}/>{resume ? "继续观看 · " + target.label : "立即播放"}
           </Link>}
           <Follow slug={series.slug} />
@@ -322,7 +323,7 @@ export function Showcase({ data, home = false, children }: {data: Detail; home?:
         <EpisodeLink key={ep.episode_key} slug={series.slug} ep={ep} />)}</div>
       {series.credit && <div className="credits"><a href={series.homepage ?? undefined}>{series.credit}</a>
         {series.license_url && <a href={series.license_url}>原作许可</a>}</div>}
-      {home && <Link className="more" to={"/anime/" + series.slug}>查看番剧详情 <ChevronRight size={16}/></Link>}
+      {home && <Link className="more" to={seriesPath(series)}>查看番剧详情 <ChevronRight size={16}/></Link>}
     </section>
   </>;
 }

@@ -1,6 +1,7 @@
 import {Moderation} from "../components/comments";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router";
+import {seriesPath} from "../lib/urls";
 import { Activity, ArrowRight, RefreshCw, ShieldCheck } from "lucide-react";
 import { CollectionReport } from "../components/collection-report";
 
@@ -16,7 +17,7 @@ type Source = {
 type Job = {source_id:string; episode_key:string; title:string; state:string; attempts:number; last_error:string|null};
 type Line = {id:number; name:string; quality:string; enabled:boolean; available:boolean};
 type Entry = {id:number; title:string; label:string; key:string; published:boolean; lines:Line[]};
-type Show = {id:number; slug:string; title:string; published:boolean; anilist_id:number|null; country_code:string|null; episodes:Entry[];episode_count:number};
+type Show = {id:number; slug:string; position?:number; title:string; published:boolean; anilist_id:number|null; country_code:string|null; episodes:Entry[];episode_count:number};
 type Season = {anilist_id:number;native_title:string;season_name:string;aired:number;total_episodes:number|null;
   next_air_at:number|null;finished:boolean;ready:number};
 type Data = { sources:Source[]; jobs:Job[]; catalog:Show[]; seasonal:Season[]; source_count:number; show_count:number };
@@ -151,7 +152,7 @@ export default function Admin() {
     </>}
     <h2><Activity size={20}/> 番剧来源 <small>共 {data.source_count} 条</small></h2>
     {pages("sources",data.source_count)}
-    <p>仅收录 AniList 标记为日本出品的动画。<a className="admin-link" href="https://github.com/Predidit/KazumiRules">Kazumi 规则库 ↗</a></p>
+    <p>仅收录日本动画。目录和可播放分集分开核验。<a className="admin-link" href="https://github.com/Predidit/KazumiRules">Kazumi 规则库 ↗</a></p>
     {!data.sources.length && <p>暂无匹配的来源。</p>}
     {selected.map(sourceRow)}
     {pending.length>0 && <details className="my-5">
@@ -169,7 +170,7 @@ export default function Admin() {
     {catalog.map(s=>s.country_code !== "JP" || !s.anilist_id ? <article key={s.id}>
       <div className="row"><span className="grow">{s.title}</span><small>未通过日漫校验，前台不可见</small></div>
     </article> : <article key={s.id}>
-      <div className="row"><Link className="grow" to={"/anime/"+s.slug}>{s.title} ↗</Link>
+      <div className="row"><Link className="grow" to={seriesPath(s)}>{s.title} ↗</Link>
         <a className="admin-link" href={"https://anilist.co/anime/"+s.anilist_id}>日本 · AniList {s.anilist_id} ↗</a>
         {control({type:"series",id:s.id,enabled:!s.published},s.published?"整部下架":"整部上架")}</div>
       {pages("ep",s.episode_count,s.slug)}

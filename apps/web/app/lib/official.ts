@@ -62,7 +62,7 @@ const hamiPolice = [
   ["335",344,143843,"阿两小顽童"],
 ] as const;
 
-export function officialEpisode(row: {id:number; year:number; slug:string}, key:string) {
+export function officialEpisode(row: {id:number; year:number|null; slug:string}, key:string) {
   if (row.id===2166 && row.year===1996 && row.slug==="bgm-2166") {
     const item = hamiPolice.find(([episode])=>episode===key);
     return item ? {
@@ -93,7 +93,7 @@ export function officialEpisode(row: {id:number; year:number; slug:string}, key:
   return null;
 }
 
-export function officialVideos(row: {id:number; year:number; slug:string}) {
+export function officialVideos(row: {id:number; year:number|null; slug:string}) {
   if (row.slug!=="bgm-"+row.id) return null;
   const matches = (v: {id:number; year:number}) => v.id===row.id && v.year===row.year;
   const catalog = catalogs.find(matches);

@@ -1,10 +1,10 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router";
 import { ListVideo, LoaderCircle } from "lucide-react";
-import { watchPath } from "../lib/library";
+import {playPath} from "../lib/urls";
 
 // 快捷按钮和选集列表共用一次轮询。离开页面取消等待，已提交的同集任务继续复用。
-function useDemand(slug: string) {
+function useDemand(slug: string, position?:number) {
   const navigate = useNavigate();
   const active = useRef<AbortController | null>(null);
   const [waiting, setWaiting] = useState("");
@@ -56,7 +56,7 @@ function useDemand(slug: string) {
       }
       if (!controller.signal.aborted) {
         window.clearTimeout(timeout);
-        await navigate(watchPath(slug,key));
+        await navigate(playPath({slug,position},key));
       }
     } catch {
       if (!controller.signal.aborted) fail("解析服务暂时不可用，请稍后重试。");
@@ -72,8 +72,8 @@ function useDemand(slug: string) {
 
 const Demand = createContext<ReturnType<typeof useDemand> | null>(null);
 
-export function DemandScope({slug,children}:{slug:string; children:ReactNode}) {
-  const state = useDemand(slug);
+export function DemandScope({slug,position,children}:{slug:string; position?:number; children:ReactNode}) {
+  const state = useDemand(slug,position);
   return <Demand.Provider value={state}>{children}</Demand.Provider>;
 }
 

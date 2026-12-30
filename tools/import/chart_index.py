@@ -25,7 +25,11 @@ def _strings(values):
 
 
 def _validate(row):
-    if (not all(_positive(row.get(k)) for k in ("position", "id", "year"))
+    undated = (row.get("archive") == identity.ARCHIVE and "year" in row and row["year"] is None
+               and row.get("country") == "JP" and row.get("type") == 2 and row.get("nsfw") is False
+               and row.get("anilist") is None and row.get("_title_link") is None)
+    if (not all(_positive(row.get(k)) for k in ("position", "id"))
+            or not (_positive(row.get("year")) or undated)
             or not all(isinstance(row.get(k), str) and row[k].strip() for k in ("slug", "title", "native"))
             or not re.fullmatch(r"[a-z0-9-]+", row["slug"])
             or row.get("anilist") is not None and not _positive(row["anilist"])
@@ -51,6 +55,8 @@ def prepare(rows):
         row = raw.copy()
         positions = row.pop("ranks", {})
         _validate(row)
+        if row["year"] is None and positions:
+            raise ValueError("无年份的占位条目不能进入榜单")
         if catalog.setdefault(row["id"], row) != row:
             raise ValueError(f"同一 Bangumi ID 的目录数据冲突 {row['id']}")
         for name, rank in positions.items():

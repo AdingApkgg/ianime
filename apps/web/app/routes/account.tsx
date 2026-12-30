@@ -139,13 +139,13 @@ export default function Account() {
             await authenticate("logout",{});setCode("");setForm(false);setNotice("已退出登录");
           })}><LogOut size={16}/>退出</button></div>
         <div className="account-stat">{[
-          ["我的追番",lib.follows.length,"/library?tab=following"],["分集收藏",lib.favorites.length,"/library?tab=favorites"],
-          ["观看历史",Object.keys(lib.history).length,"/library?tab=history"],["声优关注",lib.cast.length,"/cast"],
+          ["我的追番",lib.follows.length,"/following"],["分集收藏",lib.favorites.length,"/favorites"],
+          ["观看历史",Object.keys(lib.history).length,"/history"],["声优关注",lib.cast.length,"/cast"],
         ].map(([name,count,to])=><Link key={to} to={String(to)}><b>{count}</b>{name}</Link>)}</div>
         <div className="account-tools">
           <button className="secondary" onClick={()=>{importGuest();setNotice("已合并本机访客记录，原记录仍会保留。");}}>合并访客记录</button>
           <button className="secondary" onClick={()=>setForm(!form)}><KeyRound size={15}/>{form?"收起":"修改密码"}</button>
-          {/^\/anime\/[a-z0-9-]+\/\d+$/.test(back)&&<Link to={back+"#comments"} className="primary">返回评论</Link>}
+          {/^\/(?:anime\/)?[a-z0-9-]+\/[1-9]\d{0,5}$/.test(back)&&<Link to={back+"#comments"} className="primary">返回评论</Link>}
         </div>
         {form&&fields}
         <p role="status">{notice}</p>

@@ -63,7 +63,7 @@ def refresh(db, reviewed_media=None):
                 rows.append((r, old))
         return update_media(db, rows, reviewed_media)
     rows = db.execute("""SELECT catalog,media FROM directory_title
-        WHERE (catalog->>'anilist' IS NOT NULL OR subject_id=ANY(%s)) AND
+        WHERE NOT (catalog ? 'archive') AND (catalog->>'anilist' IS NOT NULL OR subject_id=ANY(%s)) AND
             (checked_at IS NULL OR checked_at<now() - CASE WHEN media->>'status'='RELEASING'
             THEN interval '4 hours' ELSE interval '14 days' END)
         ORDER BY checked_at NULLS FIRST,position LIMIT 50""",
@@ -289,6 +289,18 @@ def reviewed_sequence(cfg, item, row, part):
 def links_for(cfg, item, row, rule, *, new_binding=False):
     links = defaultdict(list)
     key = (cfg["id"], item.source)
+    if row.get("_identity", {}).get("_origin") == identity.ARCHIVE:
+        # 归档扩充的条目只接入同年日本发行的完整正片，来源缺号不得按数组下标补齐。
+        if (cfg["kind"] != "maccms" or item.area not in ("日本", "JP", "Japan")
+                or item.year != row["series"]["year"] or key in identity._PINS or key in TRACKS
+                or key in CUTS or key in online_sources.PARTS or key in episode_match.EDITIONS
+                or online_sources.requires_edition(row)):
+            raise Conflict("归档来源缺少同版正片证据")
+        total = row["max_episode"]
+        for name, entries in complete_roads(item, total, feature=total == 1):
+            for label, url in entries:
+                links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((name, url))
+        return links
     if (track := TRACKS.get(key)) and track.observed:
         if cfg["kind"] != "maccms" or not track.agrees(row, item.title, item.year):
             raise ValueError("分集版本身份不符")
@@ -437,7 +449,7 @@ def bind(db, cfg, item, row, links, rule):
         db.execute("SELECT pg_advisory_xact_lock(1095649614,%s)", (aid,))
         # 新的在线来源只能接入已核定的正篇。先取锁再读取章节，避免跨版本绑定。
         key = (pid,item.source)
-        strict = online_sources.strict(key)
+        strict = online_sources.strict(key) or row.get("_identity", {}).get("_origin") == identity.ARCHIVE
         indexed = strict or db.execute("SELECT to_regclass('bangumi_chapter') IS NOT NULL").fetchone()[0]
         tracks = TRACKS.get(key)
         refs = chapters.references(db,row) if strict or tracks else {}
@@ -652,7 +664,7 @@ def isolate(db, pid, external_id):
             (pid,external_id))
 
 
-def complete_roads(item, total):
+def complete_roads(item, total, *, feature=False):
     # 不允许不同播放组互补缺口，也不允许忽略无法识别的标签后重新计数。
     raw = feed._play_groups(item)
     groups = feed.roads(item, total, reject_overflow=True)
@@ -660,6 +672,9 @@ def complete_roads(item, total):
         raise ValueError("派生来源缺少可用播放组")
     # MacCMS 常同时返回网页播放器和 HLS。两组的编号都要完整，只有直链参与验播。
     for entries in raw.values():
+        if feature and total == 1 and len(entries) == 1:
+            # 单集的 HD、正片等名称由 feed.roads 识别，不能让其他标签进入候选。
+            continue
         numbers = [re.fullmatch(kazumi.NUMBER, entry.partition("$")[0].strip()) for entry in entries]
         if (len(numbers) != total or not all(numbers)
                 or {int(m[1]) for m in numbers} != set(range(1,total+1))):
@@ -798,7 +813,7 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
         else:
             row = identity.match(index, title, year, check_detail=bool(cfg.get("detail_xpath")))
         # 剧场版分类内也有逐话上映的 OVA，仅允许精确到站点 ID 的单集映射。
-        if not row or (cfg.get("single") and row["_identity"].get("episodes") != 1
+        if not row or (row.get("_identity", {}).get("_origin") == identity.ARCHIVE and cfg["kind"] != "maccms") or (cfg.get("single") and row["_identity"].get("episodes") != 1
                        and "target_episode" not in identity._PARTS.get((pid,source), {})):
             skipped.append(("unmatched",pid,source))
             continue

@@ -1,3 +1,5 @@
+import { positions } from "./app/lib/url-index.server";
+import { redirectPath } from "./app/lib/urls";
 import { community } from "./community/index";
 import { createRequestHandler, type ServerBuild } from "react-router";
 import { online } from "./online";
@@ -9,11 +11,6 @@ const build = await import(path) as ServerBuild;
 const render = createRequestHandler(build, "production");
 const api = process.env.API_ORIGIN || "http://127.0.0.1:8080";
 const files = new Set(new Bun.Glob("**/*").scanSync({ cwd: "./build/client", onlyFiles: true }));
-const aliases:Record<string,string> = {
-  "/anime":"/", "/anime/genres":"/genres", "/anime/cast":"/cast",
-  "/anime/schedule":"/weekly", "/anime/rankings":"/rankings",
-  "/anime/favorites":"/library?tab=favorites", "/anime/history":"/library?tab=history",
-};
 
 const host=process.env.HOST || "127.0.0.1";
 const port=Number(process.env.PORT || 3000);
@@ -32,13 +29,11 @@ const server = Bun.serve({
   hostname: process.env.HOST || "127.0.0.1",
   port: Number(process.env.PORT || 3000),
   async fetch(request, server) {
-    const { pathname, search } = new URL(request.url);
-    const legacy=aliases[pathname] ?? (/^\/anime\/cast\/[^/]+$/.test(pathname)
-      ? pathname.slice(6) : /^\/anime\/series\/[a-z0-9-]+$/.test(pathname)
-      ? pathname.replace("/series/","/") : null);
-    if (legacy && ["GET","HEAD"].includes(request.method)) {
-      const target = pathname==="/anime" && search ? "/library" : legacy;
-      return new Response(null,{status:308,headers:{Location:target+(target.includes("?")?"":search)}});
+    const url=new URL(request.url);
+    const { pathname, search } = url;
+    if (request.method==="GET" || request.method==="HEAD") {
+      const target=redirectPath(url,positions);
+      if (target) return new Response(null,{status:308,headers:{Location:target}});
     }
     if (pathname === "/navigation-rules.json") {
       return new Response('{"prefetch":[]}', {headers:{
@@ -88,6 +83,13 @@ const server = Bun.serve({
       const response = await fetch(api + pathname + search, { method: request.method, headers, redirect: "manual",
         body: write ? await request.text() : undefined })
         .catch(() => new Response(null, { status: 502 }));
+      if (pathname === "/api/admin/overview" && request.method==="GET" && response.ok) {
+        try {
+          const report=await response.json() as {catalog:{slug:string;position?:number}[]};
+          for (const row of report.catalog) row.position=positions.get(row.slug);
+          return Response.json(report,{headers:{"Cache-Control":"private, no-store"}});
+        } catch { return new Response(null, {status:502}); }
+      }
       const episode = /^\/api\/v1\/series\/(bgm-18692)\/episodes\/([1-9]\d*)\/lines$/.exec(pathname);
       if (!episode || !response.ok || request.method !== "GET") return response;
       try {

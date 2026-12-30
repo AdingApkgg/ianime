@@ -1,3 +1,6 @@
+import {seriesPath,playPath,hasCatalogFilters} from "../lib/urls";
+import {libraryData} from "../lib/browse.server";
+import {LibraryView} from "../components/library-view";
 import { PersonalRows } from "../components/personal";
 import { libraryOptions } from "../lib/library-filters";
 import { Link } from "react-router";
@@ -12,6 +15,15 @@ import { WeeklyPanel } from "../components/weekly";
 import { resumeEpisode, useLibrary, watchPath } from "../lib/library";
 
 export async function loader({request}: Route.LoaderArgs) {
+  const query=new URL(request.url).searchParams;
+  if (hasCatalogFilters(query)) {
+    const library=await libraryData(request);
+    return {library,offline:library.offline};
+  }
+  return homeData(query);
+}
+
+async function homeData(query:URLSearchParams) {
   const rows = await collection();
   if (!rows.length) return null;
   const now = Math.floor(Date.now()/1000);
@@ -23,7 +35,7 @@ export async function loader({request}: Route.LoaderArgs) {
     seasonal:seasonal.slice(0,6).map(card),
   };
   if (!rows[0].id) return {...shared,demo:await detail((rows.find(r=>r.slug==="frieren") ?? rows[0]).slug)};
-  const selected = new URL(request.url).searchParams.get("board");
+  const selected = query.get("panel");
   const board = availableBoards.find(b=>b.key===selected) ?? availableBoards.at(0);
   const top = ranked(rows,board);
   const ready = rows.filter(r=>r.live);
@@ -51,21 +63,21 @@ export async function loader({request}: Route.LoaderArgs) {
     total:top.length, ready:ready.slice(0,6).map(card),
     top:top.slice(0,12).map(card), board, boards:availableBoards, week:weeklyEntries(rows), now,
     otherBoards:availableBoards.filter(b=>b!==board).map(b=>({
-      title:b.label+"榜",url:"/library?board="+b.key,items:ranked(rows,b).slice(0,5).map(card),
+      title:b.label+"榜",url:"/?board="+b.key,items:ranked(rows,b).slice(0,5).map(card),
     })),
     scores:sorted.slice(0,3).map(card)};
 }
 
-export const meta = () => [{title:"iAnime · 热门日漫在线追番"},
+export const meta = ({loaderData}:Route.MetaArgs) => [{title:loaderData && "library" in loaderData ? "番剧库 · iAnime" : "iAnime · 热门日漫在线追番"},
   {name:"description",content:"查看当季日漫、每周放送表和 Bangumi 三榜，追番并接着上次的进度观看。"}];
 
-type HomeData = NonNullable<Awaited<ReturnType<typeof loader>>>;
+type HomeData = NonNullable<Awaited<ReturnType<typeof homeData>>>;
 type Feature = Extract<HomeData,{features:unknown}>["features"][number];
 
 function Season({season,seasonal}:Pick<HomeData,"season"|"seasonal">) {
   return seasonal.length ? <section className="seasonal">
     <div className="section-title"><CalendarDays size={22}/><h2>{season}新番</h2>
-      <Link className="sort ml-auto" to="/library?season=current">全部新番 <ChevronRight size={16}/></Link>
+      <Link className="sort ml-auto" to="/?season=current">全部新番 <ChevronRight size={16}/></Link>
     </div>
     <Posters items={seasonal}/>
   </section> : null;
@@ -84,13 +96,13 @@ function QuickEpisodes({feature:f}:{feature:Feature}) {
     </button>
     <div className="quick-list">
       {keys.slice(0,10).map(key=>{
-        const path = watchPath(f.slug,key);
-        const last = library.episodes[path];
+        const path = playPath(f,key);
+        const last = library.episodes[watchPath(f.slug,key)];
         return <Link key={key} to={path} data-watched={last?.ended || undefined}
           aria-label={f.title+" 第 "+key+" 集"}>{key}</Link>;
       })}
     </div>
-    <Link className="sort" to={"/anime/"+f.slug+"#episodes"}>选集 · {f.episodesList.length}<ChevronRight size={14}/></Link>
+    <Link className="sort" to={seriesPath(f)+"#episodes"}>选集 · {f.episodesList.length}<ChevronRight size={14}/></Link>
   </div>;
 }
 
@@ -99,7 +111,7 @@ function Featured({features,count}:{features:Feature[];count:number}) {
   const f = features[active] ?? features[0];
   const last = useLibrary().history[f.slug];
   const {key,resume} = resumeEpisode(f.episodesList,last);
-  const href = "/anime/"+f.slug;
+  const href = seriesPath(f);
   return <section className="featured spotlight">
     <img className="back" src={f.poster} alt="" referrerPolicy="no-referrer"/>
     <div className="spotlight-main">
@@ -107,13 +119,13 @@ function Featured({features,count}:{features:Feature[];count:number}) {
         <div className="spotlight-heading">
           <div className="eyebrow"><b>本期精选</b>共 {count} 部番剧</div>
           <h1><Link to={href}>{f.title}</Link></h1>
-          <div className="meta">{f.score>0 && <strong>★ {f.score.toFixed(1)}</strong>}{f.year} 年
+          <div className="meta">{f.score>0 && <strong>★ {f.score.toFixed(1)}</strong>}{f.year ? f.year+" 年":"年份待定"}
             {f.format && <span>{f.format}</span>}{f.status==="airing" && <span>连载中</span>}
             <span>{f.label}</span>
           </div>
         </div>
         <div className="actions">
-          <Link className="primary" to={key ? watchPath(f.slug,key) : href}>
+          <Link className="primary" to={key ? playPath(f,key) : href}>
             {key ? <><Play fill="currentColor" size={18}/>{resume ? "继续观看 · "+key:"立即播放"}</> : <>番剧详情 <ChevronRight size={18}/></>}
           </Link><Follow slug={f.slug}/>
           {key && <Link className="series-link" to={href}>查看详情 <ChevronRight size={15}/></Link>}
@@ -136,7 +148,7 @@ function Ranking({items,title,url}:{items:ReturnType<typeof card>[];title:string
     <div className="section-title"><Trophy size={21}/><h2>{title}</h2>
       <Link className="sort ml-auto" to={url}>查看更多 <ChevronRight size={16}/></Link>
     </div>
-    {items.map((s,i)=><Link key={s.slug} to={"/anime/"+s.slug}>
+    {items.map((s,i)=><Link key={s.slug} to={seriesPath(s)}>
       <b>{i+1}</b><img src={s.poster} loading="lazy" alt="" referrerPolicy="no-referrer"/>
       <span>{s.title}</span>{s.score>0 && <strong>★ {s.score.toFixed(1)}</strong>}
     </Link>)}
@@ -145,6 +157,7 @@ function Ranking({items,title,url}:{items:ReturnType<typeof card>[];title:string
 
 export default function Home({loaderData:data}: Route.ComponentProps) {
   if (!data) return <div className="empty">还没有已发布的番剧</div>;
+  if ("library" in data) return <LibraryView data={data.library}/>;
   if ("demo" in data) return <Showcase data={data.demo} home>
     <div className="wrap"><Season {...data}/></div>
   </Showcase>;
@@ -154,9 +167,9 @@ export default function Home({loaderData:data}: Route.ComponentProps) {
     <section className="quick-facets">
       {([["tag","标签"],["year","年份"],["platform","平台"]] as const).map(([key,label])=>
         <div key={key}><b>{label}</b>{data.facets[key].map(item=>
-          <Link key={item} to={"/library?"+new URLSearchParams({[key]:item})}>{item}</Link>)}</div>)}
-      <div><b>状态</b><Link to="/library?status=airing">连载中</Link>
-        <Link to="/library?status=finished">已完结</Link><Link className="more" to="/library">全部筛选 <ChevronRight size={14}/></Link></div>
+          <Link key={item} to={"/?"+new URLSearchParams({[key]:item})}>{item}</Link>)}</div>)}
+      <div><b>状态</b><Link to="/?status=airing">连载中</Link>
+        <Link to="/?status=finished">已完结</Link><Link className="more" to="/library">全部筛选 <ChevronRight size={14}/></Link></div>
     </section>
     <div className="panels">
       <WeeklyPanel items={data.week} now={data.now}/>
@@ -171,19 +184,19 @@ export default function Home({loaderData:data}: Route.ComponentProps) {
     <Season {...data}/>
     {data.airing.length>0 && <section>
       <div className="section-title"><Clapperboard size={21}/><h2>连载中</h2>
-        <Link className="sort ml-auto" to="/library?status=airing">更多 <ChevronRight size={16}/></Link></div>
+        <Link className="sort ml-auto" to="/?status=airing">更多 <ChevronRight size={16}/></Link></div>
       <Posters items={data.airing}/>
     </section>}
     {data.ready.length>0 && <section><div className="section-title"><Clapperboard size={22}/><h2>在线放映</h2>
-      <Link className="sort ml-auto" to="/library?play=1">全部可播 <ChevronRight size={16}/></Link></div>
+      <Link className="sort ml-auto" to="/?play=1">全部可播 <ChevronRight size={16}/></Link></div>
       <Posters items={data.ready}/></section>}
     <section><div className="section-title"><Flame size={22}/><h2>Bangumi 榜单</h2>
-      <Link className="sort ml-auto" to={data.board ? "/library?board="+data.board.key : "/library"}>全部 {data.total} 部 <ChevronRight size={16}/></Link></div>
-      <BoardTabs boards={data.boards} active={data.board} url={b=>"/?board="+b?.key}/>
+      <Link className="sort ml-auto" to={data.board ? "/?board="+data.board.key : "/library"}>全部 {data.total} 部 <ChevronRight size={16}/></Link></div>
+      <BoardTabs boards={data.boards} active={data.board} url={b=>"/?panel="+b?.key}/>
       <Posters items={data.top} board={data.board}/></section>
     {data.shelves.map(list=><section key={list.tag}>
       <div className="section-title"><h2>{list.tag}</h2><small>{list.count} 部</small>
-        <Link className="sort ml-auto" to={"/library?tag="+encodeURIComponent(list.tag)}>更多 <ChevronRight size={16}/></Link></div>
+        <Link className="sort ml-auto" to={"/?tag="+encodeURIComponent(list.tag)}>更多 <ChevronRight size={16}/></Link></div>
       <Posters items={list.items}/>
     </section>)}
     {data.otherBoards.length>0 && <div className="panels">

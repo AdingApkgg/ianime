@@ -1,3 +1,4 @@
+import {seriesPath,hasCatalogFilters} from "../lib/urls";
 import {useAccount} from "../lib/library";
 import {UserRound} from "lucide-react";
 import {Dialog} from "@base-ui/react/dialog";
@@ -8,16 +9,16 @@ import type {suggestions} from "../lib/popular.server";
 
 const links = [
   ["/","首页",House],["/library","番剧库",Library],["/genres","分类",Shapes],
-  ["/rankings","排行榜",Trophy],["/weekly","放送表",CalendarDays],["/cast","声优",Mic],
-  ["/library?tab=following","我的追番",Bookmark],["/library?tab=favorites","分集收藏",Heart],
-  ["/library?tab=history","观看历史",History],
+  ["/rankings","排行榜",Trophy],["/schedule","放送表",CalendarDays],["/cast","声优",Mic],
+  ["/following","我的追番",Bookmark],["/favorites","分集收藏",Heart],
+  ["/history","观看历史",History],
 ] as const;
 
 function SearchBox() {
   const [open,setOpen]=useState(false);
   const {pathname,search}=useLocation();
   const params=new URLSearchParams(search);
-  const scoped=pathname==="/library" && !params.has("tab");
+  const scoped=(pathname==="/library" || pathname==="/" && hasCatalogFilters(params)) && !params.has("tab");
   const [query,setQuery]=useState("");
   const [hits,setHits]=useState<ReturnType<typeof suggestions>>([]);
   const [selected,setSelected]=useState(-1);
@@ -47,11 +48,11 @@ function SearchBox() {
         </div>
         <form className="flex gap-2 mt-5" onSubmit={e=>{
           e.preventDefault();setOpen(false);
-          if (hits[selected]) return navigate("/anime/"+hits[selected].slug);
+          if (hits[selected]) return navigate(seriesPath(hits[selected]));
           const filters=scoped?new URLSearchParams(params):new URLSearchParams();
           filters.delete("page");
           if (query.trim()) filters.set("q",query.trim());else filters.delete("q");
-          navigate("/library?"+filters);
+          navigate("/?"+filters);
         }}>
           <input autoFocus type="search" value={query} autoComplete="off" maxLength={60}
             aria-label="番名或标签" placeholder="番名、日文名、标签或简介" onChange={e=>setQuery(e.target.value)}
@@ -63,8 +64,8 @@ function SearchBox() {
           <button className="primary">搜索</button>
         </form>
         <div className="suggestions" aria-live="polite">
-          {hits.map((s,i)=><Link key={s.slug} to={"/anime/"+s.slug} data-selected={i===selected} onClick={()=>setOpen(false)}>
-            <img alt="" src={s.poster} referrerPolicy="no-referrer"/><span>{s.title}</span><small>{s.year}</small>
+          {hits.map((s,i)=><Link key={s.slug} to={seriesPath(s)} data-selected={i===selected} onClick={()=>setOpen(false)}>
+            <img alt="" src={s.poster} referrerPolicy="no-referrer"/><span>{s.title}</span><small>{s.year ?? "年份待定"}</small>
           </Link>)}
         </div>
       </Dialog.Popup>
@@ -75,8 +76,8 @@ function SearchBox() {
 export function Header() {
   const {pathname,search}=useLocation();
   const {user,unread}=useAccount();
-  const tab=new URLSearchParams(search).get("tab");
-  const active=pathname.startsWith("/cast/")?"/cast":pathname==="/library" && tab?pathname+"?tab="+tab:pathname;
+  const active=pathname.startsWith("/cast/")?"/cast":
+    pathname==="/" && hasCatalogFilters(new URLSearchParams(search)) ? "/library" : pathname;
   const [open,setOpen]=useState(false);
   const nav=links.map(([url,title,Icon])=><Link key={url} to={url} aria-current={active===url?"page":undefined} onClick={()=>setOpen(false)}>
     <Icon size={17}/>{title}</Link>);
@@ -111,7 +112,8 @@ export function Footer() {
   },[]);
   return <footer className="wrap site-footer"><div>
     {links.slice(1,6).map(([url,title])=><Link key={url} to={url}>{title}</Link>)}
-  </div><div>iAnime · <a href="https://github.com/AdingApkgg/ianime">开源项目</a> · AGPL-3.0</div>
+  </div><div>目录来自 <a href="https://bgm.tv/">Bangumi</a> · <a href="https://github.com/bangumi-data/bangumi-data">bangumi-data</a> · <a href="https://github.com/rensetsu/db.bangumi.rensetsu-xingxi">Rensetsu</a> · <a href="https://github.com/manami-project/anime-offline-database">Anime Offline Database</a></div>
+  <div>iAnime · <a href="https://github.com/AdingApkgg/ianime">开源项目</a> · AGPL-3.0</div>
   {visible && <button className="back-top" aria-label="返回顶部" onClick={()=>window.scrollTo({top:0})}><ArrowUp size={18}/></button>}
   </footer>;
 }

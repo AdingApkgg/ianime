@@ -10,6 +10,12 @@
 
 [生产部署说明](deploy/README.md) 包含榜单快照、增量同步、后台补线、按需解析和恢复步骤。每个站点独立维护分页进度，已绑定的站内条目按外部 ID 追更。可播分集直接播放，待解析分集由用户点选，解码通过后进入播放页。下文的季番采集器仍可独立使用。
 
+### 站内网址和目录
+
+首页用 `/`，搜索用 `/?q=番名`。番剧库、放送表、追番和历史分别在 `/library`、`/schedule`、`/following` 和 `/history`。详情用 `/{目录序号}`，播放用 `/{目录序号}/{站内集号}`。序号只追加，换榜不改号。原 `/anime/{slug}`、分集分享及 `/weekly` 通过 308 转到新地址。用户记录和评论仍使用原键。无正式目录的本地演示保留 slug。
+
+[扩充全站日漫目录](deploy/README.md#扩充全站日漫目录)使用 Bangumi 归档。收录、分集对照、来源匹配和实播是独立状态。没有正片证据的条目只展示资料。
+
 ### 分集与旧线路复核
 
 用 [Bangumi 分集目录](https://github.com/bangumi/api/blob/master/open-api/v0.yaml) 的条目、章节 ID 和正篇集号核对站内分集。遇到跨季累计编号、海外拆分版或上下集，逐话核对片内标题和版本。只有核实过的位置、时长与入口摘要才能写进 `tools/import/chapter_editions.json`。来源顺序、入口或片长改变后暂停该条发布。
@@ -74,7 +80,7 @@ python3 -m venv .venv
 .venv/bin/python tools/import/worker.py --enable-new tools/import/season.json tools/import/frieren.json
 ```
 
-在第三个终端进入 `ianime/apps/web` 运行 `bun server.ts`。访问 [首页](http://127.0.0.1:3000/)、[播放第 1 集](http://127.0.0.1:3000/anime/frieren/1) 或 [采集管理](http://127.0.0.1:3000/dash/anime)。管理令牌只在当前页面内使用。对外服务请使用 HTTPS。
+在第三个终端进入 `ianime/apps/web` 运行 `bun server.ts`。访问 [首页](http://127.0.0.1:3000/)、[播放第 1 集](http://127.0.0.1:3000/frieren/1) 或 [采集管理](http://127.0.0.1:3000/dash/anime)。管理令牌只在当前页面内使用。对外服务请使用 HTTPS。
 
 | 设置 | 作用 |
 | --- | --- |

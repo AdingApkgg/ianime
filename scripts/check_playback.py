@@ -11,7 +11,7 @@ import check_catalog
 
 OUT = Path(os.environ["EVIDENCE"])
 WEB = os.environ["WEB_URL"]
-SHOW = "/anime/sea-train"
+SHOW = "/sea-train"
 API = WEB + "/api/v1/series/sea-train"
 results = []
 
@@ -96,7 +96,7 @@ def check(browser, mobile):
         page.get_by_role("button", name="收藏本集", exact=True).click()
         page.get_by_role("button", name="点赞", exact=True).click()
         for tab in ("favorites","likes"):
-            page.goto(WEB+"/library?tab="+tab, wait_until="domcontentloaded")
+            page.goto(WEB+"/"+tab, wait_until="domcontentloaded")
             expect(page.locator(".saved-episodes a")).to_have_attribute("href", SHOW+"/2")
             page.locator(".saved-episodes button").click()
             expect(page.locator(".saved-episodes a")).to_have_count(0)
@@ -144,6 +144,7 @@ def cold_manifest(browser, manual):
 def timeout_last_manifest(browser):
     """第一条明确拒绝，第二条首次无响应。仅给最后一条清单一次超时恢复机会。"""
     context = browser.new_context()
+    pending = []
     try:
         page = context.new_page()
         calls = []
@@ -155,13 +156,18 @@ def timeout_last_manifest(browser):
                 route.fulfill(status=403)
             elif calls.count("b") > 1:
                 route.continue_()
-            # 首次 b 保持挂起，让真实的 HLS 请求超时并由加载器取消。
+            else:
+                # 先让播放器自己超时。断言结束后再显式释放测试拦截器。
+                pending.append(route)
 
         page.route("**/1/a/index.m3u8", respond)
         page.route("**/1/b/index.m3u8", respond)
         page.goto(WEB + SHOW + "/1", wait_until="domcontentloaded")
         playing(page, 480)
         assert calls == ["a", "b", "b"], calls
+        for route in pending:
+            route.abort()
+        page.unroute_all(behavior="wait")
     finally:
         context.close()
 
@@ -189,7 +195,7 @@ def paused_fallback(browser, mobile, *, stalled=False):
           v.currentTime = 13;
         }""")
         if not stalled:
-            pending[0].fulfill(status=403)
+            pending[0].fulfill(status=403)  # 留下引用以校验请求次数
         page.wait_for_function("""() => {
           const v = document.querySelector("video");
           return v && v.videoHeight === 480 && v.readyState >= 2 && !v.seeking;
@@ -202,6 +208,10 @@ def paused_fallback(browser, mobile, *, stalled=False):
         playing(page, 480, 13)
         if not stalled:
             assert len(pending) == 1
+        else:
+            for route in pending:
+                route.abort()
+        page.unroute_all(behavior="wait")
     finally:
         context.close()
 

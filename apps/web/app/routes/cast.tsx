@@ -13,7 +13,7 @@ export async function loader({params,request}:Route.LoaderArgs) {
   if (params.name) {
     const ids=castTitles(params.name);
     if (!ids) throw new Response(null,{status:404});
-    const roles=(await collection()).filter(r=>ids.has(r.id)).sort((a,b)=>b.year-a.year || b.score-a.score);
+    const roles=(await collection()).filter(r=>ids.has(r.id)).sort((a,b)=>(b.year??0)-(a.year??0) || b.score-a.score);
     const list=paginate(roles,page,36);
     return {name:params.name,offline:roles[0]?.offline,...list,items:list.items.map(card)};
   }

@@ -13,7 +13,7 @@ def field(box, label):
 
 
 def discovery(rows, subjects, records):
-    # 仅对三榜已审定的同一作品扩展信息。不会把关联条目加进目录。
+    # 仅对已审定的同一作品扩展信息。不会把关联条目加进目录。
     titles = {row["id"]:row for row in rows}
     info = {}
     for s in subjects:
@@ -67,18 +67,49 @@ def discovery(rows, subjects, records):
     return info
 
 
+def merge_catalog(rows, info, previous):
+    """旧条目保留原署名，关联项限已选目录。搜索译名不参与跨源身份确认。"""
+    ids = {r["id"] for r in rows}
+    result = {}
+    for row in rows:
+        sid = row["id"]
+        item = info.get(sid)
+        existing = previous.get(str(sid))
+        if not (item or existing):
+            continue
+        current = dict(existing or item)
+        current["related"] = list(dict.fromkeys(
+            i for source in (existing, item) if source for i in source.get("related", [])
+            if i != sid and i in ids))
+        names = [*current.get("aliases", []), *row.get("aliases", [])]
+        if names:
+            current["aliases"] = list(dict.fromkeys(
+                s.strip() for s in names if isinstance(s, str) and s.strip() and len(s) <= 256
+                and s not in (row["title"], row["native"])))
+        result[sid] = current
+    return result
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("snapshot",type=Path)
     p.add_argument("subjects",type=Path)
     p.add_argument("archive",type=Path)
     p.add_argument("output",type=Path)
+    p.add_argument("--previous", type=Path, help="旧版 discovery.json，保留已发布声优和制作信息")
     args = p.parse_args()
+    rows = json.loads(args.snapshot.read_bytes())
     with zipfile.ZipFile(args.archive) as archive:
         def read(name):
             with archive.open(name+".jsonlines") as f:
                 yield from map(json.loads, f)
-        info = discovery(json.loads(args.snapshot.read_bytes()),json.loads(args.subjects.read_bytes()),read)
+        if args.subjects.suffix == ".ndjson":
+            with args.subjects.open("rb") as subjects:
+                info = discovery(rows, map(json.loads, subjects), read)
+        else:
+            info = discovery(rows, json.loads(args.subjects.read_bytes()), read)
+    previous = json.loads(args.previous.read_bytes()) if args.previous else {}
+    info = merge_catalog(rows, info, previous)
     out = args.output.with_suffix(".new")
     out.write_text(json.dumps(info,ensure_ascii=False,separators=(",",":")),encoding="utf-8")
     out.replace(args.output)

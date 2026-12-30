@@ -71,7 +71,7 @@ def test(browser):
         assert page.evaluate("document.querySelector('.hero-art').naturalWidth>0"), "封面未加载"
         page.screenshot(path=out/"detail.png",full_page=True)
         page.get_by_role("link",name="立即播放").click()
-        page.wait_for_url(base+"/anime/frieren/1")
+        page.wait_for_url(base+"/frieren/1")
         for ep in (1,2):
             if ep == 2:
                 page.goto(base+"/anime/frieren/2",wait_until="domcontentloaded")

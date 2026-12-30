@@ -1,3 +1,4 @@
+import {seriesPath} from "../lib/urls";
 import { Link } from "react-router";
 import type { availableBoards, card } from "../lib/popular.server";
 import { statusLabels } from "../lib/library-filters";
@@ -25,7 +26,7 @@ function posterInfo(s:Card) {
 
 export function Posters({items,board}: {items: Card[]; board?:Board}) {
   return <div className="posters">{items.map(s=>
-    <Link className="poster" to={"/anime/"+s.slug} key={s.slug}>
+    <Link className="poster" to={seriesPath(s)} key={s.slug}>
       <div><img src={s.poster} alt="" loading="lazy" referrerPolicy="no-referrer" />
         {s.score>0 && <em className="cover-score">★ {s.score.toFixed(1)}</em>}
         {board && s.ranks?.[board.key] && <b>#{s.ranks[board.key]}</b>}
@@ -34,7 +35,7 @@ export function Posters({items,board}: {items: Card[]; board?:Board}) {
           <span className="poster-empty">{s.offline?"线路信息待刷新":"暂无线路"}</span>}
       </div>
       <h3 title={s.title}>{s.title}</h3>
-      <p className="poster-meta">{s.year} 年 {s.format && <em>{s.format}</em>}
+      <p className="poster-meta">{s.year ? s.year+" 年":"年份待定"} {s.format && <em>{s.format}</em>}
 
       </p>
       <small className="poster-info">

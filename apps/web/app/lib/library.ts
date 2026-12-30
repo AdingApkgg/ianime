@@ -174,6 +174,7 @@ export const resumeAt = (slug: string, ep: string) => {
   const saved = readLibrary().episodes[watchPath(slug, ep)];
   return saved && !saved.ended ? saved.time : 0;
 };
+// 已同步的旧键保留原样。对外链接统一使用 urls.ts 的 playPath。
 export const watchPath = (slug: string, ep: string) => "/anime/" + slug + "/" + ep;
 
 export function adjacentEpisode(keys: string[], key: string, offset: -1 | 1) {

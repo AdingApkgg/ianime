@@ -1,3 +1,4 @@
+import {messagePath} from "../app/lib/url-index.server";
 import webpush from "web-push";
 import type {State} from "./db";
 import {check,secret} from "./db";
@@ -37,7 +38,7 @@ export function createPush(db:State,origin:string,deliver:typeof fetch=fetch) {
   }
   function notify(uid:string,event:string,title:string,url:string) {
     const r=db.run("INSERT OR IGNORE INTO inbox(uid,event,title,url,created) VALUES(?,?,?,?,?)",
-      [uid,event,title,url,Date.now()]);
+      [uid,event,title,messagePath(url),Date.now()]);
     if (r.changes) db.run(`INSERT INTO delivery(notice,endpoint)
       SELECT ?,endpoint FROM subscription JOIN sessions ON session=hash WHERE uid=? AND expires>?`,
       [r.lastInsertRowid,uid,Date.now()]);
@@ -120,7 +121,7 @@ export function createPush(db:State,origin:string,deliver:typeof fetch=fetch) {
         WHERE d.next<=? AND a.expires>? ORDER BY i.id LIMIT 12`).all(Date.now(),Date.now());
       for (const j of jobs) {
         if (!db.query("SELECT 1 FROM delivery WHERE notice=? AND endpoint=?").get(j.id,j.endpoint)) continue;
-        const status=await send(j,{title:j.title,url:j.url,id:j.id},3600);
+        const status=await send(j,{title:j.title,url:messagePath(j.url),id:j.id},3600);
         if (status===429 || status===503) {
           pausedUntil=Date.now()+300000;
           db.run("UPDATE delivery SET next=MAX(next,?)",[Date.now()+300000]);

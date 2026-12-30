@@ -44,7 +44,7 @@ python3 tools/import/source_index.py --catalog /path/to/new-snapshot/catalog.jso
 
 三榜快照同时从 bangumi-data 补充放送资料。单独升级旧快照可运行 `python3 tools/import/schedule.py previous/popular.json data.json snapshot/popular.json`。只接受日语、Bangumi ID 唯一且日本首播年份吻合的记录。此步骤不改作品、榜单、播放绑定或数据库，发布时将新目录和 Web 构建放入同一个版本。
 
-首页和 `/library?season=current` 以日本首播日划分季度。`/weekly` 以北京时间周一为起点，按作品的 P7D 周播规则计算本周预计时间。没有完结日期的周播作品只在首播季推算。放送平台是历史收录信息，站内可看集数取自验播结果。测试包的 `scripts/smoke.sh` 同时检查演示播放和三榜页面，避免只测到演示分支。
+首页和 `/?season=current` 以日本首播日划分季度。`/schedule` 以北京时间周一为起点，按作品的 P7D 周播规则计算本周预计时间。没有完结日期的周播作品只在首播季推算。放送平台是历史收录信息，站内可看集数取自验播结果。测试包的 `scripts/smoke.sh` 同时检查演示播放和三榜页面，避免只测到演示分支。
 
 重建榜单需要保留每个来源的抓取日期和分页响应。以下文件放在同一快照目录。第 1 页用表中名称，后续页在扩展名前加偏移量，如 `subjectsrank-50.json`。只有页码和长度完整的结果才能参与发布。
 
@@ -268,3 +268,25 @@ Web 进程在 IANIME_USERS 指定的 SQLite 文件保存账号、会话、片单
 在已订阅的设备点「30 秒后测试通知」，随后锁屏。任务仅发到当前会话，常规等待 30 至 45 秒。服务端限制每账号每小时 5 次，切换订阅或退出会取消排队中的测试，状态保留 10 分钟。推送服务接收、设备调用通知、用户点开分别记录。前两者都不能证明手机锁屏可见，需在手机上核对时间和文案。不要把订阅 URL、VAPID 私钥、会话和恢复码放入工单。
 
 支持系统文件选择器的浏览器会优先直接写文件。取消选择后如需小体积离线包，可单独点「改用浏览器下载」，上限 160 MB。取消本身不会触发另一次下载。
+
+## 扩充全站日漫目录
+
+从 [Bangumi Archive](https://github.com/bangumi/Archive) 的发布页取归档和 SHA-256。使用 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 关联原名与站点编号，[Anime Offline Database](https://github.com/manami-project/anime-offline-database) 核对载体、制作地、话数与片长，可选 [Rensetsu](https://github.com/rensetsu/db.bangumi.rensetsu-xingxi) 的 Bangumi 制作地区表。保存各版本和摘要。遵守各数据源许可，私有核验文件不进入站点或 Git。
+
+先备份 PostgreSQL、现有发布包、配置和账号库。从数据库按 position 导出 directory_title.catalog 数组为 previous.json，另存当前网页的 popular.json。仅在隔离还原库运行预演。下面的数据库地址通过本机环境设置，避免在日志打印。
+
+```sh
+cd tools/import
+python3 archive_catalog.py official.zip mapping.json aod.json previous.json popular.json batch \
+  --sha256 "$ARCHIVE_SHA256" --date "$JAPAN_DATE" --regions bangumi_min.json
+python3 discovery.py batch/catalog.json subjects.ndjson official.zip batch/discovery.json \
+  --previous "$OLD_DISCOVERY"
+DATABASE_URL="$ARCHIVE_DATABASE_URL" python3 archive_apply.py batch \
+  --previous "$PREVIOUS_COUNT" --staging-database expverified
+```
+
+subjects.ndjson 取自同一压缩包的 subject.jsonlines。缺少完整季内号的作品可用 `--episodes` 传入完整的官方分页缓存，文件名为作品编号加 `.json.gz`。正篇 ID、累计号、季内号和话数都必须一致。无可靠年份的作品不进入播放。扩容复用站内原来源，按同年日本正片及完整分组匹配。验播使用现有解析器，限制到新增作品。不要把整库备份、来源候选或私有媒体记录放在公开目录。
+
+在独立目标还原库运行 `python3 archive_release.py batch --previous "$PREVIOUS_COUNT" --minimum-lines "$VERIFIED_MIN"`。数据源取 ARCHIVE_DATABASE_URL，目标取 DATABASE_URL。默认回滚，序列可能前进。确认旧编号、三榜、来源开关及旧线路均保持后，再在空白还原副本加 `--commit` 测试完整切换。只对通过同一作品、章节和来源版本校验的无签名 HLS 迁移验播记录。变更过的来源默认使事务回滚，显式的 `--max-stale` 只允许跳过相应数量，不覆盖。
+
+正式发布先暂停采集及解析写入，保留切换前的数据库快照、旧版发布目录和配置。与验收一致地提交并核对业务计数。网页只部署 batch/popular.json、batch/discovery.json 和选中条目的封面。恢复采集及解析后验收数字短链、旧地址 308、搜索、选集和播放。若事务失败，保留旧包。提交后要回滚时先暂停写入，备份现状，将切换前快照恢复到独立数据库并核对，再切换数据库和发布版本。保留两套库，账号库继续使用原路径。

@@ -1,3 +1,4 @@
+import {seriesPath} from "../lib/urls";
 import {DownloadPanel,type DownloadState} from "./download";
 import type {Line} from "../lib/library";
 import {useEffect,useState} from "react";
@@ -44,7 +45,7 @@ export function EpisodeActions({slug,episode,lines,title,onDownload,embedded,pac
 export function CollectionNav({tab}:{tab:string|null}) {
   return <div className="board-tabs personal-tabs">
     {([["following","我的追番"],["favorites","分集收藏"],["likes","赞过的集数"],["history","观看历史"]] as const).map(([key,label])=>
-      <Link key={key} to={"/library?tab="+key} aria-current={key===tab?"page":undefined}>{label}</Link>)}
+      <Link key={key} to={"/"+key} aria-current={key===tab?"page":undefined}>{label}</Link>)}
     <Link to="/cast">关注的声优</Link>
   </div>;
 }
@@ -101,10 +102,10 @@ export function PersonalRows() {
     .sort((a,b)=>history[b.slug].updated-history[a.slug].updated);
   return <>{([[updates,"追番更新","following",Bell],[cont,"继续观看","history",History]] as const).map(([items,label,tab,Icon])=>
     items.length>0 && <section key={tab} className="mine"><div className="section-title">
-      <Icon size={20}/><h2>{label}</h2><Link className="sort ml-auto" to={"/library?tab="+tab}>查看全部<ChevronRight size={15}/></Link>
+      <Icon size={20}/><h2>{label}</h2><Link className="sort ml-auto" to={"/"+tab}>查看全部<ChevronRight size={15}/></Link>
     </div><div className="mine-list">{items.slice(0,6).map(s=>{
       const last=history[s.slug];
-      const to=last?historyPath(s,String(Number(last.key)+(last.ended?1:0))):"/anime/"+s.slug;
+      const to=last?historyPath(s,String(Number(last.key)+(last.ended?1:0))):seriesPath(s);
       return <Link key={s.slug} to={to}><img src={s.poster} alt="" loading="lazy"/>
         <div><h3>{s.title}</h3><p>{tab==="following"?"更新至第 "+s.latest+" 集":"第 "+last.key+" 集"}</p>
           {last && <small>上次{last.ended?"看完第 "+last.key+" 集":"看到 "+clock(last.time)}</small>}

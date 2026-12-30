@@ -12,7 +12,7 @@ export async function loader() {
     return [...counts].sort(([a,x],[b,y])=>years?Number(b)-Number(a):y-x);
   };
   return {count:rows.length,offline:rows[0]?.offline,tag:totals(r=>[...r.tags,...r.live?.tags??[]]),
-    platform:totals(r=>r.platforms??[]),year:totals(r=>[String(r.year)],true)};
+    platform:totals(r=>r.platforms??[]),year:totals(r=>r.year==null?[]:[String(r.year)],true)};
 }
 export const meta=()=>[{title:"分类浏览 · iAnime"}];
 export default function Genres({loaderData:data}:Route.ComponentProps) {
@@ -24,7 +24,7 @@ export default function Genres({loaderData:data}:Route.ComponentProps) {
       .map(([key,title,Icon])=><section className="surface" key={key}>
         <div className="section-title"><Icon size={20}/><h2>{title}</h2><small>{data[key].length}</small></div>
         {data[key].length?<div className="facet-tiles">{data[key].map(([label,count])=>
-          <Link key={label} to={"/library?"+new URLSearchParams({[key]:label})}>
+          <Link key={label} to={"/?"+new URLSearchParams({[key]:label})}>
             <b>{label}</b><small>{count} 部</small>
           </Link>)}</div>:<p>暂未收录{title}资料</p>}
       </section>)}

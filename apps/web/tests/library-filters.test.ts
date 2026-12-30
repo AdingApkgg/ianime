@@ -53,10 +53,10 @@ test("默认保持榜单顺序，同分稳定，同季按开播时间排序",()=
 
 test("切换条件清页码并保留重复条件，清空单项不影响其他项",()=>{
   const base = new URLSearchParams("board=rank&play=1&year=2018&year=2026&page=9");
-  expect(libraryUrl(base,"year","2018")).toBe("/library?board=rank&play=1&year=2026");
-  expect(libraryUrl(base,"year")).toBe("/library?board=rank&play=1");
-  expect(libraryUrl(base,"status","airing")).toBe("/library?board=rank&play=1&year=2018&year=2026&status=airing");
-  expect(libraryUrl(base,"page","2")).toBe("/library?board=rank&play=1&year=2018&year=2026&page=2");
+  expect(libraryUrl(base,"year","2018")).toBe("/?board=rank&play=1&year=2026");
+  expect(libraryUrl(base,"year")).toBe("/?board=rank&play=1");
+  expect(libraryUrl(base,"status","airing")).toBe("/?board=rank&play=1&year=2018&year=2026&status=airing");
+  expect(libraryUrl(base,"page","2")).toBe("/?board=rank&play=1&year=2018&year=2026&page=2");
   expect(base.get("page")).toBe("9");
 });
 
@@ -68,8 +68,8 @@ test("翻页限制边界，空列表和非法页码停在第一页",()=>{
 
 test("有可用连续集数才直达历史分集，否则回到详情",()=>{
   const row = {slug:"test",episodes:12,latest:12};
-  expect(historyPath(row,"3")).toBe("/anime/test/3");
-  for (const key of ["0","13","../other","SP"]) expect(historyPath(row,key)).toBe("/anime/test");
-  expect(historyPath({...row,episodes:5},"3")).toBe("/anime/test");
-  expect(historyPath({...row,episodes:0,latest:0},"1")).toBe("/anime/test");
+  expect(historyPath(row,"3")).toBe("/test/3");
+  for (const key of ["0","13","../other","SP"]) expect(historyPath(row,key)).toBe("/test");
+  expect(historyPath({...row,episodes:5},"3")).toBe("/test");
+  expect(historyPath({...row,episodes:0,latest:0},"1")).toBe("/test");
 });

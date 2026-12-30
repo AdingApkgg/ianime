@@ -1,3 +1,4 @@
+import {seriesPath} from "../lib/urls";
 import {Posters} from "./posters";
 import {Crumbs} from "./discovery";
 import { Link, useSearchParams } from "react-router";
@@ -15,7 +16,7 @@ function dateLabel(start:number, day:number) {
 
 function ScheduleItems({items}:{items:Entries}) {
   return items.map(item=>
-    <Link key={item.slug} to={"/anime/"+item.slug} className="slot" title={item.title}>
+    <Link key={item.slug} to={seriesPath(item)} className="slot" title={item.title}>
       <time>{timeLabel(item.slot)}</time>
       <img src={item.poster} loading="lazy" referrerPolicy="no-referrer" alt=""/>
       <span>{item.title}</span>
@@ -30,7 +31,7 @@ export function WeeklyPanel({items,now}:ScheduleProps) {
   const dayItems = items.filter(s=>s.weekday===selected);
   return <section className="week-panel">
     <div className="section-title"><CalendarDays size={21}/><h2>每周放送</h2>
-      <Link className="sort ml-auto" to="/weekly">完整放送表 <ChevronRight size={16}/></Link>
+      <Link className="sort ml-auto" to="/schedule">完整放送表 <ChevronRight size={16}/></Link>
     </div>
     <div className="week-tabs" role="group" aria-label="选择放送日">
       {weekdays.map((day,i)=><button key={day} aria-pressed={selected===i+1}
@@ -41,7 +42,7 @@ export function WeeklyPanel({items,now}:ScheduleProps) {
       <Posters items={dayItems.slice(0,3)}/>
       {!dayItems.length && <p>这天暂无已收录的周播排期</p>}
     </div>
-    {dayItems.length>3 && <Link className="sort" to={"/weekly?d="+(selected%7)}>查看当天全部 {dayItems.length} 部</Link>}
+    {dayItems.length>3 && <Link className="sort" to={"/schedule?d="+(selected%7)}>查看当天全部 {dayItems.length} 部</Link>}
   </section>;
 }
 
@@ -54,11 +55,11 @@ export function FullWeek({items,now,unknown}:ScheduleProps & {unknown:number}) {
   return <div className="wrap full-week">
     <Crumbs title="放送表"/>
     <div className="section-title"><CalendarDays/><h1>本周放送表</h1>
-      <Link className="sort ml-auto" to="/library?season=current">当季新番 <ChevronRight size={16}/></Link>
+      <Link className="sort ml-auto" to="/?season=current">当季新番 <ChevronRight size={16}/></Link>
     </div>
     <p className="week-note">{dateLabel(start,1)} – {dateLabel(start,7)} · 北京时间 · 按周播规则预计，实际放送和站内更新可能有变动。</p>
     <div className="week-tabs week-links">{weekdays.map((label,i)=>
-      <Link key={label} to={"/weekly?d="+((i+1)%7)} preventScrollReset aria-current={i+1===selected?"page":undefined}>
+      <Link key={label} to={"/schedule?d="+((i+1)%7)} preventScrollReset aria-current={i+1===selected?"page":undefined}>
         {i+1===today?"今天":label}<small>{items.filter(s=>s.weekday===i+1).length} 部</small>
       </Link>)}</div>
     <div className="week-days">
@@ -70,6 +71,6 @@ export function FullWeek({items,now,unknown}:ScheduleProps & {unknown:number}) {
         </section>;
       })}
     </div>
-    {unknown>0 && <p className="week-note">另有 {unknown} 部连载番剧暂无本周固定排期。<Link to="/library?status=airing">查看连载</Link></p>}
+    {unknown>0 && <p className="week-note">另有 {unknown} 部连载番剧暂无本周固定排期。<Link to="/?status=airing">查看连载</Link></p>}
   </div>;
 }

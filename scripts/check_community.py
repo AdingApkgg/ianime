@@ -24,7 +24,7 @@ repaired_slug = "bgm-2166"
 repaired_clip = dict(id=3, name="已核正篇", quality="EMBED",
                      origin="https://www.bilibili.com/video/BV1pW411H7hb/?p=8",
                      manifest="https://player.bilibili.com/player.html?bvid=BV1pW411H7hb&cid=32722587&p=8&autoplay=0&danmaku=0")
-base = "/anime/"+slug
+base = "/"+slug
 episode = base+"/1"
 admin = secrets.token_urlsafe()
 series = dict(slug=slug, title="海风列车", year=2026, tags=["日漫"], episode_count=2, total_episodes=2,
@@ -110,7 +110,7 @@ def check_replacement(browser, site, mobile):
     """模拟已有外嵌正篇，手选旧错集后不能写回历史或加入下载。"""
     ctx = browser.new_context(viewport={"width":390 if mobile else 1366,"height":844},
                               is_mobile=mobile,has_touch=mobile,service_workers="block")
-    path = "/anime/"+repaired_slug+"/189"
+    path = "/"+repaired_slug+"/189"
     try:
         page = ctx.new_page()
         page.set_default_timeout(15000)
@@ -139,7 +139,7 @@ def check_replacement(browser, site, mobile):
         page.wait_for_function("()=>document.querySelector('video').currentTime>10.5")
         page.get_by_role("button", name="返回正篇").click()
         expect(frame).to_have_attribute("src",repaired_clip["manifest"])
-        assert not page.evaluate("p=>JSON.parse(localStorage.getItem('ianime:library:v1'))?.episodes[p]",path)
+        assert not page.evaluate("p=>JSON.parse(localStorage.getItem('ianime:library:v1'))?.episodes[p]","/anime"+path)
     finally:
         ctx.close()
 
@@ -148,9 +148,9 @@ def check_manual_history(browser, site, mobile):
     """手选旧线既不能读正篇续播点，也不能在切集卸载时覆盖已有历史。"""
     ctx = browser.new_context(viewport={"width":390 if mobile else 1366,"height":844},
                               is_mobile=mobile,has_touch=mobile,service_workers="block")
-    path = "/anime/"+warning_slug+"/1"
+    path = "/"+warning_slug+"/1"
     old = dict(key="1",time=4,ended=False,updated=1)
-    saved = dict(history={warning_slug:old},episodes={path:old},follows=[])
+    saved = dict(history={warning_slug:old},episodes={"/anime"+path:old},follows=[])
     try:
         page = ctx.new_page()
         page.set_default_timeout(15000)
@@ -172,7 +172,7 @@ def check_manual_history(browser, site, mobile):
         expect(page.get_by_label("自动连播")).to_be_visible()
         page.wait_for_function("()=>document.querySelector('video')?.currentTime>0.1")
         assert page.evaluate("window.sameDocument")
-        assert page.evaluate("p=>JSON.parse(localStorage.getItem('ianime:library:v1')).episodes[p]",path)==old
+        assert page.evaluate("p=>JSON.parse(localStorage.getItem('ianime:library:v1')).episodes[p]","/anime"+path)==old
     finally:
         ctx.close()
 
@@ -181,7 +181,7 @@ def check_manual_boundary(browser, site, mobile):
     """第二集只剩旧错线。连播停在第一集，保留手选，不把第三集提前。"""
     ctx = browser.new_context(viewport={"width":320 if mobile else 1366,"height":844},
                               is_mobile=mobile,has_touch=mobile,service_workers="block")
-    path = "/anime/"+boundary_slug
+    path = "/"+boundary_slug
     try:
         page = ctx.new_page()
         page.set_default_timeout(15000)
@@ -222,7 +222,7 @@ def check_chapters(browser, site, mobile):
     page = ctx.new_page()
     page.set_default_timeout(12000)
     guide = page.locator(".chapter-guide")
-    path = "/anime/"+guide_slug
+    path = "/"+guide_slug
     queries, resolves = [], []
     def received(req):
         if req.url.endswith("/chapters"):
@@ -485,11 +485,11 @@ def run(browser, site, mobile, temp):
         visit(b,"/account")
         submit(b,"login")
         expect(b.locator(".account-stat b").first).to_have_text("1")
-        visit(b,"/library?tab=favorites")
+        visit(b,"/favorites")
         expect(b.locator(".saved-episodes a")).to_have_attribute("href",episode)
-        visit(b,"/library?tab=likes")
+        visit(b,"/likes")
         expect(b.locator(".saved-episodes a")).to_have_attribute("href",episode)
-        visit(b,"/library?tab=history")
+        visit(b,"/history")
         expect(b.locator(".watch-history a").first).to_have_attribute("href",episode)
         # 第二个会话写入进度，原会话重开时让第一次身份请求断网。
         visit(p,"/account")
@@ -497,7 +497,7 @@ def run(browser, site, mobile, temp):
         b.wait_for_function("()=>document.querySelector('video')?.currentTime>0.05",timeout=20000)
         b.locator("video").evaluate("v=>{v.pause();v.currentTime=8.5}")
         for _ in range(50):
-            saved=ctx.request.get(site+"/api/user/me").json()["library"]["episodes"].get(episode,{}).get("time",0)
+            saved=ctx.request.get(site+"/api/user/me").json()["library"]["episodes"].get("/anime"+episode,{}).get("time",0)
             if abs(saved-8.5)<.25:break
             b.wait_for_timeout(160)
         assert abs(saved-8.5)<.25
@@ -511,7 +511,7 @@ def run(browser, site, mobile, temp):
         visit(b,"/account")
         button(b,"退出").click()
         expect(b.locator(".account-form")).to_be_visible()
-        visit(b,"/library?tab=favorites")
+        visit(b,"/favorites")
         expect(b.locator(".saved-episodes a")).to_have_count(0)
         print(name,"second device sync, logout isolation",flush=True)
         # 在无头测试上下文内交给 Chromium 分发合成的 PushEvent，不联系外部订阅者。

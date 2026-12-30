@@ -1,4 +1,5 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { lookupSlug } from "./urls";
 import { catalog, indexed } from "./api.server";
 import { collectionCache } from "./collection-cache.server";
 import type { Series } from "./library";
@@ -14,12 +15,12 @@ type Board = typeof boards[number];
 type Subject = Schedule & {
   id: number; slug: string; position: number; title: string; native: string;
   ranks?: Partial<Record<Board["key"],number>>;
-  poster: string; year: number; tags: string[]; favorites: number; score: number;
+  poster: string; year: number|null; tags: string[]; favorites: number; score: number;
   synopsis: string;
 };
 const file = process.env.IANIME_POPULAR;
 const subjects: Subject[] = file ? JSON.parse(readFileSync(file, "utf8")) : [];
-type Credits = {votes:number; studio:string; director:string; cast:string[]; related:number[]; total:number|null};
+type Credits = {aliases?:string[]; votes:number; studio:string; director:string; cast:string[]; related:number[]; total:number|null};
 const metadata = process.env.IANIME_DISCOVERY || "discovery.json";
 const credits:Record<number,Credits> = file && existsSync(metadata)
   ? JSON.parse(readFileSync(metadata,"utf8")) : {};
@@ -65,7 +66,10 @@ export function rankLabel(row:Subject) {
 
 const byId = new Map(subjects.map(s=>[s.id,s]));
 const people = new Map<string,Set<number>>();
+const names = new Map<string,string[]>();
+const normalized = (s:string)=>s.normalize("NFKC").toLowerCase().replace(/\s+/g,"");
 for (const row of subjects) {
+  names.set(row.slug, [...new Set([row.title,row.native,...credits[row.id]?.aliases ?? []].map(normalized))]);
   row.poster = covers.get(row.id) ?? row.poster.replace(/\?type=large$/,"?type=common");
   for (const actor of credits[row.id]?.cast ?? []) {
     if (!people.has(actor)) people.set(actor,new Set());
@@ -77,26 +81,32 @@ export const castIndex = Array.from(people,([name,entries])=>({name,count:entrie
 export function castTitles(name:string) {
   return people.get(name);
 }
+export function slugFor(segment:string) {
+  const slug=lookupSlug(segment,subjects);
+  if (!slug) throw new Response(null,{status:404});
+  return slug;
+}
 export function subject(slug:string) {
   const row = index.get(slug);
   if (!row) return;
   const info = credits[row.id];
   const related = (info?.related ?? []).flatMap(id=>{
     const r=byId.get(id);
-    return r ? [{slug:r.slug,title:r.title,poster:r.poster,year:r.year}] : [];
+    return r ? [{slug:r.slug,position:r.position,title:r.title,poster:r.poster,year:r.year}] : [];
   }).slice(0,12);
   return {...row, ...scheduleInfo(row,Date.now()/1000), info:info && {...info,related}};
 }
 
 export function suggestions(q:string) {
-  const key=q.trim().normalize("NFKC").toLowerCase();
+  const key=normalized(q);
   if (!key || key.length>60) return [];
-  return subjects.filter(row=>[row.title,row.native].some(t=>t.normalize("NFKC").toLowerCase().includes(key)))
-    .slice(0,7).map(({title,slug,poster,year})=>({title,slug,poster,year}));
+  const matches=subjects.filter(row=>names.get(row.slug)?.some(t=>t.includes(key)));
+  return matches.sort((a,b)=>Number(names.get(b.slug)!.includes(key))-Number(names.get(a.slug)!.includes(key)))
+    .slice(0,7).map(({title,slug,position,poster,year})=>({title,slug,position,poster,year}));
 }
 
-function fromSeries(s:Series, i:number):Subject {
-  return {id:0, slug:s.slug, position:i+1, title:s.title, native:s.title, poster:s.artwork,
+function fromSeries(s:Series):Subject {
+  return {id:0, slug:s.slug, position:0, title:s.title, native:s.title, poster:s.artwork,
     year:s.year, tags:s.tags, favorites:0, score:0, synopsis:s.synopsis};
 }
 
@@ -111,7 +121,7 @@ function joinCatalog(available:Series[],waiting:Awaited<ReturnType<typeof indexe
     const info = scheduleInfo(row,now);
     const legacy = /^(\d{4})年([冬春夏秋])季$/.exec(live?.season_name ?? "");
     if (!info.season && legacy) info.season = legacy[1]+"-Q"+("冬春夏秋".indexOf(legacy[2])+1);
-    return { ...row, ...info, live, offline, votes:credits[row.id]?.votes ?? 0, pending:pending.get(row.slug) || 0 };
+    return { ...row, ...info, live, offline, searchNames:names.get(row.slug), votes:credits[row.id]?.votes ?? 0, pending:pending.get(row.slug) || 0 };
   });
 }
 
@@ -130,7 +140,7 @@ export function byRating(a:Rows[number],b:Rows[number]) {
 
 export function card(row:Awaited<ReturnType<typeof collection>>[number]) {
   const {slug, title, ranks, year, poster, score, live, pending, tags, format, status, season} = row;
-  return {slug,title,ranks,year,poster,score,offline:row.offline,votes:row.votes,episodes:live?.episode_count || 0,pending,
+  return {slug,position:row.position,title,ranks,year,poster,score,offline:row.offline,votes:row.votes,episodes:live?.episode_count || 0,pending,
     tags:tags.slice(0,3),format,status,season,latest:live?.latest_episode ?? 0,total:live?.total_episodes ?? null};
 }
 

@@ -11,12 +11,13 @@ from playwright.sync_api import expect
 
 
 def check(page, site, slug):
-    page.route("https://poster.invalid/**", lambda route: route.fulfill(
-        content_type="image/svg+xml", body='<svg xmlns="http://www.w3.org/2000/svg" width="30" height="42"/>'))
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     for width in (1366, 390):
         page.set_viewport_size({"width": width, "height": 860})
+        old = page.request.get(site+"/anime/"+slug+"/1?t=34", max_redirects=0)
+        assert old.status == 308 and old.headers["location"] == "/1/1?t=34"
+        assert page.request.get(site+"/"+str(9999999)).status == 404
         response = page.goto(site, wait_until="domcontentloaded")
         assert response.ok and response.headers.get("speculation-rules") == '"/navigation-rules.json"'
         assert page.request.get(site+"/navigation-rules.json").json() == {"prefetch":[]}
@@ -26,28 +27,28 @@ def check(page, site, slug):
         expect(page.locator(".board-tabs a")).to_have_count(3)
         order = page.locator(".quick-episodes button")
         first = page.locator(".quick-list a").first
-        expect(first).to_have_attribute("href", "/anime/"+slug+"/1")
+        expect(first).to_have_attribute("href", "/1/1")
         order.click()
         expect(order).to_have_text("倒序")
-        expect(first).to_have_attribute("href", "/anime/"+slug+"/2")
+        expect(first).to_have_attribute("href", "/1/2")
         order.click()
         expect(order).to_have_text("正序")
-        expect(first).to_have_attribute("href", "/anime/"+slug+"/1")
+        expect(first).to_have_attribute("href", "/1/1")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         page.locator(".seasonal .sort").click()
         expect(page.locator(".poster")).to_have_count(1)
         page.locator(".library-search input[type=search]").fill("简介检索词")
         page.locator(".library-search button").click()
-        page.wait_for_url("**/library?**q=*")
+        page.wait_for_url("**/?**q=*")
         expect(page.locator(".poster")).to_have_count(1)
         page.locator(".poster").click()
-        page.wait_for_url(site+"/anime/"+slug)
+        page.wait_for_url(site+"/1")
         expect(page.locator(".native-title")).to_have_text("テスト")
         expect(page.locator(".anime-intro p")).to_have_text("简介检索词")
         expect(page.locator(".episodes a").nth(1)).to_be_visible()
-        expect(page.locator(".anime-sheet .primary")).to_have_attribute("href", "/anime/"+slug+"/1")
+        expect(page.locator(".anime-sheet .primary")).to_have_attribute("href", "/1/1")
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        page.locator('.top a[href="/weekly"]').click()
+        page.locator('.top a[href="/schedule"]').click()
         expect(page.locator(".week-days .slot")).to_have_count(1)
         for path,selector in (("/genres",".facet-tiles a"),("/rankings",".podium a"),("/cast",".chips a")):
             assert page.goto(site+path,wait_until="domcontentloaded").ok
@@ -100,9 +101,19 @@ def run(browser):
             # 和播放验收共用浏览器，独立上下文只允许本地测试站和上方拦截的样例海报。
             context = browser.new_context(service_workers="block")
             try:
-                context.route("**/*", lambda route: route.continue_()
-                              if route.request.url.startswith(site+"/") else route.abort())
-                check(context.new_page(), site, slug)
+                def intercept(route):
+                    if route.request.url.startswith(site+"/"):
+                        route.continue_()
+                    elif route.request.url == "https://poster.invalid/cover.svg":
+                        route.fulfill(content_type="image/svg+xml",
+                                      body='<svg xmlns="http://www.w3.org/2000/svg" width="30" height="42"/>')
+                    else:
+                        route.abort()
+                context.route("**/*", intercept)
+                page = context.new_page()
+                check(page, site, slug)
+                page.goto("about:blank")
+                context.unroute_all(behavior="wait")
             finally:
                 context.close()
             print("三榜、排期、选集、简介检索、可播详情通过桌面与移动端检查")

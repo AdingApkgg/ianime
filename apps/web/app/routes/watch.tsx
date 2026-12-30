@@ -9,7 +9,8 @@ import { ExternalLink, SkipBack, SkipForward } from "lucide-react";
 import { EpisodePicker, Follow, Related, SeriesExtras, SeriesInfo } from "../components/catalog";
 import { detail, lines, pending } from "../lib/api.server";
 import { episodeWarning, programEpisodes } from "../lib/edition.server";
-import { subject } from "../lib/popular.server";
+import {playPath, seriesPath, episodeNumber} from "../lib/urls";
+import { slugFor, subject } from "../lib/popular.server";
 import { officialEpisode, officialVideos } from "../lib/official";
 import { adjacentEpisode, watchPath, useAccount } from "../lib/library";
 import type { Route } from "./+types/watch";
@@ -17,26 +18,28 @@ import type { Route } from "./+types/watch";
 const Player = lazy(() => import("../components/player"));
 
 export async function loader({ params }: Route.LoaderArgs) {
-  const indexed = pending(params.slug).catch((): string[] => []);
-  const selected = lines(params.slug,params.key);
+  if (!episodeNumber.test(params.key)) throw new Response(null,{status:404});
+  const slug=slugFor(params.slug);
+  const row=subject(slug);
+  const indexed = pending(slug).catch((): string[] => []);
+  const selected = lines(slug,params.key);
   const [data, sources] = await Promise.all([
-    detail(params.slug,{key:params.key,sources:selected}), selected,
+    detail(slug,{key:params.key,sources:selected}), selected,
   ]).catch(async err => {
     if (err instanceof Response && err.status === 404 && (await indexed).includes(params.key))
-      throw redirect("/anime/" + encodeURIComponent(params.slug));
+      throw redirect(seriesPath(row ?? {slug}));
     throw err;
   });
   const index = data.episodes.findIndex(ep => ep.episode_key === params.key);
   if (index < 0 || sources.length === 0) throw new Response(null, { status: 404 });
-  data.episodes = programEpisodes(params.slug, data.episodes, {key: params.key, lines: sources});
+  data.episodes = programEpisodes(slug, data.episodes, {key: params.key, lines: sources});
   const live = new Set(data.episodes.map(e => e.episode_key));
-  const row = subject(params.slug);
   if (row) for (const ep of data.episodes) {
     if (ep.thumbnail===data.series.artwork || ep.thumbnail.startsWith("https://api.bgm.tv/")) ep.thumbnail=row.poster;
   }
   return { ...data, index, sources, row, official:row ? officialVideos(row) : null,
     external:row ? officialEpisode(row, params.key) : null,
-    warning:episodeWarning(params.slug, params.key, sources),
+    warning:episodeWarning(slug, params.key, sources),
     keys:(await indexed).filter(key => !live.has(key)) };
 }
 export const meta = ({loaderData}: Route.MetaArgs) => [
@@ -59,7 +62,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
   const previous = adjacentEpisode(live,ep.episode_key,-1);
   const next = adjacentEpisode(live,ep.episode_key,1);
   const pendingNext = adjacentEpisode(keys,ep.episode_key,1);
-  const nextPath = next && watchPath(series.slug,next);
+  const nextPath = next && playPath(row ?? series,next);
   const manual = episodes.filter(e=>e.manualOnly).map(e=>e.episode_key);
   const holdNext = !!next && manual.includes(next);
   useEffect(()=>{setDownload("stopped");setDeferred(undefined);},[series.slug,ep.episode_key]);
@@ -82,8 +85,8 @@ export default function Watch({loaderData}: Route.ComponentProps) {
     <small>{external.note}</small>
   </div>;
   return <div className="wrap theater anime-watch">
-    <Crumbs parent={["/anime/"+series.slug,series.title]} title={ep.label}/>
-    <DemandScope key={watchPath(series.slug, ep.episode_key)} slug={series.slug}>
+    <Crumbs parent={[seriesPath(row ?? series),series.title]} title={ep.label}/>
+    <DemandScope key={watchPath(series.slug, ep.episode_key)} slug={series.slug} position={row?.position}>
     <div className="watch-grid">
       <section className="min-w-0" onPlayCapture={()=>setDeferred(undefined)}>
         {warning && <div className="episode-warning" role="note">
@@ -98,7 +101,7 @@ export default function Watch({loaderData}: Route.ComponentProps) {
           /> : poster}
         </Suspense>
         <div className="between playback-steps">
-          {previous ? <Link to={watchPath(series.slug,previous)}><SkipBack size={15}/>{manual.includes(previous) ? "上集手选" : "上一集"}</Link>
+          {previous ? <Link to={playPath(row ?? series,previous)}><SkipBack size={15}/>{manual.includes(previous) ? "上集手选" : "上一集"}</Link>
             : <span aria-disabled="true"><SkipBack size={15}/>上一集</span>}
           {warning || mode !== "episode" || holdNext ? <span>手动选集</span> :
             <label><input type="checkbox" checked={auto} onChange={e=>setAuto(e.target.checked)} /> 自动连播</label>}
@@ -122,11 +125,11 @@ export default function Watch({loaderData}: Route.ComponentProps) {
         </div>}
       </section>
       <aside>
-        <EpisodePicker key={series.slug} slug={series.slug} episodes={episodes} current={ep.episode_key} pending={keys}/>
+        <EpisodePicker position={row?.position} key={series.slug} slug={series.slug} episodes={episodes} current={ep.episode_key} pending={keys}/>
       </aside>
     </div>
     </DemandScope>
-    <Comments episode={watchPath(series.slug,ep.episode_key)}/>
+    <Comments back={playPath(row ?? series,ep.episode_key)} episode={watchPath(series.slug,ep.episode_key)}/>
     <div className="watch-info">
       <SeriesInfo slug={series.slug} row={row} series={series} pending={keys.length} manual={manual.length} compact/>
       <Related row={row}/>

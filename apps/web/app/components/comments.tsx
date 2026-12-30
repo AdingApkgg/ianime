@@ -3,7 +3,7 @@ import {Link} from "react-router";
 import {MessageCircle,Reply,Send} from "lucide-react";
 import {communityRequest,useAccount} from "../lib/library";
 
-type Entry={id:number;episode:string;name:string;body:string;mine:number;updated:number;state:string;quote?:string;replyName?:string};
+type Entry={id:number;episode:string;href?:string;name:string;body:string;mine:number;updated:number;state:string;quote?:string;replyName?:string};
 type Page={items:Entry[];more:boolean};
 function usePage(url:string,token?:string) {
   const [data,setData]=useState<Page>({items:[],more:false}),[notice,setNotice]=useState("");
@@ -26,14 +26,14 @@ function EntryText({item:c}:{item:Entry}) {
     {c.quote&&<blockquote>{c.replyName} · {c.quote.slice(0,100)}</blockquote>}
     <p>{c.body}</p></>;
 }
-export function Comments({episode}:{episode:string}) {
+export function Comments({episode,back}:{episode:string;back:string}) {
   const {user,ready}=useAccount();
   return <section id="comments" className="identity comments">
     <h2><MessageCircle size={20}/>本集评论</h2>
-    {ready&&<Thread key={episode+user?.id} episode={episode} logged={!!user}/>}
+    {ready&&<Thread back={back} key={episode+user?.id} episode={episode} logged={!!user}/>}
   </section>;
 }
-function Thread({episode,logged}:{episode:string;logged:boolean}) {
+function Thread({episode,back,logged}:{episode:string;back:string;logged:boolean}) {
   const {items,notice,setNotice,refresh,more}=usePage("comments?episode="+encodeURIComponent(episode));
   const [target,setTarget]=useState<Entry>(),[editing,setEditing]=useState(false);
   const [body,setBody]=useState(""),[busy,setBusy]=useState(false);
@@ -58,7 +58,7 @@ function Thread({episode,logged}:{episode:string;logged:boolean}) {
         placeholder="聊聊这集吧，注意避免剧透。审核通过后公开。" maxLength={500} required/>
       <div className="between"><small>{body.length} / 500</small><button className="primary" disabled={busy||!body.trim()}>
         <Send size={16}/>{editing?"保存修改":target?"提交回复":"发表评论"}</button></div>
-    </form>:<p><Link to={"/account?back="+encodeURIComponent(episode)}>登录后参与讨论</Link></p>}
+    </form>:<p><Link to={"/account?back="+encodeURIComponent(back)}>登录后参与讨论</Link></p>}
     <div role="status">{notice}</div>
     {items.map(c=><article key={c.id}><EntryText item={c}/>
       <div className="account-tools">{logged&&c.state==="public"&&<button onClick={()=>choose(c)}><Reply size={14}/>回复</button>}
@@ -86,7 +86,7 @@ function Review({token,state}:{token:string;state:string}) {
   return <>
     <button className="sort" onClick={refresh}>刷新评论</button><div role="status">{notice}</div>
     {items.map(c=><article key={c.id}>
-      <Link to={c.episode+"#comments"}>{c.episode}</Link><EntryText item={c}/>
+      {c.href ? <Link to={c.href}>{c.href.split("#")[0]}</Link> : <a href={c.episode+"#comments"}>查看分集</a>}<EntryText item={c}/>
       <div className="account-tools">
         {state!=="public"&&<button className="secondary" onClick={()=>void review(c,"public")}>审核通过</button>}
         {state!=="rejected"&&<button className="secondary" onClick={()=>void review(c,"rejected")}>{state==="public"?"下架":"拒绝"}</button>}
