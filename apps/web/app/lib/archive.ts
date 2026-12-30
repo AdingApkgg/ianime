@@ -7,11 +7,12 @@ function resource(value:string,base:string) {
       /^\/media\/chapters\/[a-f0-9]{64}\.m3u8$/.test(parent.pathname) && !parent.search && !parent.hash &&
       /^https:\/\/(?:xgplay4\.dibgrt\.com|vip\.dytt-hot\.com)\/[A-Za-z0-9_./-]+\.ts(?:\?[^#\s\\]+)?$/.test(value) &&
       url.href===value) return url.href;
-  // 合并话的清单在本站，分片仍在原 CDN。只放行生成器允许的绝对 TS 地址。
+  // 合并话和核对过的剪辑版使用站内清单，分片仍在原 CDN。路径规则与清单生成器一致。
   if (typeof location!=="undefined" && parent.origin===location.origin &&
       /^\/media\/editions\/[a-f0-9]{64}\.m3u8$/.test(parent.pathname) && !parent.search && !parent.hash &&
-      /^https:\/\/(?:vip\.lz-cdn17\.com|vip1\.lz-cdn\.com|lzcdnv8\.com)\/[A-Za-z0-9_/-]+\/[a-f0-9]{17}\.ts$/.test(value)
-      && url.href===value) return url.href;
+      !parent.username && !parent.password && url.href===value &&
+      (/^https:\/\/(?:vip\.lz-cdn17\.com|vip1\.lz-cdn\.com|lzcdnv8\.com)\/[A-Za-z0-9_/-]+\/[a-f0-9]{17}\.ts$/.test(value) ||
+       /^https:\/\/cdn4\.ryplay4\.com\/\d{8}\/\d{5}_[a-f0-9]{8}\/\d{4}k\/hls\/[a-f0-9]{32}\.ts$/.test(value))) return url.href;
   if (url.origin!==parent.origin || url.username || url.password || !/^https?:$/.test(url.protocol) ||
     (typeof location!=="undefined" && url.origin===location.origin && !url.pathname.startsWith("/media/")))
     throw Error("此线路含跨站或非媒体分片，请换线下载");

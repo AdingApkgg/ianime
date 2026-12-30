@@ -264,6 +264,22 @@ test("复核版打包保留跨段标记，只允许指定 CDN 的无签名 TS", 
       expect(()=>readList(text.replace(a,bad),parent)).toThrow();
     expect(()=>readList(text,site+"/media/other.m3u8")).toThrow();
     expect(()=>readList(text,"https://foreign.example"+path)).toThrow();
+    const base = "https://cdn4.ryplay4.com/20260101/10000_0123abcd/1000k/hls/";
+    const first = base+"0".repeat(32)+".ts", last = base+"a".repeat(32)+".ts";
+    const reviewed = text.replace(a,first).replace(b,last);
+    const archive = readList(reviewed,parent);
+    expect(archive.files).toEqual([first,last]);
+    expect(archive.index).toContain("#EXT-X-DISCONTINUITY");
+    expect(archive.index).not.toContain("https:");
+    for (const bad of [first+"?t=1", first+"#x", first.replace("cdn4","cdn3"), first.replace("com/","com:8443/"),
+      first.replace("1000k/hls","1000k/../hls"), first.replace("hls/","hls/%2f"), first.replace("hls/","hls/a"),
+      first.replace("10000_","1000_"), first.replace("abcd","ABCD"), first.replace("https:","http:")]) {
+      expect(()=>readList(reviewed.replace(first,bad),parent)).toThrow();
+    }
+    for (const bad of [site+"/media/other.m3u8",parent+"?a",parent+"#b",parent.replace("//","//a@"),
+      parent.replace("editions","chapters"),"https://foreign.example"+path]) {
+      expect(()=>readList(reviewed,bad)).toThrow();
+    }
   } finally {
     if (previous) Object.defineProperty(globalThis,"location",previous);
     else Reflect.deleteProperty(globalThis,"location");

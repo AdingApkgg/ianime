@@ -49,6 +49,61 @@ class Part:
     target: int
 
 
+@dataclass(frozen=True)
+class ReviewedInterval:
+    # 由逐话复核记录提供，不能从待处理的播放清单推断。
+    base_sha: str
+    playlist_sha: str
+    count: int
+    group: int  # 从第一个 DISCONTINUITY 起计，序号从 1 开始。
+    start_ms: int
+    durations_ms: tuple[int, ...]
+
+
+def reviewed_vod(base: str, text: str, review: ReviewedInterval) -> str:
+    """只省略人工核准的一组独立分片，保留其他转场和原站明文 TS 顺序。"""
+    if (not re.fullmatch(r"https://cdn4\.ryplay4\.com/[0-9]{8}/[0-9]{5}_[a-f0-9]{8}/"
+                         r"[0-9]{4}k/hls/index\.m3u8", base)
+            or len(text) > 200000 or sha(base) != review.base_sha or sha(text) != review.playlist_sha):
+        raise ValueError("复核版地址或清单已变化")
+    rows = text.splitlines()
+    if (len(rows) < 12 or rows[:4] != ["#EXTM3U", "#EXT-X-PLAYLIST-TYPE:VOD",
+                                       "#EXT-X-VERSION:3", "#EXT-X-MEDIA-SEQUENCE:0"]
+            or not re.fullmatch(r"#EXT-X-TARGETDURATION:[1-9][0-9]?", rows[4])
+            or rows[5] != BOUNDARY or rows[-1] != "#EXT-X-ENDLIST"):
+        raise ValueError("复核版清单格式不符")
+    limit = Decimal(rows[4].split(":")[1]) + Decimal("0.5")
+    bounds = [i for i, row in enumerate(rows) if row == BOUNDARY] + [len(rows)-1]
+    if not 1 < review.group < len(bounds)-1 or len(review.durations_ms) != 5:
+        raise ValueError("必须保留插入段前后的节目")
+
+    output, seen, cursor = rows[:5], set(), Decimal(0)
+    for group, (start, end) in enumerate(zip(bounds, bounds[1:]), 1):
+        if end <= start+1 or (end-start-1) % 2:
+            raise ValueError("复核版分片边界异常")
+        keep = group != review.group
+        if keep:
+            output.append(BOUNDARY)
+        times = []
+        for i in range(start+1, end, 2):
+            match = re.fullmatch(r"#EXTINF:([0-9]{1,2}(?:\.[0-9]{1,9})?),", rows[i])
+            if not match or not 0 < (duration := Decimal(match[1])) < limit:
+                raise ValueError("复核版分片时长异常")
+            name = rows[i+1]
+            if not re.fullmatch(r"[a-f0-9]{32}\.ts", name) or name in seen:
+                raise ValueError("复核版分片地址异常或重复")
+            seen.add(name)
+            times.append(duration * 1000)
+            if keep:
+                output.extend([rows[i], urljoin(base, name)])
+        if not keep and (abs(cursor-review.start_ms) > Decimal("0.5") or tuple(times) != review.durations_ms):
+            raise ValueError("未命中核准的完整插入段")
+        cursor += sum(times)
+    if len(seen) != review.count:
+        raise ValueError("复核版分片数量变化")
+    return "\n".join([*output, "#EXT-X-ENDLIST", ""])
+
+
 def read_part(snapshot, expected, *, source=SOURCE):
     """只接受本次核对过的语法和来源。变更时留给人工复核，绝不按固定秒数裁片。"""
     base, entry, text = snapshot["base"], snapshot["entry"], snapshot["playlist"]

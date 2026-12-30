@@ -1,11 +1,57 @@
 """节目索引只处理复核过的插入段。用虚构域内路径测试窗口和失败保护。"""
 import json
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import edition_playlists as lists
+
+
+class ReviewedVodTests(unittest.TestCase):
+    def setUp(self):
+        self.base = "https://cdn4.ryplay4.com/20260101/10000_0123abcd/1000k/hls/index.m3u8"
+        rows = ["#EXTM3U", "#EXT-X-PLAYLIST-TYPE:VOD", "#EXT-X-VERSION:3",
+                "#EXT-X-MEDIA-SEQUENCE:0", "#EXT-X-TARGETDURATION:8"]
+        self.names = [f"{i:032x}.ts" for i in range(13)]
+        for i, name in enumerate(self.names):
+            # 相同时长的另一组必须原样保留。
+            if i in (0, 1, 6, 11):
+                rows.append(lists.BOUNDARY)
+            duration = "2.123456" if not i else "3.880000" if i in (5, 10) else "4.000000"
+            rows.extend([f"#EXTINF:{duration},", name])
+        self.text = "\n".join([*rows, "#EXT-X-ENDLIST", ""])
+        self.review = lists.ReviewedInterval(lists.sha(self.base), lists.sha(self.text), 13, 3, 22003,
+                                             (4000, 4000, 4000, 4000, 3880))
+
+    def test_preserve_order_and_boundaries(self):
+        out = lists.reviewed_vod(self.base, self.text, self.review)
+        root = self.base.rsplit("/", 1)[0]
+        self.assertEqual([s for s in out.splitlines() if not s.startswith("#")],
+                         [root+"/"+n for n in self.names[:6]+self.names[11:]])
+        self.assertEqual(out.count(lists.BOUNDARY), 3)
+        self.assertTrue(out.endswith("#EXT-X-ENDLIST\n"))
+        self.assertEqual(out.count("#EXTINF:3.880000,"), 1)
+
+    def test_reject_unreviewed_inputs(self):
+        for fields in (dict(group=1), dict(group=2), dict(group=4), dict(group=9), dict(start_ms=22004),
+                       dict(count=12), dict(durations_ms=(4000,)*5), dict(durations_ms=(4000,))):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                lists.reviewed_vod(self.base, self.text, replace(self.review, **fields))
+        with self.assertRaises(ValueError):
+            lists.reviewed_vod(self.base, self.text.replace(self.names[0], "e"*32+".ts"), self.review)
+        with self.assertRaises(ValueError):
+            lists.reviewed_vod(self.base.replace("10000", "10001"), self.text, self.review)
+        for path in (self.base+"?token=1", self.base.replace("cdn4.", "cdn4.other."),
+                     self.base.replace("https:", "http:"), self.base.replace("hls/", "hls/../")):
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                lists.reviewed_vod(path, self.text, replace(self.review, base_sha=lists.sha(path)))
+        for name in (self.names[0], self.names[7]+"?x", "../"+self.names[7], "https://other.example/a.ts",
+                     "#EXT-X-KEY:METHOD=AES-128", "#EXT-X-GAP", "", lists.BOUNDARY):
+            bad = self.text.replace(self.names[7], name)
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                lists.reviewed_vod(self.base, bad, replace(self.review, playlist_sha=lists.sha(bad)))
 
 
 class ProgramTest(unittest.TestCase):
