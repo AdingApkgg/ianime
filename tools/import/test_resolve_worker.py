@@ -39,7 +39,7 @@ class HealthTest(unittest.TestCase):
         with public_net.public_network(catalog=budget):
             self.assertIs(tunnel.catalog, budget)
             self.assertIsNone(tunnel.proxy_url)
-            self.assertEqual(tunnel.idle_timeout, 65)
+            self.assertEqual(tunnel.idle_timeout, 75)
         with patch("webview.browser_session"), resolver.browser_session():
             self.assertIsNone(tunnel.catalog)
             self.assertGreater(tunnel.idle_timeout, 34)

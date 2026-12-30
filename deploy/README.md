@@ -155,7 +155,8 @@ Web 启动时校验每份清单的 SHA-256、段数和总时长。通过后，�
 - 生产启用 providers.json 的站点目录。附加的电影分类与主分类共用来源标识约束。MacCMS 校验日本地区、年份和分类，HTML 规则按配置的详情路径解析。可在版本目录放置已审核的 DM84.json、WYDM.json 规则快照。未提供时从 KazumiRules 索引读取。
 - 暴风、360、索尼、无尽、魔都、iKun、U酷、鸭鸭、厂长、牛牛、闪电、[吉吉](https://jjzy.tv/help_new/)、[如意](https://ryzy.tv/help/)和[茅台](https://caiji.maotaizy.cc/api.php/provide/vod/?ac=list)分别维护目录游标。极速、次元城和樱花动漫（yhdmyy）试采时没有通过播放抽检，配置保留为 `enabled: false`，不参与生产采集。HTML 来源使用 detail_xpath 时还要核对日本地区、标题、年份和播放页所属的作品 ID。
 - 遇到个别目录 TLS 握手失败时，可在宿主机 `.env` 设置 `IANIME_FEED_PROXY` 为本机已有的 HTTP CONNECT 代理地址，并设 `IANIME_FEED_PROXY_FOR=suoni,modu,ikunzy,ryzy,maotai`。默认为空。名单包含同站电影分类，作用范围限目录请求。只把已核对的公网 IP 交给回环代理，仍校验原域名证书。播放页和媒体请求使用原有路径。
-- 百度目录在 `providers.json` 启用了 `catalog_retry`。直连也复用单次扫描内的会话。连接最多等 10 秒，首包和相邻两次读取最多等 60 秒，本地通道空闲上限 65 秒。单页从首次请求开始共用 70 秒，含退避、重试与慢正文，翻页重新计时。日志 `bdzy catalog last page ms` 记录末次请求所在页的总耗时。
+- 百度目录在 `providers.json` 启用了 `catalog_retry`。直连也复用单次扫描内的会话。请求连接超时为 20 秒，读取使用当前页剩余的时间。每页从首次请求开始共用 70 秒，含建连、退避、重试与慢正文，翻页重新计时。通道按剩余时间截断慢响应，空闲上限 75 秒。
+- 日志 `bdzy catalog last page ms` 记录最后一页总耗时，`attempts` 为该页请求次数，`last headers ms` 为从该页开始到最后一次收到响应头的毫秒数。若最后一次未收到响应头则显示 `-`。CONNECT、TLS 和等待首包都可能报 `ReadTimeout`，不能单凭这个错误判断是哪个阶段。
 - 仅对 GET 的临时传输故障等 1.2 秒后重试一次，保留原页码和增量窗口。剩余时间不足以退避并连接时直接结束。HTTP 拒绝、证书校验失败、响应内容不符均不重试。失败沿用游标退避，离线回放不发起重试。其他代理目录的读取时限仍为 20 秒，播放请求不使用目录会话。
 - 索尼返回的页数包含空尾页。仅在启用 `recheck_tail` 时允许倒数第二页空缺，完成回填后，每轮从首页开始的增量采集都会重查原末两页。中间空页和返回错误页码仍会退避。详见 [MacCMS 设计对照](maccms-review.md)。
 - provider_cursor 分开记录历史翻页和最近更新。每页写入与游标提交在同一事务。内容摘要变化时才更新 provider_item，未命中的条目保留一周再复查。首次仅接受在热门榜唯一、AniList 确认为非成人日本动画且有已播集数的记录。source_binding 保存站点 ID 与作品身份。冲突进入 conflict，原绑定与旧线路保留。

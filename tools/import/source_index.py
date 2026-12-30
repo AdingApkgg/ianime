@@ -901,7 +901,8 @@ def collect(cfg, titles, index, args):
         finally:
             kazumi.site_proxy.reset(token)
             if budget is not None and budget.last_ms is not None:
-                print(pid, "catalog last page ms", budget.last_ms, flush=True)
+                print(pid, "catalog last page ms", budget.last_ms, "attempts", budget.attempts,
+                      "last headers ms", budget.headers_ms if budget.headers_ms is not None else "-", flush=True)
 
 
 def main():

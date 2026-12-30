@@ -65,15 +65,19 @@ def fetch(link, hosts, method="GET", *, proxy=None, **options):
 
 def _catalog_read(session, link, proxies, options, budget):
     # 只重试一次传输故障。证书、HTTP 状态、内容校验失败保持原有停止策略。
-    connect, delay = 10, 1.2
+    connect = budget.connect_timeout if budget is not None else 10
+    delay = 1.2
     for attempt in range(2):
         read = 20
         if budget is not None:
-            read = min(budget.read_timeout, budget.remaining())
+            # CONNECT 和 TLS 也可能抛出 ReadTimeout。只给读操作剩余的整页时间。
+            read = budget.remaining()
             if read <= connect:
                 raise requests.ReadTimeout("目录页读取超时")
+            budget.attempts += 1
+            budget.headers_ms = None
         try:
-            data = _read(session.request, "GET", link, proxies, (connect, read), options)
+            data = _read(session.request, "GET", link, proxies, (connect, read), options, budget)
         except (requests.Timeout, requests.ConnectionError, ProtocolError, ReadTimeoutError) as exc:
             if isinstance(exc, requests.exceptions.SSLError) and "UNEXPECTED_EOF_WHILE_READING" not in str(exc):
                 raise
@@ -88,9 +92,11 @@ def _catalog_read(session, link, proxies, options, budget):
             return data
 
 
-def _read(request, method, link, proxies, timeout, options):
+def _read(request, method, link, proxies, timeout, options, budget=None):
     with request(method, link, stream=True, allow_redirects=False, timeout=timeout,
                  proxies=proxies, **options) as response:
+        if budget is not None:
+            budget.headers_ms = budget.elapsed_ms()
         if response.status_code != 200:
             raise ValueError(f"来源 HTTP {response.status_code}")
         limit = 4 * 1024 * 1024

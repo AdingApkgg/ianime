@@ -48,9 +48,17 @@ class RoutingTest(unittest.TestCase):
             self.assertFalse(session.trust_env)
             self.assertEqual(session.request.call_count, 2)
             first, second = session.request.call_args_list
-            self.assertEqual(first, second)
+            self.assertEqual(first.args, second.args)
+            self.assertEqual({k: v for k, v in first.kwargs.items() if k != "timeout"},
+                             {k: v for k, v in second.kwargs.items() if k != "timeout"})
             self.assertEqual(first.kwargs["params"], {"ac": "detail", "pg": 1, "t": 30, "h": 2})
-            self.assertEqual(first.kwargs["timeout"], (10, 60))
+            for call in (first, second):
+                connect, read = call.kwargs["timeout"]
+                self.assertEqual(connect, 20)
+                self.assertTrue(60 < read <= 70)
+            budget = network.call_args.kwargs["catalog"]
+            self.assertEqual(budget.attempts, 2)
+            self.assertIsNotNone(budget.headers_ms)
             self.assertEqual(first.kwargs["proxies"], {"https": "local"})
             reconcile.assert_called_once()
             self.assertIsNone(kazumi.site_proxy.get())
@@ -63,6 +71,7 @@ class RoutingTest(unittest.TestCase):
             session.request.side_effect = [timeout, timeout]
             sync.collect(cfg, {}, {}, args)
             self.assertEqual(db.execute.call_args.args[1], (False, "ReadTimeout", 10, "bdzy"))
+            self.assertIsNone(network.call_args.kwargs["catalog"].headers_ms)
             self.assertEqual(session.request.call_count, 6)
             self.assertEqual(sleep.call_count, 2)
             reconcile.assert_called_once()
@@ -90,12 +99,14 @@ class RoutingTest(unittest.TestCase):
             with self.assertRaises(kazumi.requests.ReadTimeout):
                 fetch(1)  # 即使有完整响应，超过整页期限也不交给上层。
             self.assertEqual(budget.last_ms, 86000)
+            self.assertEqual((budget.attempts, budget.headers_ms), (2, 86000))
             self.assertIsNone(budget.started)
             self.assertEqual(fetch(2), "ok")
             self.assertEqual(budget.last_ms, 43000)
+            self.assertEqual((budget.attempts, budget.headers_ms), (1, 43000))
             self.assertIsNone(budget.started)
         self.assertEqual([c.kwargs["timeout"] for c in session.request.call_args_list],
-                         [(10, 60), (10, 27), (10, 60)])
+                         [(20, 70), (20, 27), (20, 70)])
         self.assertEqual([c.kwargs["params"]["pg"] for c in session.request.call_args_list], [1, 1, 2])
         sleep.assert_called_once_with(1.2)
         self.assertIsNone(kazumi._catalog_session.get())
@@ -123,14 +134,14 @@ class RoutingTest(unittest.TestCase):
         budget = public_net.CatalogBudget()
         tunnel = MagicMock()
         tunnel.server = SimpleNamespace(auth="test", proxy_url=None, segment_entry=None,
-                                        age_player=False, idle_timeout=65, catalog=budget)
+                                        age_player=False, idle_timeout=75, catalog=budget)
         tunnel.headers = {"Proxy-Authorization": "test"}
         tunnel.path = "feed.test:443"
         peer = connect.return_value
         peer.recv.return_value = b"x"
         now.return_value = 0
         def readable(peers, _, errors, wait):
-            self.assertEqual(wait, {0: 65, 42: 28, 69: 1}[now.return_value])
+            self.assertEqual(wait, {0: 70, 42: 28, 69: 1}[now.return_value])
             now.return_value = {0: 42, 42: 69, 69: 70}[now.return_value]
             return [peer], [], []
         select.side_effect = readable

@@ -117,21 +117,28 @@ def connect(host, proxy_url=None, port=443, *, segment_entry=None, age_player=Fa
 
 class CatalogBudget:
     """一个串行目录会话独享。每页首次请求开始计时，重试和慢正文共用期限。"""
-    read_timeout = 60
+    connect_timeout = 20
     page_timeout = 70
 
     def __init__(self):
         self.started = None
         self.last_ms = None
+        self.attempts = 0
+        self.headers_ms = None
 
     @contextmanager
     def page(self):
         self.started = time.monotonic()
+        self.attempts = 0
+        self.headers_ms = None
         try:
             yield
         finally:
-            self.last_ms = round((time.monotonic() - self.started) * 1000)
+            self.last_ms = self.elapsed_ms()
             self.started = None
+
+    def elapsed_ms(self):
+        return round((time.monotonic() - self.started) * 1000)
 
     def remaining(self):
         start = self.started
@@ -208,10 +215,10 @@ def public_network(proxy_url=None, *, segment_entry=None, age_player=False, play
         server.proxy_url = proxy_url
         server.catalog = catalog
         # 慢速验播会等清单 24 秒、分片 30 秒，浏览器负责在 34 秒内结束单次检查。
-        # 慢目录的空闲上限须覆盖请求方的读取时限。
+        # 慢目录在单页期限到达时截断，避免通道的空闲上限抢先关闭。
         server.idle_timeout = 35 if playback else (25 if proxy_url else 15)
         if catalog is not None:
-            server.idle_timeout = catalog.read_timeout + 5
+            server.idle_timeout = catalog.page_timeout + 5
         token = secrets.token_hex(20)
         server.auth = "Basic " + base64.b64encode(f"worker:{token}".encode()).decode()
         port = server.server_port
