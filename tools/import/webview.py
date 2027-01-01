@@ -13,6 +13,7 @@ from playwright.sync_api import Error, sync_playwright
 import kazumi
 import online_sources
 from chapter_editions import probe_seconds
+from probe_pool import ProbePool
 from public_net import SEGMENT_TARGETS, media_segment, public_network, public_url
 
 HLS_JS = Path(__file__).resolve().parents[2] / "apps/web/node_modules/hls.js/dist/hls.min.js"
@@ -52,12 +53,15 @@ def observe_network(page, hosts):
     return changed
 
 
+def launch_options(proxy):
+    return dict(proxy=proxy, chromium_sandbox=True, executable_path=os.getenv("IANIME_CHROMIUM") or None,
+                args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"])
+
+
 @contextmanager
 def browser_session(proxy):
     with sync_playwright() as pw:
-        browser = pw.chromium.launch(proxy=proxy, chromium_sandbox=True,
-                                     executable_path=os.getenv("IANIME_CHROMIUM") or None,
-                                     args=["--disable-quic", "--force-webrtc-ip-handling-policy=disable_non_proxied_udp"])
+        browser = pw.chromium.launch(**launch_options(proxy))
         try:
             yield browser
         finally:
@@ -85,10 +89,6 @@ def isolated(browser, probe=False, hosts=None, *, hls=False, entry=None, age=Fal
             _, options["proxy"] = stack.enter_context(public_network(age_player=True))
         elif segment_entry:
             _, options["proxy"] = stack.enter_context(public_network(segment_entry=segment_entry))
-        context = browser.new_context(accept_downloads=False, service_workers="block", **options)
-        stack.callback(context.close)
-        page = context.new_page()
-        page.set_default_timeout(10000)
         count = 0
 
         def guard(route):
@@ -108,6 +108,16 @@ def isolated(browser, probe=False, hosts=None, *, hls=False, entry=None, age=Fal
                 return route.abort()
             return route.continue_()
 
+        if isinstance(browser, ProbePool):
+            if not probe or age:
+                raise ValueError("普通播放页不得进入直链验播池")
+            with browser.probe(guard, options) as page:
+                yield page
+            return
+        context = browser.new_context(accept_downloads=False, service_workers="block", **options)
+        stack.callback(context.close)
+        page = context.new_page()
+        page.set_default_timeout(10000)
         context.route("**/*", guard)
         # 路由默认不连接上游。保持离线直到上下文销毁，避免在同步回调里等待关闭握手。
         context.route_web_socket("**/*", lambda _: None)
@@ -315,7 +325,8 @@ def decode(browser, link, kind, duration, hosts=None, *, slow_retry=False, check
             if checksum is not None:
                 # 验证浏览器实际解码的那一次响应，不能另发一次请求替代。
                 if (kind != "HLS" or len(manifests) != 1 or manifests[0].status != 200
-                        or sha256(manifests[0].body()).hexdigest() != checksum):
+                        or sha256(page.response_body(manifests[0]) if isinstance(browser, ProbePool)
+                                  else manifests[0].body()).hexdigest() != checksum):
                     raise ValueError("实际播放的节目索引已变化")
                 state["checksum"] = checksum
         except Error:

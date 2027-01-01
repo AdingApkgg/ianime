@@ -2,7 +2,7 @@
 import argparse
 from collections import Counter, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 import os
 from pathlib import Path
@@ -20,6 +20,7 @@ from chapter_editions import CUTS, TRACKS, media_host
 import episode_match
 import kazumi
 import online_sources
+from probe_pool import ProbePool
 from public_net import SEGMENT_TARGETS, public_network, unresolved_hosts
 import webview
 import worker
@@ -675,18 +676,24 @@ def run_claimed(db, browser, queue, task):
             db.execute("""UPDATE source_candidate SET lease_id=NULL,lease_until=NULL
                 WHERE id=%s AND lease_id=%s AND revision=%s""", (task.id,task.lease,task.revision))
             return False
-        process(db, browser, task, queue.health)
+        if isinstance(browser, ProbePool) and (task.cfg["kind"] != "maccms" or task.rule.get("useWebview")):
+            # 需要运行站点脚本的页面保持独立浏览器，不能占用前台点播的浏览器。
+            with browser.webviews, browser_session() as private:
+                process(db, private, task, queue.health)
+        else:
+            process(db, browser, task, queue.health)
         return True
 
 
-def run(queue, limit=None):
+def run(queue, limit=None, shared=None):
     count = 0
     while limit is None or count < limit:
         try:
+            session = nullcontext(shared) if shared is not None else browser_session()
             with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True, connect_timeout=6) as db, \
-                    browser_session() as browser:
+                    session as browser:
                 while limit is None or count < limit:
-                    if not browser.is_connected():
+                    if shared is None and not browser.is_connected():
                         raise RuntimeError("浏览器连接中断")
                     task = queue.take(db)
                     if not task:
@@ -703,6 +710,16 @@ def run(queue, limit=None):
             time.sleep(10)
 
 
+@contextmanager
+def background_browser(threads):
+    if threads < 2:
+        yield None
+        return
+    with public_network(playback=True) as (_, proxy):
+        with ProbePool(webview.launch_options(proxy)).running() as shared:
+            yield shared
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--once", action="store_true")
@@ -717,10 +734,11 @@ def main():
     if args.demand:
         return run(Queue(True))
     warm = Queue(False)
-    with ThreadPoolExecutor(max_workers=args.threads+1) as pool:
-        pool.submit(run, Queue(True, warm.health))
-        for _ in range(args.threads):
-            pool.submit(run, warm)
+    with background_browser(args.threads) as shared:
+        with ThreadPoolExecutor(max_workers=args.threads+1) as pool:
+            pool.submit(run, Queue(True, warm.health))
+            for _ in range(args.threads):
+                pool.submit(run, warm, shared=shared)
 
 
 if __name__ == "__main__":

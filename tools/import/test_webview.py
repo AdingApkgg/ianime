@@ -4,6 +4,8 @@ import os
 from pathlib import Path
 import socket
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 from unittest.mock import Mock, patch
 
 import psycopg
@@ -26,6 +28,39 @@ ITEMS = [{"number": n, "title": str(n), "duration": 1561, "synopsis": "", "thumb
 
 
 class ProbeTest(unittest.TestCase):
+    @unittest.skipUnless(os.getenv("TEST_CHROMIUM_PATH"), "需指定隔离 Chromium")
+    def test_concurrent_probes_keep_separate_storage_and_reject_webview(self):
+        import resolve_worker
+        barrier = Barrier(3)
+        with resolve_worker.background_browser(3) as pool:
+            with self.assertRaises(ValueError), webview.isolated(pool):
+                pass
+
+            def check(i):
+                with webview.isolated(pool, probe=True) as page:
+                    page.goto(webview.PROBE)
+                    self.assertIsNone(page.evaluate("()=>localStorage.getItem('probe')"))
+                    page.evaluate("n=>localStorage.setItem('probe',n)", str(i))
+                    barrier.wait(timeout=12)
+                    page.wait_for_function("n=>localStorage.getItem('probe')===n", arg=str(i), timeout=1000)
+                    return page.evaluate("()=>localStorage.getItem('probe')")
+
+            with ThreadPoolExecutor(max_workers=3) as workers:
+                self.assertEqual(list(workers.map(check, range(3))), ["0", "1", "2"])
+            old = pool.browser
+            pool._wait(old.close())
+            with webview.isolated(pool, probe=True) as page:
+                self.assertIsNot(old, pool.browser)
+                page.goto(webview.PROBE)
+                self.assertIsNone(page.evaluate("()=>localStorage.getItem('probe')"))
+                with patch("webview.public_url", return_value=False) as guard:
+                    self.assertTrue(page.evaluate("""async () => {
+                        try { await fetch('https://reject.invalid/sample.ts'); return false }
+                        catch { return true }
+                    }"""))
+                    guard.assert_any_call("https://reject.invalid/sample.ts")
+        self.assertFalse(pool.thread.is_alive())
+
     @patch("webview.HLS_JS")
     def test_probe_script_cache_only_in_hls_documents(self, script):
         webview.hls_probe.cache_clear()

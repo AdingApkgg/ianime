@@ -313,7 +313,8 @@ def links_for(cfg, item, row, rule, *, new_binding=False, detail_html=None):
         if item.area not in ("日本", "JP", "Japan") or item.year != row["series"]["year"]:
             raise Conflict("归档来源地区或年份冲突")
         total = row["max_episode"]
-        for name, entries in complete_roads(item, total, feature=total == 1):
+        main = feed.archive_main(item, row)
+        for name, entries in complete_roads(main, total, feature=total == 1):
             for label, url in entries:
                 links[int(re.fullmatch(kazumi.NUMBER, label)[1])].append((name, url))
         return links

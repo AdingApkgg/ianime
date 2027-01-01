@@ -207,6 +207,59 @@ def _play_groups(item):
     return grouped
 
 
+# 正篇以外的原始标签。按 Bangumi、AniList、发行年和正篇数限定，绝不丢弃整数话号。
+_EXTRA_LABELS = {
+    (20831, 2255, 1985, 38): {"OVA特别篇第1集", "OVA特别篇第2集", "OVA特别篇第3集"},
+    (499169, 178052, 2025, 48): {"第12.5集", "第24.5集", "第28.5集", "第36.5集"},
+    (315060, 124060, 2022, 24): {"第12.5集"},
+    (5654, 8086, 2010, 24): {"第15.5集"},
+    (3828, 1569, 2006, 12): {"SP"},
+    (73016, 1244, 1990, 3): {"SP"},
+    (129805, 21126, 2017, 12): {"第OVA集"},
+    (240037, 102436, 2018, 10): {"第OVA集"},
+}
+
+
+def archive_main(item, row):
+    """按标签分开正篇和特典，不移动任何正篇编号；随后仍逐组检查全季。"""
+    total = row["max_episode"]
+    key = row["id"], row["series"]["anilist_id"], item.year, total
+    extras = _EXTRA_LABELS.get(key, ())
+    raw = _play_groups(item)
+    main, bonus, kept = {}, set(), set()
+    changed = False
+    for player, entries in raw.items():
+        seen = set()
+        group = []
+        for entry in entries:
+            original, sep, url = entry.partition("$")
+            label = original.strip()
+            path = url.strip().partition("?")[0].partition("$")[0]
+            if label in extras:
+                if label in seen or not public_url(url.strip()):
+                    raise DetailConflict("特典标签重复或地址异常")
+                seen.add(label)
+                bonus.add(path)
+                changed = True
+                continue
+            if total > 1 and label == f"第{total}集完结":
+                entry = f"第{total}集" + sep + url
+                changed = True
+            elif (total == len(entries) == 1 and row["_identity"]["format"] == "OVA"
+                  and label == f"OVA{item.year}"):
+                entry = "第1集" + sep + url
+                changed = True
+            group.append(entry)
+            kept.add(path)
+        main[player] = "#".join(group)
+    if bonus & kept:
+        raise DetailConflict("特典和正篇共用地址")
+    if not changed:
+        return item
+    return FeedItem(item.source, item.title, item.year, item.area, item.updated, item.revision,
+                    {"vod_play_from": "$$$".join(main), "vod_play_url": "$$$".join(main.values())})
+
+
 def special_item(item, label, source, title, year):
     """只为已复核的独立特别篇提取精确标签，正片的编号和播放表保持原样。"""
     if not label or item.area not in ("日本", "JP", "Japan") or not _year(year):

@@ -167,6 +167,31 @@ class ArchiveTest(TestCase):
         self.assertEqual(list(archive_apply.matching(CFG, records, index, {BID}, stats)), [])
         self.assertEqual(stats["ambiguous"], 2)
 
+    def test_annotated_end_and_reviewed_specials_never_renumber_main_episodes(self):
+        rows, media, _ = self.run_batch()
+        row = identity.candidate(rows[1], media[str(AID)])
+        def match(groups):
+            item = provider_feed.FeedItem("999", SUBJECT["name_cn"], 2025, "日本", "", "v1",
+                                          {"dl": groups})
+            links = source_index.links_for(CFG, item, row, {}, new_binding=True)
+            self.assertEqual(item.data, {"dl": groups})
+            return links
+        first, second = URLS.split("#")
+        special = "第1.5集$https://media.invalid/middle.m3u8"
+        annotated = second.replace("第2集", "第2集完结")
+        self.assertEqual(match({"main": first+"#"+annotated}), match({"main": URLS}))
+        trio = "#".join((first, special, annotated))
+        with self.assertRaises(ValueError):
+            match({"main": trio})
+        with patch.dict(provider_feed._EXTRA_LABELS, {(BID, AID, 2025, 2): {"第1.5集"}}):
+            self.assertEqual(match({"main": trio}), match({"main": URLS}))
+            for bad in (trio.replace("1.5", "3"), trio.replace("1.5", "0.5"),
+                        trio.replace("middle.", "a."), trio+"#"+special,
+                        trio.replace("第1集", "第1集完结"), first+"#"+special,
+                        trio.replace("第2集完结", "第3集完结")):
+                with self.assertRaises(ValueError):
+                    match({"main": trio, "second": bad})
+
     def test_metadata_merge_keeps_old_credits_and_only_known_relatives(self):
         rows, _, _ = self.run_batch()
         previous = {str(ROOT["id"]):dict(cast=["原配音"], related=[9])}
