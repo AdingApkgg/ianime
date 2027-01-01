@@ -6,6 +6,9 @@ from lxml import html
 import online_sources as online
 import provider_feed as feed
 import public_net
+import source_index
+import identity
+import webview
 
 
 def provider(site):
@@ -26,6 +29,71 @@ DYTT = """<main><ul class="playlist dyttm3u8">
 
 
 class OnlineTest(unittest.TestCase):
+    def test_archive_can_wait_for_other_editions_without_touching_existing_bindings(self):
+        row = dict(ROW, _identity=dict(ROW["_identity"], _origin=identity.ARCHIVE))
+        database = Mock()
+        cfg = provider("jinying")
+        index = {identity._key("星旅"): {111: (2025, row)}}
+        pending = [(row, None, True)]
+        database.execute.return_value = [("13", "星旅", 2025), ("14", "星旅", 2024)]
+        self.assertFalse(source_index.ambiguous_archives(database, cfg, index, pending))
+        database.execute.return_value.append(("15", "星旅", 2025))
+        self.assertEqual(source_index.ambiguous_archives(database, cfg, index, pending), {111})
+        database.reset_mock()
+        self.assertFalse(source_index.ambiguous_archives(database, cfg, index, [(row, None, False)]))
+        self.assertFalse(source_index.ambiguous_archives(database, cfg, index, [(ROW, None, True)]))
+        database.execute.assert_not_called()
+
+    def test_archive_detail_requires_the_full_group_and_consistent_ordinals(self):
+        item = feed.FeedItem("/vodetail_travel.html", "星旅", None, "", "", "v1")
+        row = dict(ROW, series=dict(ROW["series"], year=2025),
+                   _identity=dict(ROW["_identity"], episodes=2, _origin=identity.ARCHIVE))
+        doc = """<main><h1 class="title">星旅</h1>
+        <a href="/search_-------------2025">2025</a>
+        <a href="/search_--%E6%97%A5%E6%9C%AC-">日本</a>
+        <div class="stui-pannel-box b playlist mb"><ul>
+        <li><a href="/dmplay_travel-1-1.html">第01集</a></li>
+        <li><a href="/dmplay_travel-1-2.html">第02集</a></li></ul></div></main>"""
+        def parse(raw):
+            return source_index.links_for(provider("wydm"), item, row, {}, detail_html=raw)
+        self.assertEqual(set(parse(doc)), {1, 2})
+        for bad in (doc.replace("第02集", "第01集"), doc.replace("第01集", "PV"),
+                    doc.replace("travel-1-2", "travel-1-1"), doc.replace("travel-1-1", "other-1-1"),
+                    doc.replace("</ul>", '<li><a href="/dmplay_travel-1-3.html">SP</a></li></ul>')):
+            self.assertFalse(parse(bad))
+        for bad in (doc.replace(">日本", ">美国"), doc.replace("星旅", "星旅第二季"),
+                    doc.replace("2025", "2024")):
+            with self.assertRaises(ValueError):
+                parse(bad)
+        for p in ("kuaiche", "jinying", "subo"):
+            self.assertFalse(source_index.archive_provider(provider(p), ROW))
+            self.assertTrue(source_index.archive_provider(provider(p+"-film"), row))
+
+    def test_archive_page_checks_the_selected_episode_and_title(self):
+        link = "https://www.vdm5.com/dmplay_travel-1-2.html"
+        expected = ("wydm","星旅",2,None)
+        page, active, title = Mock(url=link), Mock(), Mock()
+        page.locator.side_effect = lambda s: title if s=="h1.title" else active
+        active.get_attribute.return_value = "/dmplay_travel-1-2.html"
+        active.text_content.return_value = "第02集"
+        active.count.return_value = 1
+        title.all_text_contents.return_value = ["星旅"]
+        self.assertTrue(webview.archive_player(page,link,expected))
+        active.text_content.return_value = "第01集"
+        self.assertFalse(webview.archive_player(page,link,expected))
+        title.all_text_contents.return_value = ["星旅 第二季"]
+        active.text_content.return_value = "第02集"
+        self.assertFalse(webview.archive_player(page,link,expected))
+        page.title.return_value = "《星旅》第47集免费在线观看-日本动漫-动漫巴士"
+        self.assertFalse(webview.archive_player(page,link,("dm84","星旅",48,None)))
+
+    def test_age_single_feature_is_not_a_tv_episode(self):
+        title = "星旅 HD中字 - 在线播放 - AGE动漫"
+        self.assertTrue(online.age_page(title, ["红牛"], ("星旅", 1, "红牛", "MOVIE")))
+        self.assertFalse(online.age_page(title, ["红牛"], ("星旅", 1, "红牛")))
+        self.assertFalse(online.age_page(title, ["暴风"], ("星旅", 1, "红牛", "MOVIE")))
+        self.assertFalse(online.age_page(title.replace("HD中字","PV"), ["红牛"], ("星旅", 1, "红牛", "MOVIE")))
+
     def aligned(self, doc=AGE):
         return online.align(ROW,online.age_links(html.fromstring(doc),"20250203",ROW,
                             "星の旅 第2期","TV"),REFS)

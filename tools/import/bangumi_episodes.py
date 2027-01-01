@@ -88,7 +88,7 @@ def seconds(e):
 
 
 def normalize(row, items, origin, today):
-    """官方 sort 是累计号，ep 是季内号。归档没有 ep，只有整季从 1 开始才可同号关联。"""
+    """保留官方累计号。归档只允许整季从 1 开始或已核对到章节 ID 的独立单片。"""
     s, meta = row["series"], row["_identity"]
     if (origin not in ("archive","api") or meta.get("countryOfOrigin") != "JP"
             or meta.get("isAdult") is not False or meta.get("id") != s["anilist_id"]
@@ -110,6 +110,18 @@ def normalize(row, items, origin, today):
             name=str(e.get("name") or "")[:512], name_cn=str(e.get("name_cn") or "")[:512],
             air_date=dt.isoformat() if dt else None, seconds=seconds(e), state="reference")
     main = [e for e in result.values() if e["kind"]==0]
+    single = meta.get("_single_main")
+    if origin == "archive" and single is not None:
+        if (not isinstance(single, dict) or meta.get("_origin") != "bangumi-archive-v1"
+                or meta.get("_subject") != row["id"] or meta.get("_relation") != "linked"
+                or meta.get("format") not in ("MOVIE", "OVA") or meta.get("status") != "FINISHED"
+                or len(main) != 1 or row["max_episode"] != 1 or meta.get("episodes") != 1
+                or single != {"chapter":main[0]["id"], "sort":main[0]["number"]}
+                or type(main[0]["number"]) is not int or not 1 < main[0]["number"] <= 9999
+                or not main[0]["air_date"] or main[0]["air_date"][:4] != str(s["year"])
+                or not main[0]["seconds"] or [main[0]["seconds"]] != meta.get("_seconds")):
+            raise ValueError("独立发行章节证据变化")
+        main[0]["ep"] = 1
     counts = Counter(e["number"] for e in main)
     local = Counter(e["ep"] for e in main if e["ep"])
     ordinary = (origin=="archive" and len(main)==row["max_episode"]

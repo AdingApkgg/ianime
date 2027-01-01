@@ -286,16 +286,32 @@ def reviewed_sequence(cfg, item, row, part):
     return links
 
 
-def links_for(cfg, item, row, rule, *, new_binding=False):
+def archive_provider(cfg, row):
+    if row.get("_identity", {}).get("_origin") == identity.ARCHIVE:
+        return cfg["kind"] == "maccms" or (cfg["kind"] == "html" and
+            cfg["id"] in online_sources.ARCHIVE_SITES and bool(cfg.get("detail_xpath")))
+    return not cfg.get("archive_only")
+
+
+def links_for(cfg, item, row, rule, *, new_binding=False, detail_html=None):
     links = defaultdict(list)
     key = (cfg["id"], item.source)
+    if not archive_provider(cfg, row):
+        raise Conflict("来源不适用于该目录")
     if row.get("_identity", {}).get("_origin") == identity.ARCHIVE:
         # 归档扩充的条目只接入同年日本发行的完整正片，来源缺号不得按数组下标补齐。
-        if (cfg["kind"] != "maccms" or item.area not in ("日本", "JP", "Japan")
-                or item.year != row["series"]["year"] or key in identity._PINS or key in TRACKS
+        if (key in identity._PINS or key in TRACKS
                 or key in CUTS or key in online_sources.PARTS or key in episode_match.EDITIONS
                 or online_sources.requires_edition(row)):
             raise Conflict("归档来源缺少同版正片证据")
+        if cfg["kind"] == "html":
+            if (item.year and item.year != row["series"]["year"]) or item.area not in ("", "JP", "日本", "Japan"):
+                raise Conflict("归档来源地区或年份冲突")
+            for n, name, url in feed.html_links(cfg, item, row, archive=True, detail_html=detail_html):
+                links[n].append((name, url))
+            return links
+        if item.area not in ("日本", "JP", "Japan") or item.year != row["series"]["year"]:
+            raise Conflict("归档来源地区或年份冲突")
         total = row["max_episode"]
         for name, entries in complete_roads(item, total, feature=total == 1):
             for label, url in entries:
@@ -547,6 +563,10 @@ def bind(db, cfg, item, row, links, rule):
                 desc["chapter"] = refs[n]
                 desc["source_title"] = item.title
                 desc["source_numbers"] = {name:labels[name,url] for name,url in links[n]}
+                if cfg["kind"] == "html" and row["_identity"].get("_origin") == identity.ARCHIVE:
+                    desc["archive_page"] = True
+                    if row["max_episode"] == 1:
+                        desc["single_format"] = row["_identity"]["format"]
                 if key in CUTS:
                     # 每条独立修订。未改动的分集不重排，不用整部的时间戳重置退避。
                     desc["edition"] = asdict(CUTS[key].entries[n])
@@ -765,6 +785,23 @@ def index_specials(db, pid):
     return valid_ranges
 
 
+def ambiguous_archives(db, cfg, index, matched):
+    """同站同一作品有多个未绑定版本时，不能让先翻到的条目抢占永久绑定。"""
+    wanted = {row["id"] for row, _, fresh in matched
+              if fresh and row.get("_identity", {}).get("_origin") == identity.ARCHIVE}
+    if not wanted:
+        return set()
+    # 详情额度和 retry_at 会把不同版本分到不同批次，查本地完整目录再判断。
+    sources = defaultdict(set)
+    for external, title, year in db.execute("""SELECT external_id,title,year FROM provider_item
+            WHERE provider=%s AND status IN ('new','unmatched','retry')
+            AND external_id NOT LIKE '%%:range:%%'""", (cfg["id"],)):
+        candidate = identity.match(index, title, year, check_detail=bool(cfg.get("detail_xpath")))
+        if candidate and candidate["id"] in wanted:
+            sources[candidate["id"]].add(external)
+    return {sid for sid, ids in sources.items() if len(ids) > 1}
+
+
 def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
     pid = cfg["id"]
     reviewed = [key for provider, key in identity._PINS if provider == pid and key.isdecimal()] if revisit else []
@@ -813,7 +850,7 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
         else:
             row = identity.match(index, title, year, check_detail=bool(cfg.get("detail_xpath")))
         # 剧场版分类内也有逐话上映的 OVA，仅允许精确到站点 ID 的单集映射。
-        if not row or (row.get("_identity", {}).get("_origin") == identity.ARCHIVE and cfg["kind"] != "maccms") or (cfg.get("single") and row["_identity"].get("episodes") != 1
+        if not row or not archive_provider(cfg, row) or (cfg.get("single") and row["_identity"].get("episodes") != 1
                        and "target_episode" not in identity._PARTS.get((pid,source), {})):
             skipped.append(("unmatched",pid,source))
             continue
@@ -822,6 +859,12 @@ def reconcile(db, cfg, titles, index, rule_dir, detail_limit, revisit=False):
             waiting.append((EDITION_PENDING,pid,source,revision))
             continue
         matched.append((row,feed.FeedItem(source,title,year,revision=revision,**payload),aid is None))
+    ambiguous = ambiguous_archives(db, cfg, index, matched)
+    if ambiguous:
+        skipped.extend(("unmatched", pid, item.source) for row, item, fresh in matched
+                       if fresh and row["id"] in ambiguous)
+        matched = [(row, item, fresh) for row, item, fresh in matched
+                   if not fresh or row["id"] not in ambiguous]
     with db.transaction(), db.cursor() as cur:
         cur.executemany("""UPDATE provider_item p SET status='unmatched',error=%s,
             retry_at=now()+interval '7 days'

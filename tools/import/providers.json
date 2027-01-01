@@ -1,5 +1,44 @@
 [
   {
+    "id": "kuaiche",
+    "rule": "kuaiche",
+    "name": "快车",
+    "kind": "maccms",
+    "archive_only": true,
+    "endpoint": "https://kuaichezy.com/api.php/provide/vod/",
+    "site_hosts": ["kuaichezy.com"],
+    "type_id": 30,
+    "type_names": ["日韩动漫"],
+    "film": {"type_id": 39, "type_names": ["动画片"]},
+    "priority": 53
+  },
+  {
+    "id": "jinying",
+    "rule": "jinying",
+    "name": "金鹰",
+    "kind": "maccms",
+    "archive_only": true,
+    "endpoint": "https://jyzyapi.com/api.php/provide/vod/",
+    "site_hosts": ["jyzyapi.com"],
+    "type_id": 25,
+    "type_names": ["日本动漫"],
+    "film": {"type_id": 23, "type_names": ["动画片"]},
+    "priority": 54
+  },
+  {
+    "id": "subo",
+    "rule": "subo",
+    "name": "速播",
+    "kind": "maccms",
+    "archive_only": true,
+    "endpoint": "https://subocj.com/api.php/provide/vod/",
+    "site_hosts": ["subocj.com"],
+    "type_id": 25,
+    "type_names": ["日本动漫"],
+    "film": {"type_id": 13, "type_names": ["动漫电影"]},
+    "priority": 55
+  },
+  {
     "id": "dytt",
     "rule": "dytt",
     "name": "电影天堂",

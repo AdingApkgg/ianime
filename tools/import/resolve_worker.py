@@ -20,7 +20,7 @@ from chapter_editions import CUTS, TRACKS, media_host
 import episode_match
 import kazumi
 import online_sources
-from public_net import public_network, unresolved_hosts
+from public_net import SEGMENT_TARGETS, public_network, unresolved_hosts
 import webview
 import worker
 
@@ -119,7 +119,7 @@ BACKGROUND_BATCH = """
     ORDER BY bool_or(refresh) DESC, min(attempts), bool_or(needs_backup) DESC,
         (sort_order-1)/4 + CASE WHEN max(coalesce((%s::jsonb->>provider)::float8,0.5))<0.25
             THEN 3 ELSE 0 END,
-        sort_order,total,position NULLS LAST,id LIMIT 256
+        sort_order,total,position NULLS LAST,id LIMIT 768
 """
 MEDIA_ERRORS = ("跨站播放或视频解码失败", "视频解码或跳转超时")
 SOURCE_ERRORS = (*MEDIA_ERRORS, "WebView 播放页加载失败", "未发现公开媒体")
@@ -135,6 +135,7 @@ class Health:
     def __init__(self):
         self.lock = Lock()
         self.rates = None
+        self.latency = {}
         self.excluded = {s.lower().rstrip(".") for s in
                          re.split(r"[,\s]+", os.getenv("IANIME_EXCLUDE_MEDIA_HOSTS", "")) if s}
         self.failures = {}
@@ -184,13 +185,19 @@ class Health:
                         del self.busy_media[host]
 
     def background_rates(self, rates):
-        # 同时在验播的站点降权，不让低成功率站反超健康站。点播不受后台降权影响。
+        # 只给后台排序。同样成功率时优先近期更快的站点，过期样本不妨碍恢复。
+        # 保留健康站的下界，不让大量快速失败的请求挤走慢站。没有其他来源时仍可验播。
         adjusted = rates.copy()
+        now = time.monotonic()
         with self.lock:
-            for provider, count in self.inflight.items():
+            for provider in self.inflight.keys() | self.latency.keys():
                 rate = rates.get(provider, .5)
                 floor = .25 if rate >= .25 else 0
-                adjusted[provider] = floor + (rate-floor)/(count+1)
+                samples, seconds, updated = self.latency.get(provider, (0, 0, 0))
+                cost = 1
+                if samples >= 4 and now - updated < 600:
+                    cost = min(3, max(1, seconds / 6))
+                adjusted[provider] = floor + (rate-floor)/((self.inflight[provider]+1)*cost)
         return adjusted
 
     def prepare(self, task):
@@ -227,17 +234,23 @@ class Health:
                 host for host, failures in self.failures.items()
                 if len(failures) >= 3 and max(failures.values()) > threshold}
 
-    def record(self, task, report, published, result):
+    def record(self, task, report, published, result, *, elapsed=None):
         with self.lock:
+            now = time.monotonic()
             # 越近的真实播放结果权重越大，避免历史大样本让刚恢复的站点长时间排在末尾。
             unavailable = unresolved_hosts()
             dns_failure = any(host in unavailable for trace in report for host, _ in trace.get("failed_media", ()))
             if self.rates is not None and (published or (result in SOURCE_ERRORS and not dns_failure)):
                 old = self.rates.get(task.provider, .5)
                 self.rates[task.provider] = old * .9 + int(published) * .1
+                if elapsed is not None and elapsed > 0:
+                    count, mean, updated = self.latency.get(task.provider, (0, 0, 0))
+                    # 单次超长超时不代表后续整站耗时。窗口重新开始时也重新积累样本。
+                    count = min(8, count + 1) if now - updated < 600 else 1
+                    mean += (min(36, elapsed) - mean) / count
+                    self.latency[task.provider] = (count, mean, now)
             if published and report and report[-1].get("road"):
                 self.preferred[task.cfg["id"]] = report[-1]["road"]
-            now = time.monotonic()
             if now >= self.next_cleanup:
                 self.failures = {host: samples for host, samples in self.failures.items()
                                  if max(samples.values()) > now-900}
@@ -352,6 +365,9 @@ def claim(db, eid, demand=False, rates=None, *, paused_hosts=(), candidate_id=No
             cfg["chapter"] = desc["chapter"]
             cfg["source_title"] = desc.get("source_title")
             cfg["source_numbers"] = desc.get("source_numbers",{})
+            if desc.get("archive_page"):
+                cfg["archive_page"] = True
+                cfg["single_format"] = desc.get("single_format")
             if "edition" in desc:
                 cfg["edition"] = desc["edition"]
         rule = desc.get("rule", {})
@@ -368,6 +384,18 @@ def occupied_hosts(db, eid, avoid):
         rows = db.execute("SELECT manifest FROM playable_line WHERE episode_id=%s", (eid,))
         return ",".join(sorted({media_host(url) or "" for url, in rows}))
     return avoid
+
+
+def same_media_host(avoid, url):
+    """不同的清单主机仍可能把所有分片交给同一台服务器。"""
+    if not avoid:
+        return False
+    if avoid == "*":
+        return True
+    host = media_host(url)
+    hosts = avoid.split(",")
+    target = SEGMENT_TARGETS.get(host)
+    return host in hosts or bool(target and any(SEGMENT_TARGETS.get(h) == target for h in hosts))
 
 
 class Occupied:
@@ -475,7 +503,7 @@ def finish(db, task, ep, evidence):
                 raise ValueError("与已有线路共用来源或媒体主机")
         url = ep["lines"][0]["manifest"]
         avoid = occupied_hosts(db, cfg["indexed_episode_id"], current[0])
-        if avoid and (avoid == "*" or media_host(url) in avoid.split(",")):
+        if same_media_host(avoid, url):
             raise ValueError("与已有线路共用来源或媒体主机")
         db.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s,0))", (media_path(url),))
         # 在取得路径锁后的新快照同时检查跨集冲突与本集旧名称。
@@ -532,6 +560,7 @@ def failed(db, task, exc):
 
 
 def process(db, browser, task, health=None):
+    started = time.monotonic()
     report = []
     health = health or Health()
     expired = None
@@ -540,7 +569,7 @@ def process(db, browser, task, health=None):
     def allow_media(url):
         nonlocal expired, duplicate
         # 仅新备线避开本集已有媒体主机。换域的其他入口、旧线续期和其他集不受影响。
-        if task.avoid and media_host(url) in task.avoid.split(","):
+        if same_media_host(task.avoid, url):
             duplicate = True
             return False
         # 在解码前复用发布时的签名有效期检查，过期链接不占解码次数，继续试其他入口。
@@ -584,7 +613,7 @@ def process(db, browser, task, health=None):
         failed(db, task, exc)
         result = worker.reason(exc)
         published = False
-    health.record(task, report, published, result)
+    health.record(task, report, published, result, elapsed=time.monotonic()-started)
     fields = ()
     if result == "视频时长不符" and report:
         trace = report[-1]

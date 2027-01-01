@@ -32,6 +32,9 @@ SEGMENT_TARGETS = {
     "play.hhuus.com": "p.hhwenjian.com:65",
     "hn.bfvvs.com": "hnts.ymuuy.com:65",
     "1080p.huyall.com": "c.baisiweiting.com:18443",
+    "hd.kuktxu.com": "c.baisiweiting.com:18443",
+    "play.subokk.com": "g.xlzyd.com:9999",
+    "play.xluuss.com": "g.xlzyd.com:9999",
 }
 
 

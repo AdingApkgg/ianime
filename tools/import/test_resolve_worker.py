@@ -16,6 +16,35 @@ import webview
 
 
 class HealthTest(unittest.TestCase):
+    def test_shared_segment_hosts_do_not_count_as_independent_lines(self):
+        for a, b in (("1080p.huyall.com", "hd.kuktxu.com"), ("play.subokk.com", "play.xluuss.com")):
+            self.assertTrue(resolver.same_media_host(a, f"https://{b}/1.m3u8"))
+            self.assertTrue(resolver.same_media_host("cdn.invalid,"+b, f"https://{a}/2.m3u8"))
+            self.assertFalse(resolver.same_media_host(a, "https://other.invalid/1.m3u8"))
+        self.assertFalse(resolver.same_media_host("play.subokk.com", "https://hd.kuktxu.com/1.m3u8"))
+
+    def test_background_cost_uses_recent_network_samples_only(self):
+        health = resolver.Health()
+        health.rates = {"fast": .95, "slow": .95, "broken": .1}
+        with patch.object(resolver.time, "monotonic", return_value=1000):
+            for provider, elapsed in (("fast", 3), ("slow", 22)):
+                for _ in range(3):
+                    health.record(SimpleNamespace(provider=provider), [], True, "已发布", elapsed=elapsed)
+            task = SimpleNamespace(provider="slow")
+            health.record(task, [], False, "视频时长不符", elapsed=32)
+            rates = health.snapshot(None)
+            self.assertEqual(health.background_rates(rates), rates)
+            health.record(task, [], True, "已发布", elapsed=22)
+            scores = health.background_rates(health.snapshot(None))
+            self.assertGreater(scores["fast"], scores["slow"])
+            self.assertGreater(scores["slow"], scores["broken"])
+            self.assertGreater(health.snapshot(None)["slow"], health.snapshot(None)["fast"])
+        with patch.object(resolver.time, "monotonic", return_value=1610):
+            rates = health.snapshot(None)
+            self.assertEqual(health.background_rates(rates), rates)
+            health.record(task, [], True, "已发布", elapsed=2)
+            self.assertEqual(health.latency["slow"], (1, 2, 1610))
+
     def test_modu_cold_probe_only_extends_background_single_link(self):
         for provider in ("modu", "dytt"):
             self.assertTrue(resolver.slow_probe(provider, None, "maccms", 1, False))

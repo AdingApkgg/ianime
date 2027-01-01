@@ -9,6 +9,7 @@ from chapter_editions import CUTS
 from public_net import AGE_EMBED, public_url
 
 CHAPTER_SITES = ("age","dytt")
+ARCHIVE_SITES = ("age", "wydm", "dm84")
 DYTT_HOSTS = {
     "play.dyttzyv.com", "vip.dytt-cine.com", "vip.dytt-cinema.com", "vip.dytt-hot.com",
     "vip.dytt-see.com", "vip.dytt-luck.com", "vip.dytt-tv.com", "svip.dyttplay1.com",
@@ -112,19 +113,33 @@ def age_embed(link):
         return False
 
 
+def archive_label(label, single=None):
+    """网页上没有话号的正片必须是已核定只有一话的作品，不把 SP、PV 当成第 1 集。"""
+    label = "".join(unicodedata.normalize("NFKC", label).split())
+    if match := re.fullmatch(r"第0*([1-9][0-9]{0,4})[集话話](?:完结)?", label):
+        return int(match[1])
+    if single in ("MOVIE", "OVA", "ONA"):
+        if label in ("正片", "HD", "HD中字", "HD日语中字", "全集", "全集简体"):
+            return 1
+        if single == "OVA" and label in ("OVA", "OAD"):
+            return 1
+
+
 def age_page(title, active, expected):
     """定位当前播放页。目录与播放页可能在两次请求间换源或重排。"""
-    name, number, road = expected
-    m = re.fullmatch(r"(.+?)\s+第0*([1-9][0-9]{0,4})[集话話](?:完结)?\s+-\s+在线播放\s+-\s+AGE动漫",title.strip())
+    name, number, road = expected[:3]
+    m = re.fullmatch(r"(.+?)\s+(\S+)\s+-\s+在线播放\s+-\s+AGE动漫",title.strip())
     return bool(m and kazumi.normalize(m[1])==kazumi.normalize(name)
-                and int(m[2])==number and active==[road] and road in AGE_OWNER)
+                and archive_label(m[2], expected[3] if len(expected)>3 else None)==number
+                and active==[road] and road in AGE_OWNER)
 
 
-def age_links(doc, source, row, native, kind):
+def age_links(doc, source, row, native, kind, *, archive=False):
     s = row["series"]
     names = (s["native_title"],row["_native"])
-    if (kazumi.normalize(native) not in [kazumi.normalize(n) for n in names]
-            or kind != "TV" or row["_identity"].get("format") != "TV"):
+    formats = {"TV":"TV", "剧场版":"MOVIE", "OVA":"OVA", "WEB":"ONA"} if archive else {"TV":"TV"}
+    if (not native or kazumi.normalize(native) not in [kazumi.normalize(n) for n in names]
+            or kind not in formats or row["_identity"].get("format") != formats[kind]):
         raise ValueError("AGE 原名或版本待复核")
     for code,(name,_) in AGE_ROADS.items():
         target = "playlist-source-"+code
@@ -138,15 +153,17 @@ def age_links(doc, source, row, native, kind):
             path = a.get("href","")
             match = re.fullmatch(r"/play/([0-9]{8})/([1-9][0-9]?)/([1-9][0-9]{0,4})",path)
             label = "".join(unicodedata.normalize("NFKC",a.text_content()).split())
-            number = re.fullmatch(r"第0*([1-9][0-9]{0,4})[话話集](完结)?",label)
-            if (not match or match[1]!=source or not number or int(number[1]) in entries
-                    or (number[2] and int(number[1])!=row["max_episode"]) or path in urls):
+            single = formats[kind] if archive and row["max_episode"] == 1 else None
+            number = archive_label(label, single)
+            if (not match or match[1]!=source or not number or number in entries
+                    or (label.endswith("完结") and number!=row["max_episode"]) or path in urls
+                    or (archive and number != int(match[3]))):
                 break
             roads.add(match[2])
             urls.add(path)
-            entries[int(number[1])] = AGE_ORIGIN+path
+            entries[number] = AGE_ORIGIN+path
         else:
-            if len(roads)==1:
+            if len(roads)==1 and (not archive or set(entries)==set(range(1,row["max_episode"]+1))):
                 for n,url in entries.items():
                     yield n,name,url
 

@@ -124,8 +124,25 @@ def media_type(link, mime=""):
     return None
 
 
+def archive_player(page, link, expected):
+    """播放页可能重排、重定向或回落到第 1 集。缺少当前选集证据时不采信媒体。"""
+    site, name, number, single = expected
+    if page.url != link:
+        return False
+    if site == "dm84":
+        m = re.fullmatch(r"《(.+)》第0*([1-9]\d*)集免费在线观看-日本动漫-动漫巴士", page.title().strip())
+        return bool(m and kazumi.normalize(m[1]) == kazumi.normalize(name) and int(m[2]) == number)
+    if site != "wydm":
+        return False
+    titles = page.locator("h1.title").all_text_contents()
+    active = page.locator("ul.stui-content__playlist li.active > a")
+    return (len(titles)==1 and kazumi.normalize(titles[0]) == kazumi.normalize(name)
+            and active.count()==1 and active.get_attribute("href") == urlsplit(link).path
+            and online_sources.archive_label(active.text_content() or "", single) == number)
+
+
 @retry_network_change
-def sniff(browser, link, hosts=None, *, kadr_title=None, original=False, age=None):
+def sniff(browser, link, hosts=None, *, kadr_title=None, original=False, age=None, archive=None):
     found = {}
     refused = []
 
@@ -143,6 +160,8 @@ def sniff(browser, link, hosts=None, *, kadr_title=None, original=False, age=Non
                                      or (kadr_title and kazumi.allowed(res.url, hosts))):
             refused.append(res.status)
         if res.status in (200, 206):
+            if archive and (res.request.method != "GET" or media_type(res.url, mime) != "HLS"):
+                return
             if age and (not online_sources.age_embed(res.frame.url)
                         or res.frame.parent_frame!=page.main_frame
                         or res.request.method!="GET" or media_type(res.url,mime)!="HLS"):
@@ -156,13 +175,15 @@ def sniff(browser, link, hosts=None, *, kadr_title=None, original=False, age=Non
         page.on("response", response)
         def request(req):
             # KADR 的代理链接没有后缀。media 请求也可能返回 HLS，等响应中的实际类型。
-            if req.method == "GET" and not kadr_title and not age:
+            if req.method == "GET" and not kadr_title and not age and not archive:
                 remember(req.url, "video/mp4" if req.resource_type == "media" else "")
 
         page.on("request", request)
         end = time.monotonic() + 14
         try:
-            page.goto(link, wait_until="domcontentloaded" if kadr_title or age else "commit")
+            page.goto(link, wait_until="domcontentloaded" if kadr_title or age or archive else "commit")
+            if archive and not refused and not archive_player(page, link, archive):
+                raise ValueError("分集播放按钮与标题或集号不符")
             if age and not refused:
                 active = [v.strip() for v in page.locator("button.active[data-bs-target^='#playlist-source-']").all_text_contents()]
                 if page.url!=link or not online_sources.age_page(page.title(),active,age):
@@ -194,11 +215,11 @@ def sniff(browser, link, hosts=None, *, kadr_title=None, original=False, age=Non
                 raise Blocked(f"WebView HTTP {refused[0]}") from None
             if changed or "net::ERR_NETWORK_CHANGED" in str(exc):
                 raise NetworkChanged("播放页网络切换") from None
-            if kadr_title or age or not found:
+            if kadr_title or age or archive or not found:
                 raise ValueError("WebView 播放页加载失败") from None
         while time.monotonic() < end and not refused and not found:
             page.wait_for_timeout(300)
-            if kadr_title or age:
+            if kadr_title or age or archive:
                 if changed:
                     break
                 continue
@@ -369,7 +390,14 @@ def resolve(browser, cfg, rule, episodes, report, exclude=(), *, episode_number=
                 trace["mode"] = "webview"
                 try:
                     if (cfg.get("binding") or (None,))[0]=="age":
-                        candidates = sniff(browser,link,hosts,age=(cfg["source_title"],cfg["source_numbers"][road],road))
+                        expected = (cfg["source_title"], cfg["source_numbers"][road], road)
+                        if cfg.get("single_format"):
+                            expected += (cfg["single_format"],)
+                        candidates = sniff(browser, link, hosts, age=expected)
+                    elif cfg.get("archive_page"):
+                        expected = (cfg["binding"][0], cfg["source_title"], cfg["source_numbers"][road],
+                                    cfg.get("single_format"))
+                        candidates = sniff(browser, link, hosts, archive=expected)
                     elif cfg.get("rule") in ("external-kadr", "external-fenix"):
                         candidates = sniff(browser, link, hosts, kadr_title=cfg["detail_name"],
                                            original=cfg["rule"] == "external-fenix")

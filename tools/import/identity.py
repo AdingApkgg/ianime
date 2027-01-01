@@ -36,6 +36,11 @@ _PROVIDER_ALIASES = {
     (i["id"],i["anilist"],i["year"],i["title"]): i["aliases"]
     for i in _ALIASES
 }
+# 扩充目录的译名只对已核对的作品、发行年和完整话数生效，不推广到旧榜或其他季度。
+_ARCHIVE_ALIASES = {
+    (i["id"], i["anilist"], i["year"], i["title"], i["episodes"]): i["aliases"]
+    for i in json.loads(Path(__file__).with_name("archive_aliases.json").read_bytes())
+}
 _PINS = {
     (provider, external_id): (i["id"], i["anilist"], i["year"], i["title"], part["name"], part["episodes"])
     for i in _ALIASES for part in i.get("parts", [])
@@ -295,6 +300,9 @@ def candidate(row, item):
     confirmed = (link["names"] if link and link["bangumi"] == row["id"]
                  and link["anilist"] == item["id"] else [])
     reviewed = _PROVIDER_ALIASES.get((row["id"],item["id"],row["year"],row["title"]), [])
+    if item.get("_origin") == ARCHIVE:
+        key = row["id"], item["id"], row["year"], row["title"], total
+        reviewed = [*reviewed, *_ARCHIVE_ALIASES.get(key, ())]
     return {"series": series, "aliases": _names([*aliases,*reviewed]), "max_episode": total, "_identity": item,
             "full_acts": full_acts,
             "_reviewed": {_key(alias) for alias in reviewed},

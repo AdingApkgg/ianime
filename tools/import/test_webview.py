@@ -173,13 +173,15 @@ class ProbeTest(unittest.TestCase):
     def test_segment_is_not_an_entrypoint(self):
         expected = {"bfikuncdn.com": "kkzycdn.com:65", "v.gsuus.com": "gs.gszyi.com:999",
                     "play.hhuus.com": "p.hhwenjian.com:65", "hn.bfvvs.com": "hnts.ymuuy.com:65",
-                    "1080p.huyall.com": "c.baisiweiting.com:18443"}
+                    "1080p.huyall.com": "c.baisiweiting.com:18443",
+                    "hd.kuktxu.com": "c.baisiweiting.com:18443",
+                    "play.subokk.com": "g.xlzyd.com:9999", "play.xluuss.com": "g.xlzyd.com:9999"}
         self.assertEqual(public_net.SEGMENT_TARGETS, expected)
         for entry, target in expected.items():
             url = f"https://{target}/001.ts?token=example"
             self.assertFalse(public_net.public_url(url))
             for source in [*expected, None, "other.invalid"]:
-                self.assertEqual(public_net.media_segment(source, url), source == entry)
+                self.assertEqual(public_net.media_segment(source, url), expected.get(source) == target)
         for other in ("http://kkzycdn.com:65/001.ts", "https://user@kkzycdn.com:65/001.ts",
                       "https://kkzycdn.com:65/001.m3u8", "https://kkzycdn.com:65/001.ts/k",
                       "https://kkzycdn.com:66/001.ts", "https://a.kkzycdn.com:65/001.ts",

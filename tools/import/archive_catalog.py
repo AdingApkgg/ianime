@@ -34,6 +34,7 @@ UNSAFE = {"adult audience only", "hentai", "erotica", "pornography", "borderline
 FORMATS = {"TV":"TV", "剧场版":"MOVIE", "OVA":"OVA", "WEB":"ONA"}
 PROOF = identity.ARCHIVE
 PLATFORMS = {1:"TV", 2:"OVA", 3:"剧场版", 5:"WEB"}
+_EDITIONS = {r["id"]: r for r in json.loads(Path(__file__).with_name("archive_editions.json").read_bytes())}
 
 
 def disputed(tags):
@@ -167,10 +168,21 @@ def _name_proof(row, item, relation):
 
 def _evidence(row, item, episodes, today, relation, origin, regional=None):
     """同年原名、发行类型、正篇全集、时长均需独立核实。OP、SP 和 PV 不参与配对。"""
+    # 个别特别篇在两站分别归为 TV/OVA 和 SPECIAL。仅对复核过的完整记录使用
+    # Bangumi 发行分类，保留对照库原值。禁止将这种差异变成任意条目间的类型互换。
+    link = row.get("_title_link") or {}
+    reviewed = (relation == "linked" and link.get("bangumi") == row["id"]
+                and link.get("anilist") == row.get("anilist") and row.get("format") in FORMATS
+                and _EDITIONS.get(row["id"]) == dict(
+                    id=row["id"], anilist=row["anilist"], native=row["native"], year=row["year"],
+                    format=row["format"], type=item["type"], reference=item["title"],
+                    episodes=item.get("episodes")))
     name_proof = _name_proof(row, item, relation)
+    if reviewed and not name_proof:
+        name_proof = "mapping"
     if not name_proof or item["animeSeason"].get("year") != row["year"]:
         return "原名或年份"
-    fmt = item["type"]
+    fmt = FORMATS[row["format"]] if reviewed else item["type"]
     if fmt not in FORMATS.values() or (row.get("format") and FORMATS.get(row["format"]) != fmt):
         return "类型冲突"
     verified_region = (regional and regional["country_of_origin"] == "JP"
@@ -185,13 +197,21 @@ def _evidence(row, item, episodes, today, relation, origin, regional=None):
         return "未完结或话数不明"
     main = [ep for ep in episodes if ep.get("type") == 0]
     numbers = {e.get("ep") if origin=="api" else e.get("sort") for e in main}
-    if len(main) != count or numbers != set(range(1, count+1)):
+    # 单独立项的电影续作和 OVA 有时沿用系列累计号。只接受已关联到唯一作品、
+    # 且本身只有一条正篇的独立发行。电视季、分数话号和 API 明确的季内号不推算。
+    single = (origin == "archive" and relation == "linked" and count == len(main) == 1
+              and fmt in ("MOVIE", "OVA") and FORMATS.get(row.get("format")) == fmt
+              and type(main[0].get("sort")) is int and 1 < main[0]["sort"] <= 9999
+              and str(main[0].get("airdate", ""))[:4] == str(row["year"]))
+    if len(main) != count or (numbers != set(range(1, count+1)) and not single):
         return "分集不完整或跨季"
     d = item.get("duration") or {}
     if d.get("unit") != "SECONDS" or type(d.get("value")) is not int or not 0 < d["value"] < 86400:
         return "无参考时长"
     secs = [chapters.seconds(e) for e in main]
     known = [n for n in secs if n]
+    if single and (not known or abs(known[0] - d["value"]) > 90):
+        return "独立发行时长待核"
     if known and abs(statistics.median(known) - d["value"]) > max(90, .10 * d["value"]):
         return "时长冲突"
     if relation != "linked" and (row.get("format") is None or not row.get("region")):
@@ -204,6 +224,10 @@ def _evidence(row, item, episodes, today, relation, origin, regional=None):
                  episodes=count, isAdult=False, countryOfOrigin="JP", startDate={"year":row["year"]},
                  duration=max(1, round(d["value"]/60)), _origin=PROOF, _relation=relation,
                  _subject=row["id"], _chapters=origin, _name=name_proof, _seconds=durations)
+    if single:
+        media["_single_main"] = {"chapter": main[0]["id"], "sort": main[0]["sort"]}
+    if reviewed:
+        media["_edition"] = _EDITIONS[row["id"]]
     candidate = identity.candidate(row, media)
     if not candidate:
         return "身份冲突"

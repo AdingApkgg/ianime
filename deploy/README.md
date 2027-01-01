@@ -271,6 +271,16 @@ Web 进程在 IANIME_USERS 指定的 SQLite 文件保存账号、会话、片单
 
 ## 扩充全站日漫目录
 
+### 发行版本与来源复核
+
+`tools/import/archive_editions.json` 按 Bangumi 和 AniList 编号、日文原名、发行年、双方分类、对照库标题和正篇数登记核实过的差异。只有唯一关联仍成立时才采用。单独发行、沿用系列累计号的电影或 OVA 还要核实首映年、唯一正篇、章节 ID 和片长。保留 Bangumi 的原始章号，站内使用第一集。电视季度不套用这条规则。
+
+`archive_aliases.json` 的译名限定到扩充目录中的单部作品、双方编号、年份和话数。模糊检索仅辅助人工复核。快车、金鹰和速播的日漫和电影分类使用 `archive_only`，不参与旧榜绑定。同站多个未绑定版本同时命中时留待核对。网页来源要求详情页标题、年份、日本地区及完整正篇组一致。AGE 要校验原名、类型、播放页选集和线路。樱花和动漫巴士要核实详情 ID、分组、路径序号与播放页当前集。
+
+目录匹配、候选入库和实际发布分开统计。候选必须关联 Bangumi 正篇，仍需通过站点播放环境的跨域解码、拖动与时长检查。复用同一清单主机或已确认共用分片服务器的入口不补作第二条线。暂停的来源和媒体主机仍受原有开关限制。后台批量预取 768 个集号，逐集领取前重查，近十分钟内至少有四个样本的来源参与耗时排序。前台点播不等待这一批完成。
+
+### 归档与隔离预演
+
 从 [Bangumi Archive](https://github.com/bangumi/Archive) 的发布页取归档和 SHA-256。使用 [bangumi-data](https://github.com/bangumi-data/bangumi-data) 关联原名与站点编号，[Anime Offline Database](https://github.com/manami-project/anime-offline-database) 核对载体、制作地、话数与片长，可选 [Rensetsu](https://github.com/rensetsu/db.bangumi.rensetsu-xingxi) 的 Bangumi 制作地区表。保存各版本和摘要。遵守各数据源许可，私有核验文件不进入站点或 Git。
 
 先备份 PostgreSQL、现有发布包、配置和账号库。从数据库按 position 导出 directory_title.catalog 数组为 previous.json，另存当前网页的 popular.json。仅在隔离还原库运行预演。下面的数据库地址通过本机环境设置，避免在日志打印。

@@ -90,6 +90,26 @@ class ArchiveTest(TestCase):
                          [absolute[0], dict(absolute[1], airdate="2027-07-01")]):
             self.assertFalse(self.run_batch(episodes=episodes, api=True)[1])
 
+    def test_standalone_movie_retains_the_original_chapter(self):
+        movie = dict(SUBJECT, platform=3, meta_tags=["日本", "剧场版"])
+        meta = dict(MEDIA, type="MOVIE", episodes=1)
+        part = dict(EPISODES[0], sort=3, airdate="2025-03-07")
+        trailer = dict(EPISODES[1], sort=1, type=4)
+        rows, media, _ = self.run_batch(movie, [part, trailer], meta)
+        row = identity.candidate(rows[-1], media[str(AID)])
+        refs = catalog.chapters.normalize(row, [part, trailer], "archive", TODAY)
+        self.assertEqual((refs[part["id"]]["number"], refs[part["id"]]["ep"]), (3, 1))
+        self.assertEqual(refs[trailer["id"]]["state"], "reference")
+        for altered in (dict(part, id=17), dict(part, sort=2), dict(part, duration="00:23:54")):
+            with self.assertRaises(ValueError):
+                catalog.chapters.normalize(row, [altered], "archive", TODAY)
+        for invalid in (dict(part, duration=""), dict(part, duration="01:00:00"),
+                        dict(part, sort=2.5), dict(part, airdate="2024-03-07")):
+            self.assertFalse(self.run_batch(movie, [invalid], meta)[1])
+        self.assertFalse(self.run_batch(movie, [part], meta, links=[])[1])
+        self.assertFalse(self.run_batch(movie, [part], meta, api=True)[1])
+        self.assertFalse(self.run_batch(SUBJECT, [part], dict(meta, type="TV"))[1])
+
     def test_alias_requires_unique_pair_and_matching_year(self):
         for item in (dict(MEDIA, animeSeason={"year": 2024}), dict(MEDIA, episodes=1),
                      dict(MEDIA, title="Other", synonyms=["星の紀行！！"]), dict(MEDIA, type="MOVIE"),
@@ -99,6 +119,33 @@ class ArchiveTest(TestCase):
         self.assertFalse(self.run_batch(item=dict(MEDIA, synonyms=[]), links=[])[1])
         other = dict(LINK, sites=[dict(site="bangumi", id=str(BID+1)),dict(site="aniList", id=str(AID))])
         self.assertFalse(self.run_batch(links=[LINK, other])[1])
+
+    def test_reviewed_edition_requires_the_same_two_records(self):
+        special = dict(MEDIA, type="SPECIAL")
+        pin = dict(id=BID, anilist=AID, native=SUBJECT["name"], year=2025, format="TV",
+                   type="SPECIAL", reference=MEDIA["title"], episodes=2)
+        self.assertFalse(self.run_batch(item=special)[1])
+        with patch.dict(catalog._EDITIONS, {BID: pin}):
+            proof = self.run_batch(item=special)[1][str(AID)]
+            self.assertEqual((proof["format"], proof["_edition"]), ("TV", pin))
+            for change in ({"title": "Star Trip!!"}, {"episodes": 1}, {"type": "OVA"},
+                           {"status": "RELEASING"}, {"animeSeason": {"year": 2024}}):
+                self.assertFalse(self.run_batch(item={**special, **change})[1])
+            self.assertFalse(self.run_batch(item=special, links=[])[1])
+
+    def test_reviewed_alias_keeps_episode_count_and_same_year_collisions(self):
+        rows, media, _ = self.run_batch()
+        key = (BID, AID, 2025, rows[-1]["title"], 2)
+        with patch.dict(identity._ARCHIVE_ALIASES, {key: ["星之旅"]}):
+            row = identity.candidate(rows[-1], media[str(AID)])
+            index = identity.index([row], rows)
+            self.assertIs(identity.match(index, "星之旅", 2025), row)
+            self.assertIsNone(identity.match(index, "星之旅"))
+            self.assertIsNone(identity.match(index, "星之旅", 2024))
+            other = dict(ROOT, title="星之旅", year=2025)
+            self.assertIsNone(identity.match(identity.index([row], [other]), "星之旅", 2025))
+            one = identity.candidate(rows[-1], dict(media[str(AID)], episodes=1, _seconds=[1440]))
+            self.assertIsNone(identity.match(identity.index([one]), "星之旅", 2025))
 
     def test_source_requires_each_road_to_be_complete_and_unambiguous(self):
         rows, media, _ = self.run_batch()

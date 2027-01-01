@@ -285,7 +285,7 @@ class DetailConflict(ValueError):
     """站点标明的作品身份与待绑定条目冲突。"""
 
 
-def html_links(cfg, item, row):
+def html_links(cfg, item, row, *, archive=False, detail_html=None):
     """只有通过名称、产地、年份和详情 ID 复核后才返回本站播放页。"""
     selectors = cfg["detail_xpath"]
     hosts = cfg["site_hosts"]
@@ -293,7 +293,7 @@ def html_links(cfg, item, row):
     source = re.fullmatch(cfg["detail_pattern"], item.source)
     if not source or not kazumi.allowed(detail, hosts):
         raise DetailConflict("详情地址冲突")
-    doc = html.fromstring(kazumi.fetch(detail,hosts))
+    doc = html.fromstring(kazumi.fetch(detail,hosts) if detail_html is None else detail_html)
     title, area, year = (_first(doc, selectors[k]) for k in ("title","area","year"))
     if cfg["id"]=="age":
         year = year[:4] if re.fullmatch(r"\d{4}(?:-\d\d-\d\d)?",year) else ""
@@ -304,7 +304,7 @@ def html_links(cfg, item, row):
         raise DetailConflict("详情页身份不符")
     if cfg["id"]=="age":
         yield from online_sources.age_links(doc,source[1],row,_first(doc,selectors["native"]),
-                                            _first(doc,selectors["format"]))
+                                            _first(doc,selectors["format"]), archive=archive)
         return
     if cfg["id"]=="dytt":
         yield from online_sources.dytt_links(doc,_first(doc,selectors["genre"]),
@@ -313,6 +313,29 @@ def html_links(cfg, item, row):
     total = row["_identity"].get("episodes")
     for i,road in enumerate(doc.xpath(selectors["roads"]),1):
         entries = kazumi.relative(road,selectors["play"])
+        if archive:
+            # 归档必须逐条核对原始集标和站点播放序号，不略过预告、特典或编号冲突。
+            if cfg["id"] not in ("wydm", "dm84") or len(entries) != total:
+                continue
+            group = {}
+            single = row["_identity"]["format"] if total == 1 else None
+            for el in entries:
+                value = "".join(unicodedata.normalize("NFKC",el.text_content()).split())
+                n = online_sources.archive_label(value, single)
+                if cfg["id"] == "dm84" and re.fullmatch(r"0*[1-9][0-9]{0,4}", value):
+                    n = int(value)
+                path = el.get("href", "")
+                parsed = re.fullmatch(selectors["pattern"], path)
+                link = urljoin(detail, path)
+                if (not n or n in group or n>total or not parsed or parsed[1]!=source[1]
+                        or not path.endswith(f"-{i}-{n}.html") or not public_url(link)
+                        or not kazumi.allowed(link,hosts) or value.endswith("完结") and n!=total):
+                    break
+                group[n] = link
+            else:
+                for n,link in group.items():
+                    yield n, str(i), link
+            continue
         for el in entries:
             value = "".join(unicodedata.normalize("NFKC",el.text_content()).split())
             if total == 1 and _FEATURE.fullmatch(value):
