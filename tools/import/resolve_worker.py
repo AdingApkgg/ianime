@@ -283,6 +283,8 @@ def pending(db, demand, rates=None, *, paused_hosts=()):
         params = (list(paused_hosts), Jsonb(rates or {}))
         if db.info.transaction_status == psycopg.pq.TransactionStatus.IDLE:
             with db.transaction():
+                # 单核容器的 /dev/shm 只有 64 MiB。大目录的并行哈希会耗尽共享内存。
+                db.execute("SET LOCAL max_parallel_workers_per_gather=0")
                 db.execute("SET LOCAL enable_nestloop=off")
                 db.execute("SET LOCAL jit=off")
                 db.execute("SET LOCAL work_mem='32MB'")

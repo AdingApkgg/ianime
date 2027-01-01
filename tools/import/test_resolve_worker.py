@@ -238,6 +238,20 @@ class HealthTest(unittest.TestCase):
         decode.assert_called_once_with(None, good, "HLS", 1200, None)
 
 
+class QueuePlanTest(unittest.TestCase):
+    def test_serial_plan_is_local_to_background_batch(self):
+        # 在实际批次查询的位置读取会话设置，检查提交及外层事务边界。
+        probe = """SELECT current_setting('max_parallel_workers_per_gather')::int
+                   WHERE %s::text[] IS NOT NULL AND %s::jsonb IS NOT NULL"""
+        with psycopg.connect(os.environ["DATABASE_URL"], autocommit=True) as db, \
+                patch.object(resolver, "BACKGROUND_BATCH", probe):
+            db.execute("SET max_parallel_workers_per_gather=2")
+            self.assertEqual(resolver.pending(db, False), [0])
+            self.assertEqual(db.execute("SHOW max_parallel_workers_per_gather").fetchone(), ("2",))
+            with db.transaction():
+                self.assertEqual(resolver.pending(db, False), [2])
+
+
 class ResolveTest(unittest.TestCase):
     def setUp(self):
         self.db = psycopg.connect(os.environ["DATABASE_URL"])
