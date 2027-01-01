@@ -99,7 +99,7 @@ jobs:
           mkdir verified
           tar -xzf ianime-linux-x64.tar.gz -C verified
           cd verified/ianime
-          (cd tools/import && python3 -I -c 'import sys; sys.path.insert(0, "."); import resolve_worker, source_index, online_sources, edition_playlists, reviewed_repair, embedded, embedded_backup; assert embedded.PLAYERS and embedded_backup.BACKUPS')
+          (cd tools/import && python3 -I -c 'import sys; sys.path.insert(0, "."); import resolve_worker, source_index, online_sources, edition_playlists, reviewed_repair, embedded, embedded_backup, archive_catalog, identity; assert embedded.PLAYERS and embedded_backup.BACKUPS and archive_catalog._EDITIONS and identity._ARCHIVE_ALIASES')
           API_BIN=./ianime-api EVIDENCE="$GITHUB_WORKSPACE/verification" MEDIA_DIR="$GITHUB_WORKSPACE/media" bash scripts/smoke.sh
           EVIDENCE="$GITHUB_WORKSPACE/verification" python3 "$GITHUB_WORKSPACE/scripts/check_community.py"
       - name: Save browser evidence
